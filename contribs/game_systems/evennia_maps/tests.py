@@ -257,10 +257,11 @@ class TestDirectionResolve(MapsTestCase):
         self.assertIsNone(direction.resolve(exit_obj))
 
     def test_resolve_rejects_portal_directions(self):
-        # in/out are real Evennia @tunnel directions, but they are
-        # deliberately unmapped: portal-ness is inferred from geometry,
-        # never declared as a direction offset. EvenniaTest's fixture
-        # exit is keyed "out".
+        # in/out are real Evennia @tunnel directions and are in the table as
+        # no-offset kinds (they tag and trigger exits), but resolve() returns
+        # layout directions only: portal-ness is inferred from geometry,
+        # never from a direction offset. EvenniaTest's fixture exit is keyed
+        # "out".
         self.assertIsNone(direction.resolve(self.exit))
         self.assertIsNone(direction.resolve(self._make_exit("in")))
 
