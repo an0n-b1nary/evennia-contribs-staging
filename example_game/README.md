@@ -46,24 +46,26 @@ out, including the two that stay in `world/sandbox/glue.py`:
 **Typeclass seams.** `typeclasses/characters.py` and `typeclasses/rooms.py`
 mix in `SocialCharacterMixin`/`PosingCharacterMixin` and
 `MapsRoomMixin`/`SocialRoomMixin`/`PosingRoomMixin` (social before posing, so
-ignore-filtering runs before header/highlight in the cooperative `msg()`
-chain — see both contribs' READMEs; `MapsRoomMixin` takes no part in that
-chain and is the only room mixin that overrides `get_display_exits()`, so its
-position is free). `typeclasses/exits.py` mixes in `MapsExitMixin`, so exits
-list with tags (`<N> gallery`) and answer their direction's names. Sample
-Home's undeclared `upstairs` door stays untagged even though the map puts the
-floor above at the same x/y: it leads to an owner-only bedroom the web map
-hides, and a tag would reveal where that room is. Pose/say/emit activity
-reaches `evennia_rptracker` and `evennia_scenes` through `evennia_posing`'s
-`pose_recorded` signal: `world/sandbox/apps.py` connects it, at server
-start, to the single ordered listener in `world/sandbox/glue.py`, which
-calls `capture_to_scene`, then `record_rp_activity`, then chargen's
-`note_ic_action`. The last call runs after tracking so expiry of an old session
-cannot leave the new pose unlocked. OOC text is logged but never locks a build
-or counts as IC activity. The one seam that still
-can't auto-wire is `Room.at_object_receive` → `evennia_scenes`'
-`register_room_entry`, per that contrib's README ("Evennia ships no
-room-receive signal; you must call this manually").
+ignore-filtering runs before header/highlight in the cooperative `msg()` chain
+— see both contribs' READMEs; `MapsRoomMixin` takes no part in that chain and
+is the only room mixin that overrides `get_display_exits()`, so its position
+is free). `typeclasses/exits.py` mixes in `MapsExitMixin`, so exits list with
+tags (`<N> gallery`) and answer their direction's names. One tag comes from
+the map alone: the Garden Walk's way back, keyed `plaza` with no direction
+alias, lists as `<E> plaza` and answers `e`, `east` and `plaza`, because the
+Plaza is the cell east of it. Sample Home's undeclared `upstairs` door stays
+untagged even though the map puts the floor above at the same x/y: it leads to
+an owner-only bedroom the web map hides, and a tag would reveal where that
+room is. Pose/say/emit activity reaches `evennia_rptracker` and
+`evennia_scenes` through `evennia_posing`'s `pose_recorded` signal:
+`world/sandbox/apps.py` connects it, at server start, to the single ordered
+listener in `world/sandbox/glue.py`, which calls `capture_to_scene`, then
+`record_rp_activity`, then chargen's `note_ic_action`. The last call runs
+after tracking so expiry of an old session cannot leave the new pose unlocked.
+OOC text is logged but never locks a build or counts as IC activity. The one
+seam that still can't auto-wire is `Room.at_object_receive` →
+`evennia_scenes`' `register_room_entry`, per that contrib's README ("Evennia
+ships no room-receive signal; you must call this manually").
 
 ### NPCs
 
@@ -1499,7 +1501,8 @@ Three mechanisms, for three different needs:
     disagree with the hand-placed tiles: The Cistern's `tunnel`, Service
     Tunnel's `cistern`, The Vault's `sump` and The Sump's `vault`. In the
     Consulate Lobby, `+map/exits` lists each exit's tag, where the tag came
-    from and its triggers. Then run `+map/reflow The Cistern` as a dry
+    from and its triggers; in the Garden Walk it shows `plaza` tagged E from
+    the map. Then run `+map/reflow The Cistern` as a dry
     run and confirm the two-step cascade: Service Tunnel `blocked_by_pinned`,
     Vault `blocked_by_blocked`. Do **not** apply it — the misalignment is the
     demo.

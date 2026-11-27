@@ -498,6 +498,7 @@ INTERIOR_ORIGIN_SLUG = "lobby"
 
 # (from slug, to slug, (exit key, direction alias), (return key, return alias)).
 # The key is what a player types; the alias is what evennia_maps' layout walks.
+# An alias of None leaves that side undeclared.
 # "down"/"up" are vertical: they cross to the adjacent elevation in the same
 # zstack at the *same* (x, y), which is how the undercroft gets placed without
 # a single coordinate being written for it.
@@ -507,7 +508,11 @@ IC_LINKS = (
     ("archive", "overlook", ("overlook", "north"), ("archive", "south")),
     ("plaza", "consulate", ("hall", "east"), ("plaza", "west")),
     ("consulate", "market", ("market", "north"), ("hall", "south")),
-    ("plaza", "garden", ("garden", "west"), ("plaza", "east")),
+    # The Garden's way back carries no alias on purpose: the map gives it E
+    # (the Plaza is the cell east of it), so the seed shows one map-inferred
+    # tag, `<E> plaza`, answering e/east/plaza. Layout is unchanged - the
+    # Plaza's declared `west` places the Garden.
+    ("plaza", "garden", ("garden", "west"), ("plaza", None)),
     ("garden", "warren", ("warren", "north"), ("garden", "south")),
     ("plaza", "harbor", ("harbor", "south"), ("plaza", "north")),
     ("harbor", "causeway", ("causeway", "east"), ("harbor", "west")),

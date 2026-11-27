@@ -717,6 +717,30 @@ class TestSeededMapWorld(SeededSandboxMixin, EvenniaTest):
         self.char1.execute_cmd("o")
         self.assertEqual(self.char1.location, hall)
 
+    def test_the_gardens_way_back_takes_east_from_the_map(self):
+        # D33: the seed's one visible map-inferred tag. The Garden's `plaza`
+        # exit declares no direction; the Plaza is the cell east of it.
+        garden = self._room_named("Garden Walk")
+        plaza = self._room_named("Sandbox Plaza")
+        back = next(e for e in garden.exits if e.key == "plaza")
+        self.assertEqual(back.aliases.all(), [])
+        tag = back.get_exit_tag()
+        self.assertEqual((tag.label, tag.source), ("E", "map"))
+        self.assertIn("|y<E>|n plaza", garden.get_display_exits(self.char1))
+        for command in ("e", "east", "plaza"):
+            with self.subTest(command=command):
+                self.char1.move_to(garden, quiet=True, move_hooks=False)
+                self.char1.execute_cmd(command)
+                self.assertEqual(self.char1.location, plaza)
+
+    def test_the_inferred_tag_adds_no_map_check_rows(self):
+        from evennia_maps.commands import CmdMap
+
+        command = CmdMap()
+        command.caller = self.char1
+        lines = command._exit_check_sections()
+        self.assertFalse([line for line in lines if "Garden Walk" in line], lines)
+
     def test_sample_homes_upstairs_door_takes_no_direction_from_a_hidden_room(self):
         # Building places a home's floors on a private stack at the same x/y,
         # so the map would make the undeclared `upstairs` door UP - but it

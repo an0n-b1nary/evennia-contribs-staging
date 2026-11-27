@@ -1066,7 +1066,8 @@ class Command(BaseCommand):
     def _create_exits(self, rooms):
         """Wire the hub-and-spoke wing, the IC grid, and the one boundary.
 
-        Only content.IC_LINKS carries direction aliases. evennia_maps' layout
+        Only content.IC_LINKS carries direction aliases (all but the Garden's
+        way back to the Plaza, left for the map to tag). evennia_maps' layout
         walks exits it can resolve to a canonical direction, matching the key
         *or* any alias — so "go archive" still works while the map still knows
         the Archive is north. Everything in the OOC wing, the boundary exit,
