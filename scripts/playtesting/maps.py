@@ -68,7 +68,7 @@ def place_cells(cells, box, tiles, label="grid"):
         )
 
     def kind(tile):
-        if tile["portal_plane_id"] is not None:
+        if tile["portals"]:
             return "portal"
         return "sprite" if tile["sprite_url"] else "blank"
 
@@ -250,7 +250,8 @@ class MapSuite:
         labelled = {}
         for cell in self.cells(page):
             text = self.hover_label(page, cell)
-            name = text.splitlines()[0].removesuffix(" (portal)").strip()
+            # A portal's first line goes on to name its destinations after " · ".
+            name = text.splitlines()[0].split(" · ")[0].strip()
             labelled[name] = (cell, text)
         page.mouse.move(1, 1)
         return labelled
@@ -523,27 +524,66 @@ class MapSuite:
         self.overlay(page, "Activity heatmap", False)
         self.note("floors", {"base_layers": bases, "undercroft": under, "overworld": back})
 
+    def go_to_links(self, contents):
+        return [link for link in contents["links"] if link["text"].startswith("Go to ")]
+
     def portals(self):
         page = self.player
         portal_cells = [cell for cell, _ in self.labelled.values() if cell["kind"] == "portal"]
         assert len(portal_cells) == 1, portal_cells
         hall, hall_text = self.labelled["Consulate Hall"]
-        assert hall["kind"] == "portal" and hall_text.strip() == "Consulate Hall (portal)"
-        assert page.locator(".evennia-maps-portal-marker").count() == 1
+        assert hall["kind"] == "portal", hall
+        # The tooltip names the room and its portal, then the usual detail.
+        assert hall_text.splitlines()[0].strip() == "Consulate Hall · Consulate Lobby", hall_text
+        markers = page.evaluate(PINS_JS)["portal"]
+        assert [marker["text"] for marker in markers] == ["\u21bb"], markers
         # The Plaza has a `down` exit onto the Undercroft: a floor, not a portal.
         assert self.labelled["Sandbox Plaza"][0]["kind"] == "sprite"
         self.shot(page, "live-portal-before-click")
+        hall_panel = self.open_room(page, self.labelled, "Consulate Hall")
+        to_interior = f"/map/{self.ids[INTERIOR]}/live/"
+        assert self.go_to_links(hall_panel) == [
+            {"text": "Go to Consulate Lobby", "href": to_interior}
+        ], hall_panel
+        self.shot(page, "live-portal-panel")
         with page.expect_navigation():
-            page.mouse.click(hall["x"] + hall["w"] / 2, hall["y"] + hall["h"] / 2)
-        assert urlsplit(page.url).path == f"/map/{self.ids[INTERIOR]}/live/", page.url
+            page.locator("#evennia-maps-panel a", has_text="Go to Consulate Lobby").click()
+        assert urlsplit(page.url).path == to_interior, page.url
         self.ready(page)
-        interior, _ = self.grid_check(page, self.feed[INTERIOR], "interior")
+        interior, interior_labelled = self.grid_check(page, self.feed[INTERIOR], "interior")
         assert (
             not page.locator(".leaflet-control-layers-base").count()
             or not page.locator(".leaflet-control-layers-base label").count()
         )
+        lobby, lobby_text = interior_labelled["Consulate Lobby"]
+        assert lobby["kind"] == "portal", lobby
+        assert lobby_text.splitlines()[0].strip() == "Consulate Lobby · Consulate Hall", lobby_text
+        interior_portals = [tile for tile in self.feed[INTERIOR] if tile["portals"]]
+        markers = page.evaluate(PINS_JS)["portal"]
+        assert len(markers) == len(interior_portals), (markers, interior_portals)
+        assert {marker["text"] for marker in markers} == {"\u21bb"}, markers
         self.shot(page, "live-interior-after-portal")
-        self.note("portal", {"from": "Consulate Hall", "to": page.url, "interior": interior})
+        lobby_panel = self.open_room(page, interior_labelled, "Consulate Lobby")
+        to_overworld = f"/map/{self.ids[OVERWORLD]}/live/"
+        assert self.go_to_links(lobby_panel) == [
+            {"text": "Go to Consulate Hall", "href": to_overworld}
+        ], lobby_panel
+        self.shot(page, "live-interior-portal-panel")
+        with page.expect_navigation():
+            page.locator("#evennia-maps-panel a", has_text="Go to Consulate Hall").click()
+        assert urlsplit(page.url).path == to_overworld, page.url
+        self.ready(page)
+        self.note(
+            "portal",
+            {
+                "hall_tooltip": hall_text,
+                "hall_panel": hall_panel,
+                "interior": interior,
+                "lobby_tooltip": lobby_text,
+                "lobby_panel": lobby_panel,
+                "back_to": page.url,
+            },
+        )
 
     def overlays(self):
         page = self.player
@@ -594,10 +634,10 @@ class MapSuite:
         self.note("tooltips_player", tips)
         feed = {tile["room_name"]: tile for tile in self.feed[OVERWORLD]}
         for name, text in tips.items():
+            # Portal tooltips keep the room's own detail too (#225).
             tile = feed[name]
-            if tile["portal_plane_id"] is None:
-                assert tile["terrain_label"] in text, (name, text)
-                assert tile["primary_region_name"] in text, (name, text)
+            assert tile["terrain_label"] in text, (name, text)
+            assert tile["primary_region_name"] in text, (name, text)
         assert "The Commons" in tips["Market Row"], tips
         assert "The Waterfront" in tips["Harbor Steps"], tips
         assert "Event soon" in tips["Market Row"], tips
@@ -628,30 +668,59 @@ class MapSuite:
         self.note("panel_link_statuses", statuses)
 
     def consulate_hall_information(self):
-        # The only active scene and one of two upcoming events in the seed sit
-        # on the portal tile, whose cell navigates instead of opening a panel.
+        # #225: the seed's only active scene and one of its two upcoming events
+        # sit on the portal tile. Its panel must reach them by mouse and by
+        # keyboard, with the portal's Go to link alongside.
         page = self.player
         tile = next(t for t in self.feed[OVERWORLD] if t["room_name"] == "Consulate Hall")
+        assert tile["has_active_scene"] and tile["upcoming_events"], tile
+        cell, tooltip = self.labelled["Consulate Hall"]
+        assert cell["kind"] == "portal" and cell["active"], cell
+        assert "Scene now" in tooltip and "Event soon" in tooltip, tooltip
+        panel = self.open_room(page, self.labelled, "Consulate Hall")
+        assert panel["items"].get("Happening now") == ["Kickoff Rehearsal"], panel
+        assert any("Sandbox Kickoff" in item for item in panel["items"]["Upcoming events"]), panel
+        statuses = self.links_resolve(page, panel["links"])
+        self.shot(page, "live-consulate-hall-panel")
+        page.keyboard.press("Escape")
+        expect(page.locator("#evennia-maps-panel")).to_be_hidden()
+
         page.locator("#evennia-maps-list-toggle").click()
-        row = page.locator("#evennia-maps-list li", has_text="Consulate Hall")
-        listing = row.inner_text()
-        page.locator("#evennia-maps-list-toggle").click()
-        evidence = {
-            "feed": {
-                "has_active_scene": tile["has_active_scene"],
-                "active_scenes": [scene["title"] for scene in tile["active_scenes"]],
-                "upcoming_events": [event["title"] for event in tile["upcoming_events"]],
+        button = page.locator("#evennia-maps-list button", has_text="Consulate Hall")
+        listing = button.inner_text()
+        assert listing == "Consulate Hall (portal)", listing
+        button.focus()
+        page.keyboard.press("Enter")
+        keyboard_panel = self.panel_contents(page)
+        assert keyboard_panel["title"] == "Consulate Hall", keyboard_panel
+        assert page.evaluate(
+            "document.getElementById('evennia-maps-panel').contains(document.activeElement)"
+        )
+        for _ in range(20):
+            if page.evaluate("document.activeElement.textContent") == "Go to Consulate Lobby":
+                break
+            page.keyboard.press("Tab")
+        else:
+            raise AssertionError("Tab never reached the panel's Go to link")
+        with page.expect_navigation():
+            page.keyboard.press("Enter")
+        assert urlsplit(page.url).path == f"/map/{self.ids[INTERIOR]}/live/", page.url
+        self.note(
+            "consulate_hall",
+            {
+                "feed": {
+                    "has_active_scene": tile["has_active_scene"],
+                    "active_scenes": [scene["title"] for scene in tile["active_scenes"]],
+                    "upcoming_events": [event["title"] for event in tile["upcoming_events"]],
+                    "portals": tile["portals"],
+                },
+                "cell": cell,
+                "tooltip": tooltip,
+                "panel": panel,
+                "panel_link_statuses": statuses,
+                "room_list": listing,
+                "keyboard_go_to": page.url,
             },
-            "tooltip": self.labelled["Consulate Hall"][1],
-            "room_list": listing,
-            "room_list_links": row.locator("a").count(),
-            "active_highlights_drawn": sum(cell["active"] for cell, _ in self.labelled.values()),
-        }
-        self.note("consulate_hall", evidence)
-        assert tile["has_active_scene"] and tile["upcoming_events"]
-        assert "Event soon" in evidence["tooltip"] or evidence["room_list_links"], (
-            "Consulate Hall's active scene and upcoming event reach the feed but no tooltip, "
-            f"panel or link on the live map shows them: {evidence}"
         )
 
     def keyboard(self):
@@ -903,7 +972,11 @@ class MapSuite:
         assert "2 here" in same["tooltip"] and "2 here" in staff["tooltip"], seen
 
     def active_scene_highlight(self):
-        # The seed's only active scene is on a portal, which draws no highlight.
+        # The seed's only active scene is on a portal, whose border takes the
+        # active colour; opening a second scene shows it on an ordinary tile.
+        hall, hall_text = self.labelled["Consulate Hall"]
+        assert hall["kind"] == "portal" and hall["active"], hall
+        assert "Scene now" in hall_text, hall_text
         alice = self.host.credentials["alice"]["name"]
         self.session.send("staff", f"tel {alice}=Market Row")
         result = self.session.send("alice", "+scene/open Map acceptance")
@@ -924,7 +997,10 @@ class MapSuite:
         self.shot(page, "live-active-scene-zoom-min")
         self.live(page, self.ids[OVERWORLD])
         self.shot(page, "live-active-scene-fitted")
-        self.note("active_scene", {"market_row": market, "tooltip": text, "panel": panel})
+        self.note(
+            "active_scene",
+            {"consulate_hall": hall, "market_row": market, "tooltip": text, "panel": panel},
+        )
 
     # -- run ---------------------------------------------------------------
 
@@ -953,11 +1029,15 @@ class MapSuite:
                         self.fallback_contrast,
                     ),
                     ("§2 base-layer control switches floors both ways", self.floors),
-                    ("§2 portal marker navigates; floors are not portals", self.portals),
+                    (
+                        "§2 portal panels' Go to links cross planes both ways; "
+                        "floors are not portals",
+                        self.portals,
+                    ),
                     ("§3 overlay controls toggle heat, lore and hangouts", self.overlays),
                     ("§3 tooltips, room panels and their links", self.room_information),
                     (
-                        "§3 Consulate Hall's scene and event reach the live map",
+                        "§3 Consulate Hall's scene, event and portal by mouse and keyboard",
                         self.consulate_hall_information,
                     ),
                     ("§4 keyboard room list, panel focus and Escape", self.keyboard),
@@ -968,7 +1048,10 @@ class MapSuite:
                         self.privacy,
                     ),
                     ("§5 presence follows viewer permissions and +unfindable", self.presence),
-                    ("§1 active-scene highlight on an ordinary tile", self.active_scene_highlight),
+                    (
+                        "§1 active-scene highlight on portal and ordinary tiles",
+                        self.active_scene_highlight,
+                    ),
                 ]
                 for name, function in cases:
                     self.case(name, function)

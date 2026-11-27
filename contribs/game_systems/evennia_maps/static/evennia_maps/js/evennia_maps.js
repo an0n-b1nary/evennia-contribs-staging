@@ -14,8 +14,10 @@
  * selected. Swapping in a different group object instead would leave the
  * control pointing at the discarded one.
  *
- * Portals are geometry-inferred server-side (portal_plane_id) — this file
- * only renders the marker and navigates.
+ * Portals are geometry-inferred server-side (tile.portals: one entry per
+ * destination room on another coordinate space, already privacy-filtered).
+ * A portal cell opens the room panel like any other room; the panel lists
+ * one "Go to <destination>" link per portal, and the tooltip names them.
  *
  * Overlays: the activity heatmap, lore pins, and hangout markers are
  * toggleable Leaflet overlay layers built from fields already present on
@@ -98,6 +100,16 @@
     // Pins sit at the middle of the cell, not its corner. They stay fixed-size
     // on purpose - a pin that scaled with zoom would be unreadable zoomed out.
     return [(tile.y + 0.5) * TILE_PX, (tile.x + 0.5) * TILE_PX];
+  }
+
+  function isPortal(tile) {
+    return !!(tile.portals && tile.portals.length);
+  }
+
+  function portalLabel(portal) {
+    // Raw text: escape it where HTML is built (the tooltip), never where it is
+    // set as textContent (the panel's links).
+    return portal.destination_name;
   }
 
   function hangoutLabel(type) {
@@ -204,9 +216,9 @@
 
   function addHover(layer, tile) {
     // Sprite tiles are <img> elements and brighten through CSS (:hover); a
-    // swatch is an SVG path whose fill is an inline Leaflet attribute, so it
-    // is restyled here instead.
-    if (tile.sprite_url) {
+    // swatch or a portal cell is an SVG path whose fill is an inline Leaflet
+    // attribute, so it is restyled here instead.
+    if (tile.sprite_url && !isPortal(tile)) {
       return;
     }
     var base = layer.options.fillColor;
@@ -243,6 +255,15 @@
     // Everything here is escaped: room and region names are player- or
     // staff-authored, and bindTooltip renders HTML.
     var html = "<strong>" + escapeHtml(tile.room_name) + "</strong>";
+    if (isPortal(tile)) {
+      html +=
+        " · " +
+        tile.portals
+          .map(function (portal) {
+            return escapeHtml(portalLabel(portal));
+          })
+          .join(", ");
+    }
     var detail = [tile.terrain_label, tile.primary_region_name].filter(Boolean);
     if (detail.length) {
       html += "<div>" + escapeHtml(detail.join(" · ")) + "</div>";
@@ -264,11 +285,13 @@
   function portalLayers(tile) {
     // Two layers: the cell, which scales, and the glyph, which does not - the
     // arrow has to stay legible at every zoom, so it is a pin like the lore and
-    // hangout markers rather than part of the cell.
+    // hangout markers rather than part of the cell. A live scene turns the
+    // cell's border to the active colour; fill and glyph stay the portal's.
     return [
       L.rectangle(cellBounds(tile), {
-        className: "evennia-maps-portal-cell",
-        color: palette.portal,
+        className:
+          "evennia-maps-portal-cell" + (tile.has_active_scene ? " evennia-maps-tile-active" : ""),
+        color: tile.has_active_scene ? palette.active : palette.portal,
         weight: 1,
         fillColor: palette["portal-fill"],
         fillOpacity: 1,
@@ -371,7 +394,7 @@
     return wrap;
   }
 
-  function renderPanel(titleEl, body, detail) {
+  function renderPanel(titleEl, body, detail, actions) {
     titleEl.textContent = "";
     titleEl.appendChild(linkOrText(detail.room_name, detail.room_url));
     body.textContent = "";
@@ -395,6 +418,18 @@
         line.appendChild(node);
       });
       body.appendChild(line);
+    }
+    if (actions && actions.length) {
+      // Real links, so Enter, middle-click and "open in new tab" all work.
+      var group = el("div", "evennia-maps-panel-actions");
+      group.setAttribute("role", "group");
+      group.setAttribute("aria-label", "Portals");
+      actions.forEach(function (action) {
+        var link = el("a", "btn btn-sm btn-outline-secondary", action.label);
+        link.href = action.url;
+        group.appendChild(link);
+      });
+      body.appendChild(group);
     }
     if (detail.description) {
       body.appendChild(el("p", "evennia-maps-panel-desc", detail.description));
@@ -475,9 +510,17 @@
       var mine = (request += 1);
       trigger = from || null;
       var fallback = detailFromTile(tile, urls);
+      // From the tile feed, which has already left out portals the viewer
+      // may not see, so the fetched and the fallback panel agree.
+      var actions = (tile.portals || []).map(function (portal) {
+        return {
+          label: "Go to " + portalLabel(portal),
+          url: urlFor(urls.liveMap, portal.plane_id),
+        };
+      });
       setOpen(true);
       if (!detailUrlTemplate) {
-        renderPanel(titleEl, body, fallback);
+        renderPanel(titleEl, body, fallback, actions);
         panel.focus();
         return;
       }
@@ -497,14 +540,14 @@
         })
         .then(function (detail) {
           if (mine === request) {
-            renderPanel(titleEl, body, detail);
+            renderPanel(titleEl, body, detail, actions);
           }
         })
         .catch(function () {
           if (mine !== request) {
             return;
           }
-          renderPanel(titleEl, body, fallback);
+          renderPanel(titleEl, body, fallback, actions);
           body.insertBefore(
             el("p", "evennia-maps-panel-error", "Some details about this place couldn't be loaded."),
             body.firstChild
@@ -564,40 +607,29 @@
     }).bindTooltip(escapeHtml(label));
   }
 
-  function populateLayer(groups, tiles, container, onSelect) {
-    var liveMapUrlTemplate = container.dataset.liveMapUrlTemplate;
-
+  function populateLayer(groups, tiles, onSelect) {
     groups.tiles.clearLayers();
     groups.heatmap.clearLayers();
     groups.lore.clearLayers();
     groups.hangouts.clearLayers();
 
     tiles.forEach(function (tile) {
-      var isPortal = tile.portal_plane_id !== null && tile.portal_plane_id !== undefined;
-
-      if (isPortal) {
-        var portal = portalLayers(tile);
-        var cell = portal[0];
-        // bindTooltip renders its content as HTML, so escape the room key.
-        cell.bindTooltip(escapeHtml(tile.room_name) + " (portal)");
-        cell.on("click", function () {
-          window.location.href = urlFor(liveMapUrlTemplate, tile.portal_plane_id);
-        });
-        portal.forEach(function (layer) {
-          groups.tiles.addLayer(layer);
-        });
-      } else {
-        var layer = tileLayer(tile).bindTooltip(tooltipContent(tile), {
-          sticky: true,
-          direction: "top",
-          className: "evennia-maps-tooltip",
-        });
-        layer.on("click", function () {
-          onSelect(tile, null);
-        });
-        addHover(layer, tile);
+      // A portal cell is a room like any other: same tooltip, same panel. Its
+      // panel carries the "Go to" links.
+      var cellLayers = isPortal(tile) ? portalLayers(tile) : [tileLayer(tile)];
+      var cell = cellLayers[0];
+      cell.bindTooltip(tooltipContent(tile), {
+        sticky: true,
+        direction: "top",
+        className: "evennia-maps-tooltip",
+      });
+      cell.on("click", function () {
+        onSelect(tile, null);
+      });
+      addHover(cell, tile);
+      cellLayers.forEach(function (layer) {
         groups.tiles.addLayer(layer);
-      }
+      });
 
       var heatmap = heatmapMarker(tile);
       if (heatmap) {
@@ -654,8 +686,7 @@
     var seen = {};
     var rows = [];
     tiles.forEach(function (tile) {
-      var isPortal = tile.portal_plane_id !== null && tile.portal_plane_id !== undefined;
-      if (tile.terrain && !isPortal && !seen[tile.terrain]) {
+      if (tile.terrain && !isPortal(tile) && !seen[tile.terrain]) {
         seen[tile.terrain] = true;
         rows.push(tile);
       }
@@ -688,7 +719,7 @@
     box.appendChild(details);
   }
 
-  function renderRoomList(listEl, tiles, map, liveMapUrlTemplate, onSelect) {
+  function renderRoomList(listEl, tiles, map, onSelect) {
     // The keyboard and screen-reader route to every tile: rooms grouped by
     // region, each a button that centres the map on the room and opens its
     // panel, returning focus to the button when the panel closes.
@@ -716,13 +747,8 @@
             var button = document.createElement("button");
             button.type = "button";
             button.className = "btn btn-link btn-sm p-0";
-            var isPortal = tile.portal_plane_id !== null && tile.portal_plane_id !== undefined;
-            button.textContent = tile.room_name + (isPortal ? " (portal)" : "");
+            button.textContent = tile.room_name + (isPortal(tile) ? " (portal)" : "");
             button.addEventListener("click", function () {
-              if (isPortal) {
-                window.location.href = urlFor(liveMapUrlTemplate, tile.portal_plane_id);
-                return;
-              }
               map.setView(cellCenter(tile), Math.max(map.getZoom(), 1));
               onSelect(tile, button);
             });
@@ -795,6 +821,7 @@
       region: container.dataset.regionUrlTemplate,
       scene: container.dataset.sceneUrlTemplate,
       event: container.dataset.eventUrlTemplate,
+      liveMap: container.dataset.liveMapUrlTemplate,
     };
     var panel = makePanel(map, container.dataset.tileDetailUrlTemplate, urls);
 
@@ -848,18 +875,11 @@
               hangouts: overlayGroups.hangouts,
             },
             tiles,
-            container,
             onSelect
           );
           renderLegend(legend.getContainer(), tiles);
           if (listToggle && listEl) {
-            renderRoomList(
-              listEl,
-              tiles,
-              map,
-              container.dataset.liveMapUrlTemplate,
-              onSelect
-            );
+            renderRoomList(listEl, tiles, map, onSelect);
             listToggle.hidden = !tiles.length;
           }
           var bounds = fit ? boundsFor(tiles) : null;

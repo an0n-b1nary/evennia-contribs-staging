@@ -6,7 +6,7 @@ Self-contained: explicit pagination/auth/permission/filter classes.
 Does not rely on the consumer's global REST_FRAMEWORK configuration.
 """
 
-from django.db.models import Prefetch, Q
+from django.db.models import Prefetch
 from django.http import Http404
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.authentication import SessionAuthentication
@@ -37,66 +37,93 @@ from evennia_maps.views import (
 )
 
 
-def portal_target_planes_by_room(room_ids, *, exclude_plane_id, staff, viewer=None):
+def portals_by_room(room_ids, *, source_plane, staff, viewer=None):
     """
-    room_id -> destination MapPlane id, for rooms with an exit onto a
-    separate standalone plane or anchored interior stack whose destination
-    room is visible to the caller. Anchored interiors also link back to world
-    stacks. Ordinary floors within the same stack are never portal markers.
+    room_id -> the portals out of that room, for the tile feed.
 
-    Portals are geometry-inferred, not an in-game concept: a tile's own
-    exits are the only signal. Two bulk queries (exits, then destination
-    tiles) rather than a per-room ``room.exits()`` walk, since exits are
-    ordinary ObjectDB rows — ``db_destination`` is Evennia's own exit
-    marker — and don't need the idmapper/Attribute path the terrain and
-    privacy reads do.
+    A portal is an exit whose destination room is placed on another
+    coordinate space: any other plane except a floor of the source plane's
+    own stack. That covers a staff-built city (a standalone plane), a world
+    stack and an anchored interior, in either direction. Portals are
+    geometry-inferred, not an in-game concept: a tile's own exits are the
+    only signal.
 
-    The destination room's own visibility is still checked (one attribute
-    read per candidate destination): a portal marker naming an otherwise
-    hidden interior would undo ``is_room_web_visible()`` by the back door.
+    Each portal is ``{"plane_id", "destination_name"}``, named for the
+    destination room. A room with exits to two rooms on one plane has two
+    portals; two exits to the same room give one. Order is by destination
+    name, then plane and room id, so it is the same on every request.
 
-    Archived planes are excluded, because ``PlaneViewSet`` hides them and a
-    marker pointing at one would navigate to a 404.
+    Two bulk queries (exits, then destination tiles) rather than a per-room
+    ``room.exits`` walk, since exits are ordinary ObjectDB rows —
+    ``db_destination`` is Evennia's own exit marker. Visibility is applied
+    per portal: archived planes are left out (PlaneViewSet hides them, so a
+    link would 404), a plane the viewer can't see is left out (checked once
+    per plane), and for non-staff a destination room hidden from the web is
+    left out (one attribute read per candidate destination) — a portal
+    naming a hidden interior would undo ``is_room_web_visible()`` by the
+    back door.
+
+    Args:
+        room_ids (list[int]): Rooms on ``source_plane``.
+        source_plane (MapPlane): The plane being drawn.
+        staff (bool): Whether the viewer is staff.
+        viewer: The web character, or None.
+
+    Returns:
+        dict: room_id -> list of portal dicts; rooms with none are absent.
     """
     if not room_ids:
         return {}
     from evennia.objects.models import ObjectDB
 
     exit_rows = list(
-        ObjectDB.objects.filter(
-            db_location_id__in=room_ids, db_destination__isnull=False
-        ).values_list("db_location_id", "db_destination_id")
+        ObjectDB.objects.filter(db_location_id__in=room_ids, db_destination__isnull=False)
+        .order_by("pk")
+        .values_list("db_location_id", "db_destination_id")
     )
     if not exit_rows:
         return {}
-    source_plane = MapPlane.objects.get(pk=exclude_plane_id)
     dest_room_ids = {dest_id for _, dest_id in exit_rows}
     dest_tiles = (
         RoomTile.objects.filter(room_id__in=dest_room_ids, plane__is_archived=False)
-        .exclude(plane_id=exclude_plane_id)
+        .exclude(plane_id=source_plane.pk)
         .select_related("room", "plane", "plane__visibility_room")
     )
-    if source_plane.visibility_room_id is None:
-        dest_tiles = dest_tiles.filter(
-            Q(plane__zstack="") | Q(plane__visibility_room__isnull=False)
-        )
-    dest_plane_by_room = {}
+    plane_visible = {}
+    portal_by_dest = {}
     for tile in dest_tiles:
-        # A different stack is a portal; another floor in this stack is not.
+        # Another floor in this stack is not a portal; any other plane is.
         if tile.plane.zstack and tile.plane.zstack == source_plane.zstack:
             continue
-        if not is_plane_visible(tile.plane, staff=staff, viewer=viewer):
+        if tile.plane_id not in plane_visible:
+            plane_visible[tile.plane_id] = is_plane_visible(tile.plane, staff=staff, viewer=viewer)
+        if not plane_visible[tile.plane_id]:
             continue
         if not staff and not is_room_web_visible(tile.room, viewer):
             continue
-        dest_plane_by_room[tile.room_id] = tile.plane_id
-    if not dest_plane_by_room:
+        portal_by_dest[tile.room_id] = {
+            "plane_id": tile.plane_id,
+            "destination_name": tile.room_name or tile.room.key,
+        }
+    if not portal_by_dest:
         return {}
-    result = {}
+    found = {}
     for source_room_id, dest_room_id in exit_rows:
-        target_plane_id = dest_plane_by_room.get(dest_room_id)
-        if target_plane_id is not None:
-            result.setdefault(source_room_id, target_plane_id)
+        portal = portal_by_dest.get(dest_room_id)
+        if portal is not None:
+            found.setdefault(source_room_id, {})[dest_room_id] = portal
+    result = {}
+    for source_room_id, by_dest in found.items():
+        ordered = sorted(
+            by_dest.items(),
+            key=lambda item: (
+                item[1]["destination_name"].casefold(),
+                item[1]["destination_name"],
+                item[1]["plane_id"],
+                item[0],
+            ),
+        )
+        result[source_room_id] = [dict(portal) for _, portal in ordered]
     return result
 
 
@@ -152,12 +179,7 @@ class PlaneViewSet(ReadOnlyModelViewSet):
         tiles = visible_tiles_for_plane(plane, staff=staff, viewer=viewer)
 
         room_ids = [tile.room_id for tile in tiles]
-        portal_by_room = portal_target_planes_by_room(
-            room_ids,
-            exclude_plane_id=plane.pk,
-            staff=staff,
-            viewer=viewer,
-        )
+        portals = portals_by_room(room_ids, source_plane=plane, staff=staff, viewer=viewer)
         overlays = collect_overlays(room_ids, staff=staff, viewer=viewer)
         primary_region = overlays.get("primary_region", {})
         has_active_scene = overlays.get("has_active_scene", {})
@@ -178,7 +200,7 @@ class PlaneViewSet(ReadOnlyModelViewSet):
                 "terrain_label": styles[tile.terrain]["label"],
                 "terrain_color": styles[tile.terrain]["color"],
                 "sprite_url": styles[tile.terrain]["sprite"],
-                "portal_plane_id": portal_by_room.get(tile.room_id),
+                "portals": portals.get(tile.room_id, []),
                 "hangout_type": tile_hangout_type(tile.room),
                 "primary_region_id": (primary_region.get(tile.room_id) or {}).get("id"),
                 "primary_region_name": (primary_region.get(tile.room_id) or {}).get("name", ""),

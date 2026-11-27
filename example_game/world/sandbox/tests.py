@@ -664,22 +664,37 @@ class TestSeededMapWorld(SeededSandboxMixin, EvenniaTest):
 
     def test_the_portal_is_inferred_from_geometry_alone(self):
         # There is no portal flag anywhere. Consulate Hall gets a portal
-        # marker purely because one of its exits lands on a plane whose zstack
-        # is blank - and the plain "doors" exit that does it carries no
-        # direction alias, so the walk that laid out the surface never
-        # followed it.
-        from evennia_maps.api.views import portal_target_planes_by_room
+        # purely because one of its exits lands on another coordinate space -
+        # and the plain "doors" exit that does it carries no direction alias,
+        # so the walk that laid out the surface never followed it. The Lobby's
+        # `out` links back the same way (P5: any other plane except a floor of
+        # the same stack).
+        from evennia_maps.api.views import portals_by_room
         from evennia_maps.models import MapPlane, RoomTile
         from world.sandbox import content
 
         interior = MapPlane.objects.get(name=content.INTERIOR_PLANE_NAME)
         surface = MapPlane.objects.get(name=content.PLANE_NAME)
-        tiles = RoomTile.objects.filter(plane=surface)
-        portals = portal_target_planes_by_room(
-            [tile.room_id for tile in tiles], exclude_plane_id=surface.pk, staff=True
+        surface_portals = portals_by_room(
+            [tile.room_id for tile in RoomTile.objects.filter(plane=surface)],
+            source_plane=surface,
+            staff=True,
         )
         hall = RoomTile.objects.get(room_name="Consulate Hall").room_id
-        self.assertEqual(portals, {hall: interior.pk})
+        self.assertEqual(
+            surface_portals,
+            {hall: [{"plane_id": interior.pk, "destination_name": "Consulate Lobby"}]},
+        )
+        interior_portals = portals_by_room(
+            [tile.room_id for tile in RoomTile.objects.filter(plane=interior)],
+            source_plane=interior,
+            staff=True,
+        )
+        lobby = RoomTile.objects.get(room_name="Consulate Lobby").room_id
+        self.assertEqual(
+            interior_portals[lobby],
+            [{"plane_id": surface.pk, "destination_name": "Consulate Hall"}],
+        )
 
     def test_the_origin_tile_is_pinned(self):
         from evennia_maps.models import RoomTile

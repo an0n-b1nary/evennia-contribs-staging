@@ -130,7 +130,7 @@
 
 /* The glyph is a fixed-size pin centred on the portal cell, so it stays
    legible at every zoom. pointer-events are off so clicks fall through to the
-   cell beneath, which carries the tooltip and the navigation handler. */
+   cell beneath, which carries the tooltip and opens the room panel. */
 .evennia-maps-portal-marker {
   pointer-events: none;
   display: flex;
@@ -297,6 +297,14 @@
   margin-bottom: 0.5rem;
   color: var(--evennia-color-muted, #6c757d);
   font-size: 0.9rem;
+}
+
+/* "Go to <destination>" links on a portal room's panel, one per portal. */
+.evennia-maps-panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin-bottom: 0.5rem;
 }
 
 .evennia-maps-panel-desc {

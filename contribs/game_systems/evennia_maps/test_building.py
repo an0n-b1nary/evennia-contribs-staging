@@ -286,7 +286,7 @@ class TestPrivateWeb(MapsApiTestCase):
         tiles = self.client2.get(f"{self.base}/planes/{self.public.pk}/tiles/", format="json").data[
             "results"
         ]
-        self.assertIsNone(tiles[0]["portal_plane_id"])
+        self.assertEqual(tiles[0]["portals"], [])
 
     def test_offline_owner_gets_tiles_bounds_and_portal_into_private_stack(self):
         response = self.client2.get(f"{self.base}/planes/{self.plane.pk}/", format="json")
@@ -295,7 +295,9 @@ class TestPrivateWeb(MapsApiTestCase):
         tiles = self.client2.get(f"{self.base}/planes/{self.public.pk}/tiles/", format="json").data[
             "results"
         ]
-        self.assertEqual(tiles[0]["portal_plane_id"], self.plane.pk)
+        self.assertEqual(
+            tiles[0]["portals"], [{"plane_id": self.plane.pk, "destination_name": self.room1.key}]
+        )
         self.assertEqual(self.client2.get(f"{self.base}/planes/{self.floor.pk}/").status_code, 200)
 
     def test_room_panel_uses_the_same_offline_viewer_as_tiles(self):
@@ -317,7 +319,9 @@ class TestPrivateWeb(MapsApiTestCase):
         tiles = self.client2.get(f"{self.base}/planes/{self.plane.pk}/tiles/", format="json").data[
             "results"
         ]
-        self.assertEqual(tiles[0]["portal_plane_id"], self.public.pk)
+        self.assertEqual(
+            tiles[0]["portals"], [{"plane_id": self.public.pk, "destination_name": self.room2.key}]
+        )
 
     def test_private_html_routes_and_layers_use_the_same_rule(self):
         from django.contrib.auth.models import AnonymousUser
