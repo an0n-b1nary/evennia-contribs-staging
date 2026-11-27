@@ -8,11 +8,14 @@ by the contribs' own suites - this only checks the composition in
 typeclasses/characters.py and typeclasses/rooms.py.
 """
 
+from evennia.objects.objects import DefaultExit
 from evennia.utils.test_resources import EvenniaTest
 
+from evennia_maps.typeclasses import MapsExitMixin
 from evennia_posing import PosingCharacterMixin, PosingRoomMixin
 from evennia_social import SocialCharacterMixin, SocialRoomMixin
 from typeclasses.characters import Character
+from typeclasses.exits import BuildingExitMixin, Exit
 from typeclasses.rooms import Room
 
 
@@ -33,6 +36,15 @@ class TestTypeclassComposition(EvenniaTest):
     def test_room_mro_has_both_mixins(self):
         self.assertTrue(issubclass(Room, SocialRoomMixin))
         self.assertTrue(issubclass(Room, PosingRoomMixin))
+
+    def test_exit_mro_maps_before_building_and_default(self):
+        """MapsExitMixin comes first: its cmdset hooks wrap DefaultExit's, and
+        its delete() refreshes siblings only once BuildingExitMixin's
+        at_object_delete() has let the deletion through."""
+        mro = Exit.__mro__
+        self.assertTrue(issubclass(Exit, MapsExitMixin))
+        self.assertLess(mro.index(MapsExitMixin), mro.index(BuildingExitMixin))
+        self.assertLess(mro.index(MapsExitMixin), mro.index(DefaultExit))
 
     def test_room_seams_resolve(self):
         """room_type defaults to "ic"; active_scene_id resolves to None."""

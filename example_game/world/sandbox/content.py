@@ -429,9 +429,9 @@ IC_ROOMS = (
     # --- The interior: four rooms on a standalone plane --------------------
     # zstack "" (standalone), so it is not part of the vertical stack and is
     # reached only through a direction-less exit from Consulate Hall. That
-    # geometry - an exit onto a plane with a blank zstack - is the entire
-    # definition of a portal as far as the map is concerned; there is no
-    # portal flag anywhere.
+    # geometry - an exit onto a separate coordinate space (any other plane,
+    # except a floor of the same stack) - is the entire definition of a portal
+    # as far as the map is concerned; there is no portal flag anywhere.
     IcRoom(
         slug="lobby",
         name="Consulate Lobby",
@@ -492,7 +492,8 @@ IC_PLANES = (
 MAP_ORIGIN_SLUG = IC_ENTRY_SLUG
 
 # The interior is a separate walk with its own anchor, because no direction
-# exit reaches it - that is what makes it a portal rather than a neighbour.
+# exit reaches it; its doors land on a separate coordinate space, which is
+# what makes them a portal rather than a neighbour.
 INTERIOR_ORIGIN_SLUG = "lobby"
 
 # (from slug, to slug, (exit key, direction alias), (return key, return alias)).
@@ -531,8 +532,9 @@ IC_BOUNDARY_EXIT_KEYS = ("grid", "arrival")
 # The first is a flavor exit inside the overworld: the thing playtesters trip
 # over, better demonstrated than hidden. The second is the portal - the doors
 # into the Consulate Lobby. Both are "just an exit"; only their destinations
-# differ, and it is the *destination plane's* blank zstack that makes the
-# second one render a portal marker.
+# differ, and it is the destination lying on a separate coordinate space (any
+# other plane, except a floor of the same stack) that makes the second one a
+# portal.
 IC_FLAVOR_LINKS = (
     ("garden", "overlook", "path", "path"),
     ("consulate", "lobby", "doors", "out"),

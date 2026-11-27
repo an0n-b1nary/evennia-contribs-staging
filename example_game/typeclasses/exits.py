@@ -5,10 +5,23 @@ Exits are connectors between Rooms. An exit always has a destination property
 set and has a single command defined on itself with the same name as its key,
 for allowing Characters to traverse the exit to its destination.
 
+Contrib sandbox extensions:
+- `MapsExitMixin` (evennia_maps) — exit tags. The room's exit list shows
+  `<N> Salt Flats` for an exit declared `Salt Flats;n` or one the map puts
+  north of its room, and the exit answers `n` and `north` as well as its
+  name. It overrides `create_exit_cmdset`/`at_cmdset_get` and refreshes its
+  sibling exits from `delete()`, so it goes first: `BuildingExitMixin` can
+  veto a deletion in `at_object_delete()`, and a vetoed delete must refresh
+  nothing.
+- `BuildingExitMixin` (evennia_building) — protects Building's entrances
+  from deletion and checks departures on traversal.
+
 """
 
 from django.apps import apps
 from evennia.objects.objects import DefaultExit
+
+from evennia_maps.typeclasses import MapsExitMixin
 
 from .objects import ObjectParent
 
@@ -20,7 +33,7 @@ else:
         pass
 
 
-class Exit(BuildingExitMixin, ObjectParent, DefaultExit):
+class Exit(MapsExitMixin, BuildingExitMixin, ObjectParent, DefaultExit):
     """
     Exits are connectors between rooms. Exits are normal Objects except
     they defines the `destination` property and overrides some hooks

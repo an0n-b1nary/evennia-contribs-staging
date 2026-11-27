@@ -696,6 +696,69 @@ class TestSeededMapWorld(SeededSandboxMixin, EvenniaTest):
             [{"plane_id": surface.pk, "destination_name": "Consulate Hall"}],
         )
 
+    def _room_named(self, name):
+        from evennia.objects.models import ObjectDB
+
+        return ObjectDB.objects.get(db_key=name, db_location__isnull=True)
+
+    def test_the_lobby_lists_its_exits_with_tags(self):
+        # MapsExitMixin on the reference Exit: `gallery;north` and
+        # `study;east` are declared, the doors' way back is keyed `out`.
+        lobby = self._room_named("Consulate Lobby")
+        self.assertEqual(
+            lobby.get_display_exits(self.char1),
+            "|wExits:|n |y<N>|n gallery, |y<E>|n study, and |y<OUT>|n",
+        )
+
+    def test_o_takes_you_out_of_the_lobby(self):
+        lobby = self._room_named("Consulate Lobby")
+        hall = self._room_named("Consulate Hall")
+        self.char1.move_to(lobby, quiet=True, move_hooks=False)
+        self.char1.execute_cmd("o")
+        self.assertEqual(self.char1.location, hall)
+
+    def test_sample_homes_upstairs_door_takes_its_direction_from_the_map(self):
+        # The seed's map-inferred tag: Building places a home's floors on a
+        # private stack at the same x/y, so the undeclared `upstairs` door
+        # lists as UP and answers `u` and `up`.
+        from evennia.objects.models import ObjectDB
+
+        upstairs = ObjectDB.objects.get(db_key="upstairs")
+        tag = upstairs.get_exit_tag()
+        self.assertEqual((tag.label, tag.source), ("UP", "map"))
+        self.assertIn("|y<UP>|n upstairs", upstairs.location.get_display_exits(self.char1))
+        upstairs.at_cmdset_get()
+        self.assertEqual(upstairs.ndb.maps_exit_triggers, {"upstairs", "u", "up"})
+
+    def test_map_check_reports_the_undercroft_disagreements(self):
+        # The undercroft's hand-placed tiles (content.py's deliberate
+        # defects) contradict four declared directions. The tunnel <-> vault
+        # pair happens to agree, so it must not be reported.
+        from evennia_maps.commands import CmdMap
+
+        command = CmdMap()
+        command.caller = self.char1
+        lines = command._exit_check_sections()
+        start = next(
+            i
+            for i, line in enumerate(lines)
+            if line.startswith("Declared directions that disagree")
+        )
+        rows = []
+        for line in lines[start + 1 :]:
+            if not line.startswith("  "):
+                break
+            rows.append(line)
+        for row in (
+            "  The Cistern: tunnel (E) — expected (1, 0), found (2, 0)",
+            "  Service Tunnel: cistern (W) — expected (1, 0), found (0, 0)",
+            "  The Vault: sump (E) — expected (4, 0), found (1, 0)",
+            "  The Sump: vault (W) — expected (0, 0), found (3, 0)",
+        ):
+            self.assertIn(row, rows)
+        for agreeing in ("Service Tunnel: vault", "The Vault: tunnel"):
+            self.assertFalse([row for row in rows if agreeing in row], rows)
+
     def test_the_origin_tile_is_pinned(self):
         from evennia_maps.models import RoomTile
 
@@ -1132,6 +1195,32 @@ class TestMapWebSurface(SeededSandboxMixin, EvenniaTest):
         response = view(request, **kwargs)
         response.render()
         return response.content.decode()
+
+    def test_consulate_halls_tile_carries_scene_event_and_portal(self):
+        # The server half of #225: the one tile carries the live scene, the
+        # upcoming event and the portal together, so the live map can show
+        # all three in one panel.
+        from rest_framework.test import APIClient
+
+        from evennia_maps.models import MapPlane
+        from world.sandbox import content
+
+        surface = MapPlane.objects.get(name=content.PLANE_NAME)
+        interior = MapPlane.objects.get(name=content.INTERIOR_PLANE_NAME)
+        client = APIClient()
+        client.force_authenticate(user=self.account2)
+        response = client.get(f"/api/v1/planes/{surface.pk}/tiles/", format="json")
+        self.assertEqual(response.status_code, 200)
+        hall = next(t for t in response.data["results"] if t["room_name"] == "Consulate Hall")
+        self.assertTrue(hall["has_active_scene"])
+        self.assertEqual([scene["title"] for scene in hall["active_scenes"]], ["Kickoff Rehearsal"])
+        self.assertEqual(
+            [event["title"] for event in hall["upcoming_events"]],
+            [content.CALENDAR_EVENTS_BY_SLUG["kickoff"]["title"]],
+        )
+        self.assertEqual(
+            hall["portals"], [{"plane_id": interior.pk, "destination_name": "Consulate Lobby"}]
+        )
 
     def test_outbound_link_table_resolves_every_role(self):
         # overlay_url_templates() drops any role whose route is not mounted,
