@@ -47,3 +47,15 @@ def require_character(request) -> int:
     if character_id is None:
         raise PermissionDenied("A character is required for this action.")
     return character_id
+
+
+def can_view_scene(scene, character_id, *, staff=False):
+    """Use the same archive and privacy policy as the scene detail view."""
+    if scene.is_archived:
+        return False
+    if scene.is_web_readable(scene.privacy) or staff:
+        return True
+    return (
+        character_id is not None
+        and scene.participants.filter(character_id=character_id, is_invited=True).exists()
+    )

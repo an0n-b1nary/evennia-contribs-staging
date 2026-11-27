@@ -139,3 +139,7 @@ summing the yielded `Award` objects filtered to a single `character_id`.
 
 Override these if your game uses different app labels for scenes, calendar
 events, or board posts.
+
+## Plot follows and story links
+
+Apply Plots migrations 0005–0007. The upgrade imports valid character `plot_follows` Attribute entries according to current access, preserves their details, and leaves the old Attribute as rollback data. It creates no historical activity. The optional grouped Inbox requires Notices 0.1.3 and its 0002 migration. Earlier Inbox releases continue to support addressed requests, decisions and grants. Scenes 0.8.5 and Lore 0.10.6 recognize scoped links. Older readers still see the legacy whole-plot relationships.

@@ -8,6 +8,9 @@ summary: Starting a plot, running it with threads, tying scenes and events to it
 A **plot** is a storyline that players run, anything from a feud between two families to a smuggling ring. A plot ties together the scenes, events and posts that tell its story, so anyone can follow it from start to finish. Staff group plots into larger [[glossary-arc|arcs]].
 
 - `+plot` lists active public plots, and `+plot <number>` shows one.
+- `+plot/follow #12` follows an entire plot privately. Use `+plot/follow #12.3` for one thread, and append `=your note` to keep a private note about the follow.
+- `+plot/mine` lists your follows and their notes, your owned plots, and your thread leads and interests.
+- `+plot/unfollow #12` or `+plot/unfollow #12.3` removes a follow. You follow plots automatically while you own them.
 - `+plot/create <name>=<tagline>` proposes a plot, and `+plot/activate <number>` starts it.
 - `+plot/update <number>` adds an in-character update to the plot's story, and `+plot/note` adds an OOC note that only the plot's participants and staff can read.
 - `+plot/scene <number>=<scene>` ties a scene to the plot. `/event` and `/post` do the same for calendar events and board posts.

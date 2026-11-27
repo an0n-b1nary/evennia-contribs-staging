@@ -115,3 +115,40 @@ class TestSeededPlotThreads(SeededSandboxMixin, EvenniaTest):
         statuses = set(self.storm.story_threads.values_list("status", flat=True))
         self.assertEqual(statuses, {StoryThread.Status.LOOSE_END, StoryThread.Status.DECLINED})
         self.assertTrue(LoreNotice.objects.filter(character=self.owner).exists())
+
+    def test_plot_detail_follow_note_uses_the_selected_playable_character(self):
+        from evennia_plots.follows import change_follow
+        from evennia_plots.views import PlotDetailView
+
+        self.account.characters.add(self.char1)
+        self.account.characters.add(self.char2)
+        change_follow(self.storm, self.char1, detail="First character's follow note")
+        change_follow(self.storm, self.char2, detail="Second character's follow note")
+        for puppet, own, other in (
+            (self.char1, "First", "Second"),
+            (self.char2, "Second", "First"),
+        ):
+            html = self._render(PlotDetailView, user=self.account, puppet=puppet, pk=self.storm.pk)
+            self.assertIn(f"{own} character", html)
+            self.assertNotIn(f"{other} character", html)
+        for kwargs in ({}, {"user": self.account, "puppet": self.owner}):
+            html = self._render(PlotDetailView, pk=self.storm.pk, **kwargs)
+            self.assertNotIn("follow note", html)
+            self.assertNotIn("+plot/mine", html)
+
+    def test_ordinary_plot_seed_and_reset_preserve_legacy_effects_without_follow_activity(self):
+        from django.core.management import call_command
+
+        from evennia_notices.models import NoticeEvent
+        from evennia_plots.models import PlotActivity, PlotNoticeReceipt, PlotThread
+
+        self.assertFalse(PlotActivity.objects.exists())
+        self.assertFalse(PlotNoticeReceipt.objects.filter(kind="follow").exists())
+        call_command("seed_sandbox", verbosity=0)
+        self.assertFalse(PlotActivity.objects.exists())
+        self.assertFalse(PlotNoticeReceipt.objects.filter(kind="follow").exists())
+        self.assertFalse(NoticeEvent.objects.filter(routine_grouped=True).exists())
+        storm = PlotThread.objects.get(name=content.PLOT_THREAD["name"])
+        self.assertTrue(storm.scene_links.exists())
+        self.assertTrue(storm.story_threads.filter(status="requested").exists())
+        self.assertTrue(storm.story_threads.filter(carried_from__status="carried").exists())

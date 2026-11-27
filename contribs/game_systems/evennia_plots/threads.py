@@ -42,6 +42,7 @@ from evennia_plots.models import (
     StoryThreadInterest,
     ThreadLink,
     with_plot_writer,
+    with_plot_writers,
 )
 from evennia_plots.notices import record
 from evennia_plots.permissions import is_plot_staff
@@ -268,7 +269,10 @@ def _add_thread_locked(plot, actor, title, detail):
             thread=thread,
         )
     else:
+        from evennia_plots.activity import Kind, occurrence, stage
+
         _note_staff(plot, actor, "added thread", f"{thread.ref} {thread.title}")
+        stage(occurrence(Kind.OPENED, plot, actor, thread=thread))
     return thread
 
 
@@ -304,7 +308,13 @@ def _decide(thread, actor, status, reason=""):
         current.save(update_fields=fields)
         _note_staff(plot, actor, f"{action} thread request", f"{current.ref} {current.title}")
         kind = PlotNoticeReceipt.Kind.ACCEPT if accepted else PlotNoticeReceipt.Kind.DECLINE
-        record(kind, plot, actor, [(current.created_by, None)], thread=current)
+        from evennia_plots.activity import Kind, occurrence, stage
+
+        legacy = ((kind, plot, actor, [(current.created_by, None)]), {"thread": current})
+        if accepted:
+            stage(occurrence(Kind.ACCEPTED, plot, actor, thread=current), legacy=legacy)
+        else:
+            stage(legacy=legacy)
         return current, fields
 
     current, fields = with_plot_writer(thread.plot_id, decide)
@@ -423,7 +433,25 @@ def reveal(thread, actor):
 # ---------------------------------------------------------------------------
 
 
+def _mutate_thread(thread, write):
+    def locked(plot):
+        current = _locked_thread(plot, thread.pk)
+        current.plot = plot
+        return write(current)
+
+    current = with_plot_writer(thread.plot_id, locked)
+    thread.refresh_from_db()
+    thread.plot = current.plot
+    return thread
+
+
 def resolve(thread, actor, summary, reveal_answer=False):
+    return _mutate_thread(
+        thread, lambda current: _resolve_locked(current, actor, summary, reveal_answer)
+    )
+
+
+def _resolve_locked(thread, actor, summary, reveal_answer=False):
     """Resolve an open thread with an OOC summary, optionally revealing its answer."""
     plot = thread.plot
     _require_status(thread, StoryThread.Status.OPEN, what="only open threads can be resolved")
@@ -445,10 +473,17 @@ def resolve(thread, actor, summary, reveal_answer=False):
     thread.save(update_fields=[*fields, "updated_at"])
     if thread.is_held:
         _note_staff(plot, actor, "resolved held thread", thread.ref)
+    from evennia_plots.activity import Kind, occurrence, stage
+
+    stage(occurrence(Kind.RESOLVED, plot, actor, thread=thread))
     return thread
 
 
 def drop(thread, actor, reveal_answer=False):
+    return _mutate_thread(thread, lambda current: _drop_locked(current, actor, reveal_answer))
+
+
+def _drop_locked(thread, actor, reveal_answer=False):
     plot = thread.plot
     _require_manager(plot, actor, "drop threads")
     _require_status(thread, StoryThread.Status.OPEN, what="only open threads can be dropped")
@@ -462,10 +497,17 @@ def drop(thread, actor, reveal_answer=False):
         fields.append("sealed_answer_revealed")
     thread.save(update_fields=[*fields, "updated_at"])
     _note_staff(plot, actor, "dropped thread", thread.ref)
+    from evennia_plots.activity import Kind, occurrence, stage
+
+    stage(occurrence(Kind.DROPPED, plot, actor, thread=thread))
     return thread
 
 
 def reopen(thread, actor):
+    return _mutate_thread(thread, lambda current: _reopen_locked(current, actor))
+
+
+def _reopen_locked(thread, actor):
     plot = thread.plot
     _require_manager(plot, actor, "reopen threads")
     _require_status(
@@ -492,6 +534,9 @@ def reopen(thread, actor):
         ]
     )
     _note_staff(plot, actor, "reopened thread", thread.ref)
+    from evennia_plots.activity import Kind, occurrence, stage
+
+    stage(occurrence(Kind.REOPENED, plot, actor, thread=thread))
     return thread
 
 
@@ -571,6 +616,21 @@ def carry(thread, actor, target):
     Returns:
         tuple: (new StoryThread, bool answer_carried)
     """
+
+    def write(plots):
+        source = plots[thread.plot_id]
+        current = _locked_thread(source, thread.pk)
+        current.plot = source
+        return _carry_locked(current, actor, plots[target.pk])
+
+    result = with_plot_writers((thread.plot_id, target.pk), write)
+    thread.refresh_from_db()
+    return result
+
+
+def _carry_locked(thread, actor, target):
+    from evennia_plots.activity import Kind, occurrence, stage
+
     source = thread.plot
     _require_status(thread, StoryThread.Status.LOOSE_END, what="only loose ends can be carried")
     if target.pk == source.pk:
@@ -605,6 +665,10 @@ def carry(thread, actor, target):
         thread.carried_to = new
         thread.save(update_fields=["status", "carried_to", "updated_at"])
     _note_staff(source, actor, "carried thread", f"{thread.ref} → {new.ref}")
+    stage(
+        occurrence(Kind.CARRIED, source, actor, thread=thread, subject_id=new.pk),
+        occurrence(Kind.OPENED, target, actor, thread=new),
+    )
     return new, answer_carried
 
 
@@ -646,7 +710,10 @@ def _remove_owner_locked(plot, actor, character):
         raise ThreadError(f"{character.key} doesn't own plot #{plot.plot_number}.")
     if plot.owners.count() <= 1 and not is_plot_staff(actor):
         raise ThreadError("A plot keeps at least one owner. Add another owner first.")
+    from evennia_plots.follows import reconcile
+
     owner.delete()
+    reconcile(plot, character=character)
     _note_staff(plot, actor, "removed owner", character.key)
     return character
 

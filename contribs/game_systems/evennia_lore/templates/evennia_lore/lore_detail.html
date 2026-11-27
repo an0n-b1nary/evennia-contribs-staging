@@ -188,8 +188,9 @@
     <h2 class="h6">Linked Plots</h2>
     <ul class="list-unstyled small">
       {% for thread in linked_plots %}
-      {% url 'plot-detail' thread.pk as thread_url %}
-      <li>{% if thread_url %}<a href="{{ thread_url }}">{{ thread.name }}</a>{% else %}{{ thread.name }}{% endif %}</li>
+      {% url 'evennia_plots:plot-detail' thread.pk as thread_url %}
+      {% if not thread_url %}{% url 'plot-detail' thread.pk as thread_url %}{% endif %}
+      <li>{% if thread_url and thread.privacy != "private" %}<a href="{{ thread_url }}">{{ thread.name }}</a>{% else %}{{ thread.name }}{% endif %}</li>
       {% empty %}<li class="text-muted">Not recorded</li>
       {% endfor %}
     </ul>

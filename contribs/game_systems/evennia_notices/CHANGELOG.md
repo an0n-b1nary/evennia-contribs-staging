@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3 — 2026-11-26
+
+- Support opt-in five-minute routine activity windows with independently evaluated events and one live hint per window.
+
 ## 0.1.2 — 2026-11-26
 
 - `+notices/settings` and the web preferences page omit sources whose optional

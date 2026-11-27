@@ -69,7 +69,7 @@ def _resolve_context(session):
         return {"room_id": None, "region_id": None, "thread_ids": set()}
 
 
-def _lean_matches(entry, lean_type, lean_value):
+def _lean_matches(entry, lean_type, lean_value, character=None):
     """Return True if the entry matches the character's lore lean."""
     if lean_type is None or lean_value is None:
         return False
@@ -109,6 +109,7 @@ def _lean_matches(entry, lean_type, lean_value):
         from django.conf import settings as _s
 
         from evennia_lore.models import PlotLoreLink
+        from evennia_lore.plot_links import scoped_entry_ids
 
         # +investigate/plot stores the plot number; the web lean form stores
         # whatever was typed: a number ("#3", "3") or part of the plot's name.
@@ -125,7 +126,9 @@ def _lean_matches(entry, lean_type, lean_value):
         else:
             plots = PlotThread.objects.filter(name__icontains=value)
         thread_ids = plots.values_list("pk", flat=True)
-        return PlotLoreLink.objects.filter(entry=entry, thread_id__in=thread_ids).exists()
+        return PlotLoreLink.objects.filter(
+            entry=entry, thread_id__in=thread_ids
+        ).exists() or entry.pk in scoped_entry_ids(thread_ids, character)
     return False
 
 
@@ -167,6 +170,27 @@ def _build_pool(character, session):
             PlotLoreLink.objects.filter(thread_id__in=thread_ids).values_list("entry_id", flat=True)
         )
 
+    # The one-argument host hook remains unchanged. The shipped provider
+    # recognizes scoped scene relations using the receiving character.
+    from evennia_lore.plot_links import scoped_entry_ids
+
+    if getattr(settings, "LORE_SESSION_CONTEXT_PROVIDER", None) == (
+        "evennia_lore.integrations.session_context.get_session_context"
+    ):
+        from evennia_lore.integrations.session_context import visible_session_scopes
+
+        scopes = visible_session_scopes(session, character)
+        scope_parents = {scope.plot_id for scope in scopes}
+        plot_linked_pks.update(
+            PlotLoreLink.objects.filter(thread_id__in=scope_parents).values_list(
+                "entry_id", flat=True
+            )
+        )
+        plot_linked_pks.update(
+            scoped_entry_ids(scope_parents, character, thread_ids={scope.pk for scope in scopes})
+        )
+        plot_linked_pks.update(scoped_entry_ids(thread_ids, character))
+
     region_linked_pks = set()
     if region_id:
         region_linked_pks = set(
@@ -197,7 +221,7 @@ def _build_pool(character, session):
         if weight == 0:
             continue
 
-        if _lean_matches(entry, lean_type, lean_value):
+        if _lean_matches(entry, lean_type, lean_value, character):
             weight = int(Decimal(str(weight)) * lean_mult)
 
         pool.append((entry, weight))

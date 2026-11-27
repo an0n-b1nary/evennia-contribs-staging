@@ -17,6 +17,7 @@ Settings:
 """
 
 from django.conf import settings
+from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
 from django.db.models import Q
 from evennia.commands.default.muxcommand import MuxCommand
 from evennia.utils.eveditor import EvEditor
@@ -35,7 +36,6 @@ from evennia_lore.models import (
     LoreSceneLink,
     LoreTag,
     LoreVersion,
-    PlotLoreLink,
 )
 
 try:
@@ -974,25 +974,38 @@ class CmdLore(StrictSwitchMixin, EditingMixin, MuxCommand):
         if not _can_edit_entry(entry, caller):
             caller.msg("Only the entry author (or staff) can link plots.")
             return
-        plot_arg = plot_arg.lstrip("#")
-        if not plot_arg.isdigit():
-            caller.msg("Plot ID must be an integer (e.g. #5 or 5).")
+        from evennia_lore.plot_links import create_link, story_model
+
+        plot_part, dot, story_part = plot_arg.removeprefix("#").partition(".")
+        if not plot_part.isdecimal() or (dot and not story_part.isdecimal()):
+            caller.msg("Use a plot or thread reference such as #5 or #5.2.")
             return
         try:
-            PlotThread = _get_model("LORE_PLOTS_APP_LABEL", "PlotThread", "evennia_plots")
-            thread = PlotThread.objects.get(plot_number=int(plot_arg))
-        except Exception:
-            caller.msg(f"No plot #{plot_arg} found.")
+            plots = _get_model("LORE_PLOTS_APP_LABEL", "PlotThread", "evennia_plots")
+            plot = plots.objects.get(plot_number=int(plot_part))
+        except (LookupError, ObjectDoesNotExist, ValueError):
+            caller.msg(f"No plot #{plot_part} found.")
             return
-        _, created = PlotLoreLink.objects.get_or_create(
-            thread_id=thread.pk,
-            entry=entry,
-            defaults={"created_by": caller, "created_by_name": caller.key},
-        )
+        scope = None
+        if dot:
+            stories = story_model()
+            if stories is None:
+                caller.msg("Story thread linking is unavailable.")
+                return
+            scope = stories.objects.filter(plot=plot, number=int(story_part)).first()
+            if scope is None:
+                caller.msg("No such thread.")
+                return
+        try:
+            _, created = create_link(entry, plot, caller, scope)
+        except PermissionDenied as exc:
+            caller.msg(str(exc))
+            return
+        ref = scope.ref if scope else f"#{plot.plot_number}"
         if created:
-            caller.msg(f"|gLinked entry #{entry.entry_number} to plot #{thread.plot_number}.|n")
+            caller.msg(f"|gLinked entry #{entry.entry_number} to plot {ref}.|n")
         else:
-            caller.msg(f"Entry #{entry.entry_number} is already linked to #{thread.plot_number}.")
+            caller.msg(f"Entry #{entry.entry_number} is already linked to {ref}.")
 
     def _do_approve(self, arg):
         caller = self.caller

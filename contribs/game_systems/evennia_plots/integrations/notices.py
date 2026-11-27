@@ -2,6 +2,8 @@
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
 """Typed Plots events, current witnesses and shared Inbox presentation."""
 
+from collections import Counter
+
 from evennia.accounts.models import AccountDB
 from evennia.objects.models import ObjectDB
 
@@ -18,7 +20,7 @@ from evennia_links.notices import (
     normalize_rendered,
 )
 
-from ..models import PlotNoticeReceipt, PlotOwner, PlotThread, StoryThread
+from ..models import PlotActivity, PlotNoticeReceipt, PlotOwner, PlotThread, StoryThread
 
 SOURCE = "plots"
 Kind = PlotNoticeReceipt.Kind
@@ -34,6 +36,8 @@ ACCEPTED_THREAD = (
 
 
 def event_key(row):
+    if row.kind == Kind.FOLLOW:
+        return f"plot-follow-{row.activity_id}"
     if row.kind == Kind.REQUEST:
         return f"plot-request-{row.thread_id}-{row.owner_id}"
     if row.kind == Kind.GRANT:
@@ -42,6 +46,14 @@ def event_key(row):
 
 
 def event_for(row):
+    if row.kind == Kind.FOLLOW:
+        return NoticeEvent(
+            event_key(row),
+            row.occurred_at,
+            SubjectRef("plot-activity", str(row.activity_id)),
+            tuple(ActorRef("character", actor_id) for actor_id in row.activity.actor_ids),
+            {"character": row.character_id, "plot": row.plot_id, "kind": "follow"},
+        )
     grant = row.kind == Kind.GRANT
     subject = (
         SubjectRef("plot-owner", str(row.owner_id))
@@ -77,16 +89,61 @@ class Witnesses:
         self.plots = PlotThread.objects.in_bulk({row.plot_id for row in rows})
         self.threads = StoryThread.objects.in_bulk({row.thread_id for row in rows if row.thread_id})
         self.owners = PlotOwner.objects.in_bulk({row.owner_id for row in rows if row.owner_id})
+        self.activities = PlotActivity.objects.select_related("plot", "thread__plot").in_bulk(
+            {row.activity_id for row in rows if row.activity_id}
+        )
+        self.subjects = {}
+        if self.activities:
+            from ..linked_subjects import load_activity_subjects
+
+            self.subjects = load_activity_subjects(self.activities.values())
         self.objects = ObjectDB.objects.in_bulk(
-            {pk for row in rows for pk in (row.actor_id, row.character_id)}
+            {pk for row in rows for pk in (row.actor_id, row.character_id) if pk}
+            | {
+                actor
+                for activity in self.activities.values()
+                if isinstance(activity.actor_ids, list)
+                for actor in activity.actor_ids
+                if type(actor) is int and actor > 0
+            }
         )
 
-    def status(self, row):
+    def actors(self, row):
+        activity = self.activities.get(row.activity_id)
+        ids = activity.actor_ids if activity else [row.actor_id]
+        if not isinstance(ids, list) or any(
+            type(actor) is not int or actor not in self.objects for actor in ids
+        ):
+            return None
+        return tuple(self.objects[actor] for actor in ids)
+
+    def status(self, row, *, account=None):
         from ..threads import can_view_thread
 
         plot = self.plots.get(row.plot_id)
         actor = self.objects.get(row.actor_id)
         character = self.objects.get(row.character_id)
+        if row.kind == Kind.FOLLOW:
+            from ..activity import is_visible, valid_shape
+
+            activity = self.activities.get(row.activity_id)
+            if (
+                activity is None
+                or plot is None
+                or character is None
+                or activity.plot_id != row.plot_id
+                or activity.thread_id != row.thread_id
+                or activity.occurred_at != row.occurred_at
+                or row.event_key != event_key(row)
+                or not valid_shape(activity)
+                or self.actors(row) is None
+            ):
+                return "invalid"
+            return (
+                "visible"
+                if is_visible(activity, character, account=account, subjects=self.subjects)
+                else "hidden"
+            )
         if (
             plot is None
             or actor is None
@@ -145,6 +202,15 @@ class Witnesses:
             "View thread" if thread else "View plot",
             command=f"+thread {ref}" if thread else f"+plot {ref}",
         )
+        if row.kind == Kind.FOLLOW:
+            activity = self.activities[row.activity_id]
+            location = (
+                "a private plot"
+                if plot.privacy == PlotThread.Privacy.PRIVATE
+                else f"plot #{plot.plot_number}"
+            )
+            text = f"{activity.get_kind_display()} on {location} ({ref})."
+            return normalize_rendered(RenderedNotice(text, (action,)))
         if row.kind == Kind.REQUEST:
             action = NoticeAction("Review thread request", command=f"+thread {ref}")
             text = f"A thread request is ready for review ({ref})."
@@ -183,8 +249,17 @@ class Witnesses:
 
 
 def _matches(row, event):
-    if stored_event(row) != event:
+    try:
+        if stored_event(row) != event:
+            return False
+    except (AttributeError, TypeError, ValueError):
         return False
+    if row.kind == Kind.FOLLOW:
+        return (
+            type(event.payload["character"]) is int
+            and type(event.payload["plot"]) is int
+            and all(type(actor.id) is int for actor in event.actors)
+        )
     # Equality alone conflates boolean payload values with integer IDs.
     return (
         type(event.payload["character"]) is int
@@ -199,7 +274,7 @@ def _load_rows(events):
     keys = {event.event_id for event in events if isinstance(event.event_id, str)}
     return {
         (row.character_id, row.event_key): row
-        for row in PlotNoticeReceipt.objects.filter(
+        for row in PlotNoticeReceipt.objects.select_related("activity").filter(
             character_id__in=recipients, event_key__in=keys, state__in=(State.PENDING, State.INBOX)
         )
     }
@@ -214,6 +289,13 @@ def _authorized_character(context):
 
 class PlotNoticeSource:
     label = "Plots"
+
+    def routine_group_key(self, event):
+        if event.payload.get("kind") == Kind.FOLLOW:
+            plot_id = event.payload.get("plot")
+            if type(plot_id) is int and plot_id > 0:
+                return str(plot_id)
+        return None
 
     def prepare(self, context):
         from ..notices import prepare
@@ -234,7 +316,7 @@ class PlotNoticeSource:
             if row is None or not _matches(row, event):
                 outcome = Evaluation("invalid")
             else:
-                status = witnesses.status(row)
+                status = witnesses.status(row, account=context.account)
                 if status != "visible":
                     outcome = Evaluation(status)
                 elif context.account is None:
@@ -261,12 +343,52 @@ class PlotNoticeSource:
             row
             for row in rows.values()
             if getattr(context.account, "pk", None) not in row.suppressed_accounts
-            and witnesses.status(row) == "visible"
+            and witnesses.status(row, account=context.account) == "visible"
         ]
         if not eligible:
             raise ValueError("No current plot notice to render")
         if len(eligible) == 1:
             return witnesses.presentation(eligible[0])
+        if any(row.kind == Kind.FOLLOW for row in eligible):
+            from ..activity import Kind as ActivityKind
+
+            counts = Counter()
+            texts = []
+            actions = []
+            link_kinds = {
+                ActivityKind.SCENE,
+                ActivityKind.POST,
+                ActivityKind.EVENT,
+                ActivityKind.LORE,
+            }
+            for row in eligible:
+                if row.kind == Kind.FOLLOW:
+                    activity = witnesses.activities[row.activity_id]
+                    category = (
+                        "link"
+                        if activity.kind in link_kinds
+                        else {
+                            ActivityKind.IC: "IC update",
+                            ActivityKind.OOC: "OOC note",
+                        }.get(activity.kind, "plot change")
+                    )
+                    counts[(row.plot_id, category)] += 1
+                else:
+                    item = witnesses.presentation(row)
+                    texts.append(item.text)
+                    actions.extend(item.actions)
+            for (plot_id, category), count in counts.items():
+                plot = witnesses.plots[plot_id]
+                ref = f"#{plot.plot_number}"
+                label = (
+                    f"a private plot ({ref})" if plot.privacy == PlotThread.Privacy.PRIVATE else ref
+                )
+                noun = f"{category}s" if count != 1 else category
+                texts.append(f"{count} new {noun} on {label}.")
+                actions.append(NoticeAction(f"View plot {ref}", command=f"+plot {ref}"))
+            return normalize_rendered(
+                RenderedNotice(" ".join(texts), tuple(dict.fromkeys(actions)))
+            )
         return normalize_rendered(
             RenderedNotice(
                 "There is new plot activity.", (NoticeAction("View plots", "+plot/list"),)

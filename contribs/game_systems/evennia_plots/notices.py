@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from django.apps import apps
 from django.conf import settings
-from django.db import OperationalError, connection, transaction
+from django.db import DatabaseError, OperationalError, connection, transaction
 from django.db.models import F
 from django.utils import timezone
 from evennia.accounts.models import AccountDB
@@ -45,7 +45,7 @@ def _sqlite_retry(operation):
             sleep(0.025 * (attempt + 1))
 
 
-def _backend():
+def _backend(row=None):
     """Resolve a clean standalone host separately from a broken binding."""
     if not apps.is_installed("evennia_notices") or not getattr(settings, "NOTICES_ENABLED", True):
         return "standalone"
@@ -56,6 +56,11 @@ def _backend():
         return "standalone"
     try:
         if isinstance(source_registry().get(SOURCE), PlotNoticeSource):
+            if row is not None and row.kind == PlotNoticeReceipt.Kind.FOLLOW:
+                from evennia_notices import services
+
+                if not getattr(services, "SUPPORTS_ROUTINE_GROUPS", False):
+                    return "retry"
             return "inbox"
     except Exception:
         logger.warning("Plots notice binding could not be resolved")
@@ -94,15 +99,40 @@ def _lock_recipient_accounts(characters):
     return {pk: [accounts[owner] for owner in sorted(owners)] for pk, owners in memberships.items()}
 
 
+def _follow_mode(account):
+    if not apps.is_installed("evennia_notices"):
+        return None
+    try:
+        from evennia_notices.services import effective_mode
+
+        with transaction.atomic():
+            return effective_mode(account, SOURCE)
+    except (ImportError, DatabaseError):
+        # Optional installation or upgrade can briefly make preferences unavailable.
+        return None
+
+
 def _ignore(row, account, witnesses, cache=None):
     if account.pk in row.suppressed_accounts:
         return "suppress"
-    actor = witnesses.objects.get(row.actor_id)
-    return notice_ignore_status(account, actor, policy_cache=cache) if actor else "invalid"
+    actors = witnesses.actors(row)
+    if actors is None:
+        return "invalid"
+    policies = {notice_ignore_status(account, actor, policy_cache=cache) for actor in actors}
+    for result in ("suppress", "invalid", "defer"):
+        if result in policies:
+            return result
+    return "allow"
+
+
+def _policy(row, account, witnesses):
+    if row.kind == PlotNoticeReceipt.Kind.FOLLOW and _follow_mode(account) == "off":
+        return "suppress"
+    return _ignore(row, account, witnesses)
 
 
 def _snapshot(row, accounts, witnesses):
-    policies = {account.pk: _ignore(row, account, witnesses) for account in accounts}
+    policies = {account.pk: _policy(row, account, witnesses) for account in accounts}
     row.suppressed_accounts = sorted(
         set(row.suppressed_accounts)
         | {pk for pk, policy in policies.items() if policy == "suppress"}
@@ -110,39 +140,49 @@ def _snapshot(row, accounts, witnesses):
     return policies
 
 
-def record(kind, plot, actor, recipients, *, thread=None):
+def record(kind, plot, actor, recipients, *, thread=None, activity=None, accounts=None):
     """Stage receipts and arrange post-commit delivery for each exact recipient."""
-    if actor is None:
+    if actor is None and activity is None:
         return
     recipients = [
         (character, owner)
         for character, owner in recipients
-        if character is not None and character.pk != actor.pk
+        if character is not None and (activity is not None or character.pk != actor.pk)
     ]
     if not recipients:
         return
 
-    accounts = _lock_recipient_accounts([character for character, _ in recipients])
-    backend = _backend()
+    if accounts is None:
+        accounts = _lock_recipient_accounts([character for character, _ in recipients])
     for character, owner in recipients:
         row = PlotNoticeReceipt(
-            character=character, plot=plot, thread=thread, owner=owner, actor_id=actor.pk, kind=kind
+            character=character,
+            plot=plot,
+            thread=thread,
+            owner=owner,
+            actor_id=actor.pk if actor else None,
+            kind=kind,
+            activity=activity,
         )
+        if activity is not None:
+            row.occurred_at = activity.occurred_at
         row.event_key = event_key(row)
         owners = accounts.get(character.pk, [])
+        backend = _backend(row)
         if not owners:
-            _stage_transient(row)
+            if activity is None or backend == "standalone":
+                _stage_transient(row)
             continue
 
         witnesses = Witnesses([row])
         policies = _snapshot(row, owners, witnesses)
-        if backend == "standalone":
-            if witnesses.status(row) != "visible" or all(
-                policy == "suppress" for policy in policies.values()
-            ):
-                row.state = State.SUPPRESSED
-            elif _observed_offline(character, policies):
-                row.state = State.STANDALONE_OFFLINE
+        all_denied = all(policy == "suppress" for policy in policies.values())
+        if (activity is not None and all_denied) or (
+            backend == "standalone" and (witnesses.status(row) != "visible" or all_denied)
+        ):
+            row.state = State.SUPPRESSED
+        elif backend == "standalone" and _observed_offline(character, policies):
+            row.state = State.STANDALONE_OFFLINE
         row.save()
         if row.state == State.PENDING:
             transaction.on_commit(lambda row=row: _safe_route(row, fresh=True), robust=True)
@@ -224,7 +264,7 @@ def _route(row_id, character, *, fresh=False, context=None):
     if row is None:
         return
 
-    backend = _backend()
+    backend = _backend(row)
     row.last_attempt = timezone.now()
     witnesses = Witnesses([row])
     status = witnesses.status(row)
@@ -284,16 +324,23 @@ def _mark_retry(row_id):
 
 @transaction.atomic
 def _finalize(row, character, *, attempted, delivered):
-    _lock_recipient_accounts([character])
+    accounts = _lock_recipient_accounts([character]).get(character.pk, [])
     if delivered:
         state = State.FALLBACK_DELIVERED
     elif attempted:
         state = State.UNCERTAIN
     else:
         state = State.PENDING
-    PlotNoticeReceipt.objects.filter(pk=row.pk, claim=row.claim, state=State.ATTEMPTING).update(
-        state=state, claim=None, last_attempt=timezone.now()
-    )
+    matches = PlotNoticeReceipt.objects.filter(pk=row.pk, claim=row.claim, state=State.ATTEMPTING)
+    if row.kind == PlotNoticeReceipt.Kind.FOLLOW:
+        current = matches.select_for_update().first()
+        if current is None:
+            return
+        policies = _snapshot(current, accounts, Witnesses([current]))
+        if not attempted and policies and all(policy == "suppress" for policy in policies.values()):
+            state = State.SUPPRESSED
+        matches.update(suppressed_accounts=current.suppressed_accounts)
+    matches.update(state=state, claim=None, last_attempt=timezone.now())
 
 
 _waiting_finalizations = {}
@@ -325,31 +372,55 @@ def _current_claim(row, mode):
 
 
 def _write_policy(row, context, mode):
-    if mode == "playable" and _backend() != "standalone":
+    if mode == "playable" and _backend(row) != "standalone":
         return "defer", None
     current = _current_claim(row, mode)
     if current is None:
         return "invalid", None
     context.account.attributes.reset_cache()
     witnesses = Witnesses([current])
-    status = witnesses.status(current)
+    status = witnesses.status(current, account=context.account)
     if status != "visible":
         return status, None
-    return _ignore(current, context.account, witnesses), witnesses
+    policy = _policy(current, context.account, witnesses)
+    if policy == "suppress" and row.kind == PlotNoticeReceipt.Kind.FOLLOW:
+        _sqlite_retry(lambda: _remember_follow_denial(current, context.account, mode))
+    return policy, witnesses
 
 
 def _write_boundary(row, context, mode):
-    if mode == "playable" and _backend() != "standalone":
+    if mode == "playable" and _backend(row) != "standalone":
         return "defer"
     current = _current_claim(row, mode)
     if current is None:
         return "invalid"
-    status = Witnesses([current]).status(current)
+    status = Witnesses([current]).status(current, account=context.account)
     if status != "visible":
         return status
     if not _same_connection(context, mode):
         return "defer"
-    return "suppress" if context.account.pk in current.suppressed_accounts else "allow"
+    policy = _policy(current, context.account, Witnesses([current]))
+    if policy == "suppress" and row.kind == PlotNoticeReceipt.Kind.FOLLOW:
+        _sqlite_retry(lambda: _remember_follow_denial(current, context.account, mode))
+    return policy
+
+
+@transaction.atomic
+def _remember_follow_denial(row, account, mode):
+    if mode != "playable":
+        row.suppressed_accounts = sorted({*row.suppressed_accounts, account.pk})
+        return
+    accounts = _lock_recipient_accounts([row.character]).get(row.character_id, [])
+    if account.pk not in {viewer.pk for viewer in accounts}:
+        return
+    current = (
+        PlotNoticeReceipt.objects.select_for_update()
+        .filter(pk=row.pk, claim=row.claim, state=State.ATTEMPTING)
+        .first()
+    )
+    if current is not None and account.pk not in current.suppressed_accounts:
+        current.suppressed_accounts = sorted({*current.suppressed_accounts, account.pk})
+        current.save(update_fields=["suppressed_accounts"])
 
 
 def _send(row, sessions, *, mode="playable"):

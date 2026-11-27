@@ -54,6 +54,19 @@ class Source:
         return RenderedNotice("; ".join(e.payload.get("text", e.event_id) for e in events))
 
 
+class RoutineSource(Source):
+    """Opt-in adapter used to exercise cap, cursors and independent event state."""
+
+    def routine_group_key(self, event):
+        return event.payload.get("group")
+
+
+ROUTINE_SOURCES = {
+    "test": "evennia_notices.tests.test_services.RoutineSource",
+    "other": "evennia_notices.tests.test_services.Source",
+}
+
+
 SOURCES = {
     "test": "evennia_notices.tests.test_services.Source",
     "other": "evennia_notices.tests.test_services.Source",
@@ -368,3 +381,37 @@ class ServicesTests(EvenniaTest):
         self.assertEqual(result.status, "retry")
         self.assertEqual(ServerConfig.objects.conf("test_pending_source")["routed"], False)
         self.assertFalse(DeliveryReceipt.objects.exists())
+
+
+@override_settings(LINKS_NOTICE_SOURCES=ROUTINE_SOURCES, NOTICES_ROUTINE_LIMIT=3)
+class RoutineGroupTests(EvenniaTest):
+    def setUp(self):
+        super().setUp()
+        self.account.characters.add(self.char1)
+        self.context = NoticeContext(self.account, self.char1)
+
+    def emit(self, event_id, group=None, **kwargs):
+        return route(
+            self.char1,
+            source="test",
+            event=NoticeEvent(event_id, timezone.now(), payload={"group": group}, **kwargs),
+            context=self.context,
+        )
+
+    def test_active_plot_windows_stay_actionable_under_compaction(self):
+        self.emit("first", "a")
+        self.emit("second", "b")
+        self.emit("legacy-a")
+        self.emit("legacy-b")
+        self.emit("append", "a")
+        items = project(self.context)
+        by_id = {event.event_id: item for item in items for event in item.events}
+        self.assertEqual(len(items), 3)
+        self.assertEqual(by_id["first"], by_id["append"])
+        self.assertEqual(by_id["legacy-a"], by_id["legacy-b"])
+        self.assertNotEqual(by_id["first"], by_id["second"])
+        mutate(self.context, by_id["first"].notice.public_ref, "clear")
+        self.assertEqual(
+            {event.event_id for item in project(self.context) for event in item.events},
+            {"second", "legacy-a", "legacy-b"},
+        )

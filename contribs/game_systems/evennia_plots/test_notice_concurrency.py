@@ -301,3 +301,58 @@ class PlotNoticeConcurrencyTests(TransactionTestCase):
         self.assertLessEqual(puppet.msg.call_count, 1)
         row.refresh_from_db()
         self.assertEqual(row.state, State.INBOX)
+
+    def _observe_account_writer_order(self, operation):
+        order = []
+
+        def observe(execute, sql, params, many, context):
+            if sql.startswith('UPDATE "accounts_accountdb"') and '"id" = %s' in sql:
+                order.append(params[-1])
+            return execute(sql, params, many, context)
+
+        with connections["default"].execute_wrapper(observe):
+            operation()
+        return order
+
+    def test_accept_locks_union_of_owner_follow_and_legacy_requester_in_order(self):
+        plot = self.plot()
+        request = self.request(plot)
+        order = self._observe_account_writer_order(lambda: threads.accept(request, self.owner))
+        self.assertEqual(order, sorted([self.account.pk, self.requester_account.pk]))
+        self.assertEqual(
+            set(
+                PlotNoticeReceipt.objects.filter(thread=request).values_list("kind", "character_id")
+            ),
+            {
+                (Kind.REQUEST, self.owner.pk),
+                (Kind.ACCEPT, self.requester.pk),
+                (Kind.FOLLOW, self.owner.pk),
+            },
+        )
+        with self.assertRaises(threads.ThreadError):
+            threads.accept(request, self.owner)
+
+    def test_closure_locks_union_of_plot_and_thread_subscribers_in_order(self):
+        from evennia_plots.follows import change_follow
+        from evennia_plots.models import PlotActivity
+
+        plot = PlotThread.create_thread("Closure race", self.requester)
+        plot.activate()
+        thread = threads.add_thread(plot, self.requester, "Different scope")
+        change_follow(plot, self.owner, thread)
+        order = self._observe_account_writer_order(plot.conclude)
+        self.assertEqual(order, sorted([self.account.pk, self.requester_account.pk]))
+        relevant = PlotNoticeReceipt.objects.filter(
+            plot=plot, activity__kind__in=(PlotActivity.Kind.CONCLUDED, PlotActivity.Kind.CLOSED)
+        )
+        self.assertEqual(
+            set(relevant.values_list("activity__kind", "character_id")),
+            {
+                (PlotActivity.Kind.CONCLUDED, self.requester.pk),
+                (PlotActivity.Kind.CLOSED, self.requester.pk),
+                (PlotActivity.Kind.CLOSED, self.owner.pk),
+            },
+        )
+        with self.assertRaises(ValueError):
+            plot.conclude()
+        self.assertEqual(relevant.count(), 3)

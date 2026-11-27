@@ -62,6 +62,50 @@ class PlotNoticeFixture(EvenniaTest):
 
 @override_settings(LINKS_NOTICE_SOURCES={})
 class StandalonePlotNoticeTests(PlotNoticeFixture):
+    def test_follow_fallback_reaches_only_the_connected_exact_character(self):
+        from evennia_plots.follows import change_follow
+        from evennia_plots.models import PlotUpdate
+
+        change_follow(self.plot, self.char2)
+        exact = connected(self.account2, self.char2)
+        sibling = connected(self.account2, self.requester)
+        with (
+            patch(SESSION_LIST, return_value=[exact, sibling]),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            PlotUpdate.create_update(self.plot, self.char1, "Fallback example")
+        exact.msg.assert_called_once()
+        sibling.msg.assert_not_called()
+        self.assertIn("IC update", exact.msg.call_args.args[0])
+        self.assertEqual(
+            PlotNoticeReceipt.objects.get(character=self.char2, kind=Kind.FOLLOW).state,
+            State.FALLBACK_DELIVERED,
+        )
+
+    @skipUnless(HAS_INBOX, "Inbox partner is absent")
+    def test_disabled_off_snapshot_blocks_restored_transfer(self):
+        from evennia_notices.models import DeliveryReceipt, SourcePreference
+        from evennia_plots.follows import change_follow
+        from evennia_plots.models import PlotUpdate
+
+        change_follow(self.plot, self.char2)
+        preference = SourcePreference.objects.create(
+            account=self.account2, source="plots", mode="off"
+        )
+        with override_settings(NOTICES_ENABLED=False), self.captureOnCommitCallbacks(execute=True):
+            PlotUpdate.create_update(self.plot, self.char1, "Suppressed follow")
+        row = PlotNoticeReceipt.objects.get(character=self.char2, kind=Kind.FOLLOW)
+        self.assertEqual(row.state, State.SUPPRESSED)
+        self.assertEqual(row.suppressed_accounts, [self.account2.pk])
+        preference.mode = "immediate"
+        preference.save(update_fields=["mode"])
+        with (
+            override_settings(LINKS_NOTICE_SOURCES=REGISTRY, NOTICES_ENABLED=True),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            notices.prepare(NoticeContext(self.account2, self.char2))
+        self.assertFalse(DeliveryReceipt.objects.filter(event_id=row.event_key).exists())
+
     def test_offline_standalone_is_terminal_and_rollback_is_silent(self):
         request = self.request()
         self.assertEqual(PlotNoticeReceipt.objects.get().state, State.STANDALONE_OFFLINE)
@@ -368,7 +412,13 @@ class InboxPlotNoticeTests(PlotNoticeFixture):
         self.assertEqual(accepted.status, StoryThread.Status.LOOSE_END)
         self.assertEqual(silent.status, StoryThread.Status.DECLINED)
         self.assertIsNone(silent.decided_by_id)
-        self.assertFalse(self.project())
+        self.assertFalse(
+            [
+                item
+                for item in self.project()
+                if any(event.payload["kind"] != Kind.FOLLOW for event in item.events)
+            ]
+        )
         projected = self.project(self.account2, self.requester)
         self.assertEqual(len(projected), 2)
         self.assertNotIn("Private decision prose", repr([item.text for item in projected]))
@@ -597,3 +647,266 @@ class InboxPlotNoticeTests(PlotNoticeFixture):
         self.assertEqual(outcomes[rows[0].event_key].status, "invalid")
         self.assertEqual(outcomes[rows[1].event_key].reason, "context")
         self.assertEqual(second.status, StoryThread.Status.REQUESTED)
+
+
+@skipUnless(HAS_INBOX, "Inbox partner is absent")
+@override_settings(LINKS_NOTICE_SOURCES=REGISTRY, NOTICES_ENABLED=True)
+class PlotFollowInboxTests(PlotNoticeFixture):
+    def setUp(self):
+        super().setUp()
+        from evennia_plots import follows
+
+        follows.change_follow(self.plot, self.char2)
+
+    def update(self, plot=None, *, note=False):
+        from evennia_plots.models import PlotUpdate
+
+        with self.captureOnCommitCallbacks(execute=True):
+            return PlotUpdate.create_update(
+                plot or self.plot,
+                self.char1,
+                "Private creative text",
+                update_type="ooc" if note else "ic",
+            )
+
+    def test_follow_batch_rechecks_each_constituent_and_hints_once(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from evennia_notices.models import DeliveryReceipt, RoutineGroupWindow, SourcePreference
+        from evennia_notices.services import mutate, project, summarize
+
+        SourcePreference.objects.create(account=self.account2, source="plots", mode="immediate")
+        first = connected(self.account2, self.char2)
+        second = connected(self.account2, self.char2)
+        sibling = connected(self.account2, self.requester)
+        first.msg.side_effect = RuntimeError("first write failed")
+        context = NoticeContext(self.account2, self.char2)
+        with patch(SESSION_LIST, return_value=[first, second, sibling]):
+            self.update()
+            self.update(note=True)  # char2 does not have OOC access
+            original = project(context)[0]
+            mutate(context, original.notice.public_ref, "clear")
+            self.update()
+            [item] = project(context)
+            self.assertEqual(item.notice.public_ref, original.notice.public_ref)
+            self.assertEqual(len(item.events), 1)
+            first.msg.assert_called_once()
+            second.msg.assert_called_once()
+            sibling.msg.assert_not_called()
+            self.assertEqual(summarize(context), (1, 0))
+            window = RoutineGroupWindow.objects.get(recipient__character=self.char2, source="plots")
+            original_envelope = window.envelope
+            original_envelope_id = original_envelope.pk
+            original_envelope.delete()
+            self.update()
+            replacement = RoutineGroupWindow.objects.get(pk=window.pk)
+            self.assertNotEqual(replacement.envelope_id, original_envelope_id)
+            self.assertEqual(replacement.expires_at, window.expires_at)
+            first.msg.assert_called_once()
+            second.msg.assert_called_once()
+            RoutineGroupWindow.objects.filter(pk=window.pk).update(
+                expires_at=timezone.now() - timedelta(seconds=1)
+            )
+            self.update()
+            self.assertEqual(second.msg.call_count, 2)
+        self.assertEqual(
+            DeliveryReceipt.objects.filter(source="plots", recipient__character=self.char2).count(),
+            4,
+        )
+
+    @override_settings(NOTICES_ROUTINE_LIMIT=1)
+    def test_off_snapshot_survives_a_protected_window_retry_and_quiet_transfer(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from evennia_notices.models import DeliveryReceipt, RoutineGroupWindow, SourcePreference
+        from evennia_notices.services import mutate, project, summarize
+        from evennia_plots.follows import change_follow
+
+        self.account.characters.add(self.char2)
+        SourcePreference.objects.create(account=self.account, source="plots", mode="off")
+        SourcePreference.objects.create(account=self.account2, source="plots", mode="summary")
+        blocker = PlotThread.create_thread("Protected plot", self.char1)
+        blocker.activate()
+        change_follow(blocker, self.char2)
+        self.update(blocker)
+        self.update(self.plot)
+        row = PlotNoticeReceipt.objects.get(plot=self.plot, character=self.char2, kind=Kind.FOLLOW)
+        self.assertEqual(row.suppressed_accounts, [self.account.pk])
+        self.assertEqual(row.state, State.PENDING)
+        self.assertFalse(DeliveryReceipt.objects.filter(event_id=row.event_key).exists())
+
+        SourcePreference.objects.filter(account=self.account, source="plots").update(
+            mode="immediate"
+        )
+        RoutineGroupWindow.objects.filter(recipient__character=self.char2).update(
+            expires_at=timezone.now() - timedelta(seconds=1)
+        )
+        # Free the existing slot by acknowledging the existing eligible plot.
+        allowed = NoticeContext(self.account2, self.char2)
+        [original] = project(allowed)
+        mutate(allowed, original.notice.public_ref, "clear")
+        denied = NoticeContext(self.account, self.char2)
+        socket_a = connected(self.account, self.char2)
+        socket_b = connected(self.account2, self.char2)
+        with (
+            patch(SESSION_LIST, return_value=[socket_a, socket_b]),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            notices.prepare(allowed)
+        row.refresh_from_db()
+        receipt = DeliveryReceipt.objects.get(event_id=row.event_key)
+        self.assertEqual(receipt.transfer_id, receipt.event_id)
+        self.assertEqual(row.state, State.INBOX)
+        self.assertEqual(row.suppressed_accounts, [self.account.pk])
+        [item] = project(allowed)
+        self.assertEqual(len(item.events), 1)
+        self.assertFalse(project(denied))
+        self.assertEqual(summarize(denied), (0, 0))
+        self.assertFalse(project(denied, public_ref=item.notice.public_ref))
+        for verb in ("read", "clear"):
+            with self.assertRaises(ValueError):
+                mutate(denied, item.notice.public_ref, verb)
+        socket_a.msg.assert_not_called()
+        socket_b.msg.assert_not_called()
+
+    def test_event_family_matrix_delivers_one_receipt_for_each_subscribed_character(self):
+        from evennia_notices.services import project
+        from evennia_plots.follows import change_follow
+        from evennia_plots.models import PlotActivity, ThreadLink
+
+        def apply(operation):
+            with self.captureOnCommitCallbacks(execute=True):
+                return operation()
+
+        request = self.request("Private request subject")
+        self.assertFalse(PlotActivity.objects.filter(thread=request).exists())
+        story = apply(lambda: threads.add_thread(self.plot, self.char1, "Open subject"))
+        unrelated = apply(lambda: threads.add_thread(self.plot, self.char1, "Other subject"))
+        change_follow(self.plot, self.char2, story)
+        change_follow(self.plot, self.requester, story)
+        apply(lambda: threads.accept(request, self.char1))
+        apply(lambda: threads.resolve(story, self.char1, "Resolution outside notices"))
+        apply(lambda: threads.reopen(story, self.char1))
+        apply(lambda: threads.drop(story, self.char1))
+        apply(lambda: threads.reopen(story, self.char1))
+        self.update()
+        self.update(note=True)
+        apply(lambda: self.plot.conclude(self.char1))
+        sequel = PlotThread.create_thread("Continuation", self.char1)
+        sequel.activate()
+        apply(lambda: ThreadLink.create_sequel(sequel, self.plot, self.char1))
+        apply(lambda: threads.carry(story, self.char1, sequel))
+        apply(lambda: self.plot.archive(self.char1))
+
+        expected = {
+            "ic",
+            "opened",
+            "accepted",
+            "reopened",
+            "resolved",
+            "dropped",
+            "closed",
+            "carried",
+            "concluded",
+            "archived",
+            "sequel",
+        }
+        rows = PlotNoticeReceipt.objects.filter(
+            kind=Kind.FOLLOW,
+            character=self.char2,
+            plot=self.plot,
+        )
+        self.assertEqual(set(rows.values_list("activity__kind", flat=True)), expected)
+        self.assertEqual(rows.filter(thread=story, activity__kind="reopened").count(), 2)
+        self.assertEqual(rows.filter(thread=unrelated, activity__kind="opened").count(), 1)
+        story_only = PlotNoticeReceipt.objects.filter(kind=Kind.FOLLOW, character=self.requester)
+        self.assertEqual(set(story_only.values_list("thread_id", flat=True)), {story.pk})
+        self.assertFalse(rows.filter(activity__kind="ooc").exists())
+        self.assertEqual(PlotActivity.objects.filter(plot=sequel, kind="opened").count(), 1)
+        [inbox] = project(NoticeContext(self.account2, self.char2), source="plots")
+        self.assertEqual(len(inbox.events), rows.count())
+        self.assertNotIn("Resolution outside notices", inbox.text)
+
+    def test_four_link_kinds_at_both_scopes_and_immutable_author_provenance(self):
+        from django.apps import apps
+        from django.utils import timezone
+
+        for app in ("evennia_boards", "evennia_calendar", "evennia_lore", "evennia_scenes"):
+            if not apps.is_installed(app):
+                self.skipTest(f"Optional partner {app} is absent")
+        from evennia_boards.models import Board, Post
+        from evennia_calendar.models import CalendarEvent
+        from evennia_lore.models import LoreEntry
+        from evennia_lore.plot_links import create_link
+        from evennia_notices.services import project
+        from evennia_plots.follows import change_follow
+        from evennia_plots.models import PlotBoardLink, PlotCalendarLink, ScenePlotLink
+        from evennia_scenes.models import Scene
+
+        story = threads.add_thread(self.plot, self.char1, "Scope")
+        change_follow(self.plot, self.requester, story)
+        scene = Scene.objects.create(title="Scoped scene", creator=self.requester)
+        board = Board.objects.create(name="Activity board", board_type="ic")
+        post = Post.create_post(board, self.requester, "Scoped post", "Subject body")
+        calendar = CalendarEvent.objects.create(
+            title="Scoped event",
+            creator=self.requester,
+            scheduled_time=timezone.now(),
+        )
+        lore = LoreEntry.objects.create(
+            entry_number=65,
+            title="Scoped lore",
+            author=self.requester,
+            status="published",
+        )
+        operations = (
+            (
+                "scene",
+                lambda scope: ScenePlotLink.create_link(
+                    scene, self.plot, self.char1, story_thread=scope
+                ),
+            ),
+            (
+                "post",
+                lambda scope: PlotBoardLink.create_link(
+                    self.plot, post, self.char1, story_thread=scope
+                ),
+            ),
+            (
+                "event",
+                lambda scope: PlotCalendarLink.create_link(
+                    self.plot, calendar, self.char1, story_thread=scope
+                ),
+            ),
+            ("lore", lambda scope: create_link(lore, self.plot, self.char1, scope)),
+        )
+        with self.captureOnCommitCallbacks(execute=True):
+            for _, create in operations:
+                for scope in (None, story):
+                    self.assertTrue(create(scope)[1])
+                    self.assertFalse(create(scope)[1])
+        receipts = PlotNoticeReceipt.objects.filter(
+            plot=self.plot,
+            character=self.char2,
+            activity__kind__in=[kind for kind, _ in operations],
+        )
+        self.assertEqual(receipts.count(), 8)
+        self.assertEqual(receipts.filter(thread=story).count(), 4)
+        scene.creator = self.char1
+        scene.save(update_fields=["creator"])
+        self.assertEqual(
+            receipts.filter(activity__kind="scene").first().activity.actor_ids,
+            sorted([self.char1.pk, self.requester.pk]),
+        )
+        [item] = project(NoticeContext(self.account2, self.char2), source="plots")
+        self.assertIn("8 new links", item.text)
+        calendar.is_cancelled = True
+        calendar.save(update_fields=["is_cancelled"])
+        lore.is_archived = True
+        lore.save(update_fields=["is_archived"])
+        [item] = project(NoticeContext(self.account2, self.char2), source="plots")
+        self.assertIn("4 new links", item.text)
