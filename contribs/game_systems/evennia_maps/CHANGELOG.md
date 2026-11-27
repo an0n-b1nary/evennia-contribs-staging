@@ -25,7 +25,8 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Exit tags** (#183). The new opt-in `MapsExitMixin` gives each exit a tag, first match
   wins: a declared direction, a direction inferred from the map (neighbouring cells, only
   when exactly one exit fits and only for exits everyone can see), the shortest alias up to
-  `MAPS_EXIT_TAG_MAX_LENGTH`, or none. The tag's direction names are added to the exit's
+  `MAPS_EXIT_TAG_MAX_LENGTH`, or none. An exit into a room the web map hides never takes a
+  direction from the map. The tag's direction names are added to the exit's
   triggers, so `<N> Salt Flats` answers `n` and `north`. Built commands are rebuilt when
   tiles or sibling exits change, and before matching when an exit was relinked or relocked.
   A map tag never moves or places a room.
@@ -41,7 +42,8 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   plane and room cascades, the admin). Admin tile edits now send `tile_placed`.
 - Portal cells open the room panel with one "Go to <destination>" link per portal; the
   tooltip names the room and its portals and keeps the room's terrain, region and badges.
-  A live scene on a portal room turns its border to the active colour.
+  A live scene on a portal room turns its border to the active colour. Players get no portal
+  for an exit without the default view lock; staff still do.
 - Lore pins sit in a cell's top-right corner and hangout markers in its top-left, so they
   no longer cover each other or the portal arrow.
 

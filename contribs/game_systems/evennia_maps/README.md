@@ -153,8 +153,9 @@ With `MapsExitMixin`, every exit gets a tag, first match wins:
 1. **Declared:** its key or an alias is a direction name. `Salt Flats;n` is `<N>`.
 2. **Map:** its two rooms are neighbours on the map — one cell apart on one plane, or the
    same x/y one floor apart in one stack — and no other exit in the room fits or declares that
-   direction. Only exits everyone can see (the default view lock) take a direction this way;
-   a hidden exit still counts, so it can't hand its direction to a sibling.
+   direction. Only exits everyone can see (the default view lock), into rooms the web map
+   shows, take a direction this way, so a tag never reveals a secret passage or places a hidden
+   room. Such an exit still counts, so it can't hand its direction to a sibling.
 3. **Alias:** its shortest alias, up to `MAPS_EXIT_TAG_MAX_LENGTH` characters: `<LADDER>`.
 4. No tag.
 
@@ -193,9 +194,10 @@ interior's way out portals back. Floors of one stack are never portals; `u`/`d` 
 The tile feed carries a `portals` list per tile, one `{plane_id, destination_name}` per
 destination room, named for the room and ordered by name. Each portal is filtered for the
 viewer on its own: an archived plane, a plane the viewer can't see, or a hidden destination
-room drops only that entry. On the live map a portal cell keeps its fill and arrow, its
-tooltip names the room and its portals ("Consulate Hall · Consulate Lobby"), and clicking it
-opens the room panel with a **Go to** link per portal.
+room drops only that entry, and for players so does an exit without the default view lock.
+On the live map a portal cell keeps its fill and arrow, its tooltip names the room and its
+portals ("Consulate Hall · Consulate Lobby"), and clicking it opens the room panel with a
+**Go to** link per portal.
 
 ---
 
