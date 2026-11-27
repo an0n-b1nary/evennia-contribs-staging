@@ -16,9 +16,26 @@ placement.py and transplant.py never see them.
 
 The table is settings-overridable: a game may add or replace entries via
 settings.MAPS_DIRECTION_OFFSETS, merged over the module default.
+
+Exit tags (room_exit_tags / exit_tag) label an exit for the room's exit
+list. First match wins:
+
+1. declared: the exit's key or an alias is a direction name;
+2. map: the exit's two rooms are neighbours on the map (one cell apart on
+   one plane, or the same x/y one floor apart in one stack), the exit has
+   the default view lock, and no other exit in the room fits or declares
+   that direction;
+3. alias: the exit's shortest alias, upper-cased, if it is no longer than
+   MAPS_EXIT_TAG_MAX_LENGTH;
+4. no tag.
+
+A map tag never moves or places a room: layout reads declared directions
+only, through resolve().
 """
 
 import contextlib
+from collections import Counter
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 from django.conf import settings
@@ -200,6 +217,30 @@ def lookup(name):
     return None
 
 
+def _name_index(groups):
+    index = {}
+    for group in groups:
+        for name in group.names:
+            index.setdefault(name, group)
+    return index
+
+
+def _exit_names(exit_obj):
+    names = [exit_obj.key]
+    with contextlib.suppress(AttributeError):
+        names.extend(exit_obj.aliases.all())
+    return names
+
+
+def _declared_from(names, index):
+    found = [index.get(str(name).strip().lower()) for name in names if name]
+    found = [group for group in found if group is not None]
+    for group in found:
+        if group.is_layout:
+            return group
+    return found[0] if found else None
+
+
 def declared_from_names(names):
     """
     Return the direction a list of exit names declares.
@@ -214,17 +255,7 @@ def declared_from_names(names):
     Returns:
         Direction or None: The declared group, or None.
     """
-    groups = directions()
-    index = {}
-    for group in groups:
-        for name in group.names:
-            index.setdefault(name, group)
-    found = [index.get(str(n).strip().lower()) for n in names if n]
-    found = [group for group in found if group is not None]
-    for group in found:
-        if group.is_layout:
-            return group
-    return found[0] if found else None
+    return _declared_from(names, _name_index(directions()))
 
 
 def declared(exit_obj):
@@ -238,10 +269,7 @@ def declared(exit_obj):
     Returns:
         Direction or None: The declared group (in/out included), or None.
     """
-    names = [exit_obj.key]
-    with contextlib.suppress(AttributeError):
-        names.extend(exit_obj.aliases.all())
-    return declared_from_names(names)
+    return declared_from_names(_exit_names(exit_obj))
 
 
 def resolve(exit_obj):
@@ -273,3 +301,358 @@ def resolve(exit_obj):
         if offset is not None:
             return offset
     return None
+
+
+# ---------------------------------------------------------------------------
+# Exit tags
+# ---------------------------------------------------------------------------
+
+DEFAULT_EXIT_TAG_FORMAT = "|y<{tag}>|n {name}"
+"""MAPS_EXIT_TAG_FORMAT default: the tag in yellow, then the exit's name."""
+
+DEFAULT_EXIT_TAG_MAX_LENGTH = 6
+"""MAPS_EXIT_TAG_MAX_LENGTH default: the longest alias shown as a tag."""
+
+SOURCE_DECLARED = "declared"
+SOURCE_MAP = "map"
+SOURCE_ALIAS = "alias"
+
+_PUBLIC_VIEW_LOCKS = frozenset({"view:all()", "view:true()"})
+_PUBLIC_SEARCH_LOCKS = frozenset({"", "search:all()", "search:true()"})
+_PLURAL_KEY_CATEGORY = "plural_key"
+
+_TAG_MEMO = ContextVar("evennia_maps_tag_memo", default=None)
+
+
+@dataclass(frozen=True)
+class ExitTag:
+    """The tag an exit lists with.
+
+    Attributes:
+        label: The text in the brackets, such as ``"N"`` or ``"LADDER"``.
+        source: ``"declared"``, ``"map"`` or ``"alias"``.
+        direction: The direction group for a declared or map tag; None for
+            an alias tag.
+    """
+
+    label: str
+    source: str
+    direction: Direction | None = None
+
+    @property
+    def triggers(self):
+        """tuple: Direction names the tag adds as triggers (synonyms included)."""
+        return self.direction.names if self.direction is not None else ()
+
+
+def tag_format():
+    """Return MAPS_EXIT_TAG_FORMAT, a str.format template with {tag} and {name}."""
+    return getattr(settings, "MAPS_EXIT_TAG_FORMAT", None) or DEFAULT_EXIT_TAG_FORMAT
+
+
+def tag_max_length():
+    """Return MAPS_EXIT_TAG_MAX_LENGTH, the longest alias shown as a tag."""
+    value = getattr(settings, "MAPS_EXIT_TAG_MAX_LENGTH", None)
+    return DEFAULT_EXIT_TAG_MAX_LENGTH if value is None else int(value)
+
+
+def _lock(exit_obj, access_type):
+    return "".join(exit_obj.locks.get(access_type).split()).lower()
+
+
+def is_public_exit(exit_obj):
+    """
+    Return True if an exit has the default view lock, so everyone sees it.
+
+    Only such an exit may take a direction from the map: a hidden passage
+    must not answer ``north`` for a player who was never shown it. A
+    missing view lock is not public (Evennia hides an object with no view
+    lock from everyone but superusers); a missing search lock is.
+
+    Args:
+        exit_obj: An Evennia exit.
+
+    Returns:
+        bool: True for ``view:all()`` / ``view:true()`` with an empty,
+            ``search:all()`` or ``search:true()`` search lock, whitespace
+            and case ignored.
+    """
+    try:
+        return (
+            _lock(exit_obj, "view") in _PUBLIC_VIEW_LOCKS
+            and _lock(exit_obj, "search") in _PUBLIC_SEARCH_LOCKS
+        )
+    except AttributeError:
+        return False
+
+
+@contextlib.contextmanager
+def tag_memo(seed=None):
+    """
+    Memoise room_exit_tags() per room for the duration of the block.
+
+    Used where many rooms' tags are computed in one go (a refresh after a
+    move) or one room's tags are needed twice (a look that also heals
+    stale triggers). Nested blocks share the outer memo.
+
+    Args:
+        seed (dict, optional): ``{room_id: tags}`` already computed.
+
+    Yields:
+        dict: The memo, room_id -> tags.
+    """
+    memo = _TAG_MEMO.get()
+    if memo is not None:
+        memo.update(seed or {})
+        yield memo
+        return
+    memo = dict(seed or {})
+    token = _TAG_MEMO.set(memo)
+    try:
+        yield memo
+    finally:
+        _TAG_MEMO.reset(token)
+
+
+def room_exits(room):
+    """
+    Return every exit in a room: exit typeclasses and anything with a destination.
+
+    Args:
+        room: An Evennia room.
+
+    Returns:
+        list: Exits, each once, exits without a destination included.
+    """
+    found = {}
+    for exit_obj in (*room.contents_get(content_type="exit"), *room.exits):
+        found.setdefault(exit_obj.id, exit_obj)
+    return list(found.values())
+
+
+def tile_positions(room_ids):
+    """
+    Return the map position of each placed room, in one query.
+
+    Args:
+        room_ids (iterable of int): Room ids; None entries are ignored.
+
+    Returns:
+        dict: room_id -> (plane_id, x, y, zstack, elevation) for placed rooms.
+    """
+    from evennia_maps.models import RoomTile
+
+    ids = {room_id for room_id in room_ids if room_id is not None}
+    if not ids:
+        return {}
+    rows = RoomTile.objects.filter(room_id__in=ids).values_list(
+        "room_id", "plane_id", "x", "y", "plane__zstack", "plane__elevation"
+    )
+    return {row[0]: (row[1], row[2], row[3], row[4] or "", row[5]) for row in rows}
+
+
+def _fit(exit_obj, room_id, positions, by_value):
+    destination_id = exit_obj.db_destination_id
+    if destination_id is None:
+        return None
+    source = positions.get(room_id)
+    target = positions.get(destination_id)
+    if source is None or target is None:
+        return None
+    if source[0] == target[0]:
+        dx, dy = target[1] - source[1], target[2] - source[2]
+        if max(abs(dx), abs(dy)) == 1:
+            return by_value.get((dx, dy, 0, "planar"))
+        return None
+    # A standalone plane (blank zstack) has no floors, as in
+    # placement.resolve_stacked_plane().
+    if source[3] and source[3] == target[3] and source[1:3] == target[1:3]:
+        d_elevation = target[4] - source[4]
+        if d_elevation in (1, -1):
+            return by_value.get((0, 0, d_elevation, "vertical"))
+    return None
+
+
+def tag_aliases(exit_obj):
+    """
+    Return an exit's aliases that are short enough to be its tag.
+
+    Plural-key aliases (Evennia's generated plurals) are left out.
+
+    Args:
+        exit_obj: An Evennia exit.
+
+    Returns:
+        list[str]: Aliases of at most MAPS_EXIT_TAG_MAX_LENGTH characters,
+            shortest first, ties alphabetical.
+    """
+    limit = tag_max_length()
+    try:
+        pairs = exit_obj.aliases.all(return_key_and_category=True)
+    except AttributeError:
+        return []
+    names = {
+        str(alias).strip()
+        for alias, category in pairs
+        if category != _PLURAL_KEY_CATEGORY and str(alias).strip()
+    }
+    return sorted((n for n in names if len(n) <= limit), key=lambda n: (len(n), n.casefold(), n))
+
+
+def _alias_tag(exit_obj):
+    aliases = tag_aliases(exit_obj)
+    if not aliases:
+        return None
+    return ExitTag(label=aliases[0].upper(), source=SOURCE_ALIAS)
+
+
+def room_exit_tags(room, *, exits=None, positions=None):
+    """
+    Return the tag of every exit in a room.
+
+    The tags depend on the room's exits as a set (a direction is inferred
+    only when exactly one exit fits it, D10), so they are computed per room.
+    Costs one RoomTile query, or none inside tag_memo() once the room is
+    memoised or when ``positions`` is passed.
+
+    Args:
+        room: An Evennia room.
+        exits (list, optional): The room's exits; defaults to room_exits().
+            Passing a list bypasses the memo.
+        positions (dict, optional): tile_positions() output covering the
+            room and its exits' destinations.
+
+    Returns:
+        dict: exit id -> ExitTag or None, for every exit considered.
+    """
+    memo = _TAG_MEMO.get()
+    use_memo = memo is not None and exits is None
+    if use_memo and room.id in memo:
+        return memo[room.id]
+
+    exits = room_exits(room) if exits is None else list(exits)
+    if positions is None:
+        positions = tile_positions({room.id, *(e.db_destination_id for e in exits)})
+    groups = directions()
+    index = _name_index(groups)
+    by_value = {}
+    for group in groups:
+        by_value.setdefault(group.value, group)
+
+    declared_by_id = {e.id: _declared_from(_exit_names(e), index) for e in exits}
+    fit_by_id = {
+        e.id: None if declared_by_id[e.id] else _fit(e, room.id, positions, by_value) for e in exits
+    }
+    # Every exit claims at most one direction: the one it declares, else
+    # the one the map gives it. Hidden exits count too (D10, D24).
+    claims = Counter(declared_by_id[e.id] or fit_by_id[e.id] for e in exits)
+    claims.pop(None, None)
+
+    tags = {}
+    for exit_obj in exits:
+        group = declared_by_id[exit_obj.id]
+        if group is not None:
+            tags[exit_obj.id] = ExitTag(group.label, SOURCE_DECLARED, group)
+            continue
+        group = fit_by_id[exit_obj.id]
+        if group is not None and claims[group] == 1 and is_public_exit(exit_obj):
+            tags[exit_obj.id] = ExitTag(group.label, SOURCE_MAP, group)
+            continue
+        tags[exit_obj.id] = _alias_tag(exit_obj)
+
+    if use_memo:
+        memo[room.id] = tags
+    return tags
+
+
+def exit_tag(exit_obj):
+    """
+    Return one exit's tag.
+
+    Args:
+        exit_obj: An Evennia exit.
+
+    Returns:
+        ExitTag or None: Computed with the exit's room (room_exit_tags());
+            an exit with no location can only have a declared or alias tag.
+    """
+    room = exit_obj.location
+    if room is not None:
+        tags = room_exit_tags(room)
+        if exit_obj.id in tags:
+            return tags[exit_obj.id]
+    group = declared(exit_obj)
+    if group is not None:
+        return ExitTag(group.label, SOURCE_DECLARED, group)
+    return _alias_tag(exit_obj)
+
+
+def exit_triggers(exit_obj, tag):
+    """
+    Return the aliases an exit's command answers to, besides its key.
+
+    Args:
+        exit_obj: An Evennia exit.
+        tag (ExitTag or None): The exit's tag.
+
+    Returns:
+        list[str]: The stored aliases, then the tag's direction names
+            (synonyms and any inferred direction), lower-cased, each once,
+            without the key.
+    """
+    key = (exit_obj.db_key or "").strip().lower()
+    try:
+        aliases = list(exit_obj.aliases.all())
+    except AttributeError:
+        aliases = []
+    triggers = []
+    for name in (*aliases, *(tag.triggers if tag is not None else ())):
+        name = str(name).strip().lower()
+        if name and name != key and name not in triggers:
+            triggers.append(name)
+    return triggers
+
+
+def format_tagged_name(name, tag, *, key):
+    """
+    Return an exit's display name with its tag.
+
+    Args:
+        name (str): The exit's display name.
+        tag (ExitTag or None): The exit's tag.
+        key (str): The exit's key. An exit keyed by a name of its own
+            direction (``north``) shows as the tag alone (``<N>``).
+
+    Returns:
+        str: The name formatted with MAPS_EXIT_TAG_FORMAT, or unchanged
+            when there is no tag.
+    """
+    if tag is None:
+        return name
+    fmt = tag_format()
+    if tag.direction is not None and (key or "").strip().casefold() in tag.direction.names:
+        return fmt.format(tag=tag.label, name="").strip()
+    return fmt.format(tag=tag.label, name=name)
+
+
+def tag_prefixes(exit_obj):
+    """
+    Return every tag as it would print, for spotting names that begin with one.
+
+    Args:
+        exit_obj: An Evennia exit; its short aliases add their tags.
+
+    Returns:
+        list[str]: ANSI-free formatted tags such as ``"<N>"``, each once.
+    """
+    from evennia.utils.ansi import strip_ansi
+
+    fmt = tag_format()
+    labels = [group.label for group in directions()]
+    labels.extend(alias.upper() for alias in tag_aliases(exit_obj))
+    prefixes = []
+    for label in labels:
+        prefix = strip_ansi(fmt.format(tag=label, name="")).strip()
+        if prefix and prefix not in prefixes:
+            prefixes.append(prefix)
+    return prefixes
