@@ -36,9 +36,17 @@ class RoomTileAdmin(admin.ModelAdmin):
         """Save the tile, then send tile_placed on commit like placement does.
 
         An admin edit is the one position write that bypasses placement.py,
-        so without this its listeners would never hear about it.
+        so without this its listeners would never hear about it. An edit that
+        hands the tile to another room also refreshes the room that lost it.
         """
         super().save_model(request, obj, form, change)
+        if change and form is not None and "room" in getattr(form, "changed_data", ()):
+            # The tile moved to another room: the room that lost it had no
+            # delete and gets no tile_removed, so refresh around it here.
+            from evennia_maps.exit_commands import schedule_refresh
+
+            old_room = form.initial.get("room")
+            schedule_refresh({getattr(old_room, "pk", old_room)})
 
         def send_tile_placed():
             tile_placed.send_robust(sender=RoomTile, tile=obj, actor=None, created=not change)

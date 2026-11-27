@@ -367,6 +367,49 @@ class TestExitTagOrder(ExitTagTestCase):
         hatch.locks.add("view:perm(Builder)")
         self.assertEqual(self.tag_of(hatch).label, "N")
 
+    def test_exit_into_a_hidden_room_gets_no_map_tag(self):
+        # D31: a map tag would locate a room the web map hides.
+        study = self.placed_room("Study", 0, 1)
+        study.db.allow_teleport = "secret"
+        archway = self.make_exit("Archway", destination=study)
+        self.assertIsNone(self.tag_of(archway))
+        study.db.allow_teleport = None
+        self.assertEqual(self.tag_of(archway).label, "N")
+
+    def test_exit_into_a_hidden_room_keeps_a_declared_tag(self):
+        study = self.placed_room("Study", 0, 1)
+        study.db.allow_teleport = "secret"
+        self.assertEqual(self.tag_of(self.make_exit("north", destination=study)).label, "N")
+
+    def test_exit_into_a_hidden_room_still_claims_its_direction(self):
+        # D31 + D10. One room per cell means a sibling that fits the same
+        # direction leads to the same room, so the rule is shown by marking
+        # just one exit's destination hidden.
+        north = self.placed_room("North", 0, 1)
+        hidden = self.make_exit("Bookcase", destination=north)
+        archway = self.make_exit("Archway", destination=north)
+        with mock.patch.object(
+            direction, "destination_hidden", side_effect=lambda e: e.id == hidden.id
+        ):
+            self.assertIsNone(self.tag_of(hidden))
+            self.assertIsNone(self.tag_of(archway))
+            hidden.delete()
+            self.assertEqual(self.tag_of(archway).label, "N")
+
+    def test_is_public_lock_storage_matches_is_public_exit(self):
+        exit_obj = self.make_exit("Door", destination=_make_room("Room"))
+        for lock in (None, "view:perm(Builder)", "view: all()", "search:perm(Admin)"):
+            with self.subTest(lock=lock):
+                if lock:
+                    exit_obj.locks.add(lock)
+                self.assertEqual(
+                    direction.is_public_lock_storage(exit_obj.db_lock_storage),
+                    direction.is_public_exit(exit_obj),
+                )
+        exit_obj.locks.remove("view")
+        self.assertFalse(direction.is_public_lock_storage(exit_obj.db_lock_storage))
+        self.assertFalse(direction.is_public_lock_storage(""))
+
     def test_is_public_exit(self):
         exit_obj = self.make_exit("Door", destination=_make_room("Room"))
         self.assertTrue(direction.is_public_exit(exit_obj))
@@ -474,6 +517,9 @@ class TestInferredNeverLayout(ExitTagTestCase):
         self.assertFalse(RoomTile.objects.filter(room=far).exists())
 
     def test_reflow_from_a_room_with_only_inferred_tags_moves_nothing(self):
+        # Documents intent only: an inferred tag always agrees with the rooms'
+        # current cells, so no implementation could move anything here. The
+        # test that can fail is test_inferred_direction_never_steers_a_reflow.
         north = self.placed_room("North", 0, 1)
         self.make_exit("Archway", destination=north)
         self.make_exit("Archway Back", location=north, destination=self.origin)
@@ -500,6 +546,7 @@ class TestInferredNeverLayout(ExitTagTestCase):
         self.assertEqual(result.report.conflicts, [])
 
     def test_misplaced_inferred_neighbour_stays_put_after_a_reflow(self):
+        # Documents intent only, as above; A5's reflow test is the guard.
         far = self.placed_room("Far", 1, 1)
         self.make_exit("Track", destination=far)
         placement.apply_plan(layout.plan(self.origin))
@@ -560,6 +607,12 @@ class TestMapsExitMixin(MixinTestCase):
         bookcase = self.make_exit("Bookcase", destination=self.placed_room("Study", 0, 1))
         bookcase.locks.add("view:perm(Builder)")
         self.assertEqual(built_triggers(bookcase), {"bookcase"})
+
+    def test_exit_into_a_hidden_room_gets_no_inferred_trigger(self):
+        study = self.placed_room("Study", 0, 1)
+        study.db.allow_teleport = "secret"
+        archway = self.make_exit("Archway", destination=study)
+        self.assertEqual(built_triggers(archway), {"archway"})
 
     def test_exit_without_view_lock_gets_no_inferred_trigger(self):
         bookcase = self.make_exit("Bookcase", destination=self.placed_room("Study", 0, 1))
@@ -817,6 +870,101 @@ class TestExitCommandRefresh(MixinTestCase):
         self.assertTrue(callbacks[0].__qualname__)
 
 
+class TestExitSetChanges(MixinTestCase):
+    """The exit-set record catches exits joining or leaving by direct writes (review #2)."""
+
+    def test_exit_restored_by_a_direct_location_write_heals_before_matching(self):
+        # Building archives (location = None) and restores (location = room)
+        # entrances. Restoring Gate;n must take n back from Archway before the
+        # next command matches, with no look in between.
+        north = self.placed_room("North", 0, 1)
+        archway = self.make_exit("Archway", destination=north)
+        gate = self.make_exit("Gate", ["n"], destination=_make_room("Yard"))
+        built_triggers(archway)
+        built_triggers(gate)
+        gate.location = None
+        self.origin.get_display_exits(self.char1)  # the look that heals the archive
+        self.assertEqual(archway.ndb.maps_exit_triggers, {"archway", "n", "north"})
+        gate.location = self.origin
+        self.assert_moves_with("n", gate)
+        self.assertEqual(archway.ndb.maps_exit_triggers, {"archway"})
+
+    def test_at_init_forgets_the_exit_set(self):
+        archway = self.make_exit("Archway", destination=_make_room("Yard"))
+        built_triggers(archway)
+        self.assertEqual(archway.ndb.maps_exit_siblings, frozenset({archway.id}))
+        archway.at_init()
+        self.assertIsNone(archway.ndb.maps_exit_siblings)
+
+
+class TestNoMixinFastPath(ExitTagTestCase):
+    """A game with no MapsExitMixin class pays no refresh queries (review #7)."""
+
+    def _queries(self):
+        north = self.placed_room(f"North {self.id()[-6:]}", 5, 5)
+        with (
+            CaptureQueriesContext(connection) as queries,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            placement.move_tile(north, 6, 5)
+            placement.unplace_tile(north)
+        return len(queries)
+
+    def test_no_refresh_queries_without_the_mixin(self):
+        from evennia_maps import listeners
+        from evennia_maps.signals import tile_removed
+
+        with (
+            mock.patch.object(exit_commands, "MIXIN_IN_USE", False),
+            mock.patch.object(
+                exit_commands, "affected_room_ids", wraps=exit_commands.affected_room_ids
+            ) as affected,
+        ):
+            flagged_off = self._queries()
+            affected.assert_not_called()
+        tile_placed.disconnect(listeners.on_tile_placed)
+        tile_removed.disconnect(listeners.on_tile_removed)
+        try:
+            disconnected = self._queries()
+        finally:
+            tile_placed.connect(listeners.on_tile_placed)
+            tile_removed.connect(listeners.on_tile_removed)
+        self.assertEqual(flagged_off, disconnected)
+        with mock.patch.object(
+            exit_commands, "affected_room_ids", wraps=exit_commands.affected_room_ids
+        ) as affected:
+            flagged_on = self._queries()
+        affected.assert_called()
+        self.assertGreater(flagged_on, flagged_off)
+
+    def test_defining_a_mixin_exit_class_sets_the_flag(self):
+        with mock.patch.object(exit_commands, "MIXIN_IN_USE", False):
+            type("LateExit", (MapsExitMixin, DefaultExit), {"__module__": __name__})
+            self.assertTrue(exit_commands.MIXIN_IN_USE)
+
+
+class TestAdminRoomChange(MixinTestCase):
+    """An admin edit handing a tile to another room refreshes the room that lost it (#11)."""
+
+    def test_room_that_lost_its_tile_is_refreshed(self):
+        from types import SimpleNamespace
+
+        from django.contrib import admin
+
+        from evennia_maps.admin import RoomTileAdmin
+
+        north = self.placed_room("North", 0, 1)
+        archway = self.make_exit("Archway", destination=north)
+        self.assertEqual(built_triggers(archway), {"archway", "n", "north"})
+        other = _make_room("Other")
+        tile = RoomTile.objects.get(room=north)
+        tile.room = other
+        form = SimpleNamespace(changed_data=["room"], initial={"room": north.pk})
+        with self.captureOnCommitCallbacks(execute=True):
+            RoomTileAdmin(RoomTile, admin.site).save_model(None, tile, form, change=True)
+        self.assertEqual(archway.ndb.maps_exit_triggers, {"archway"})
+
+
 class TestFailureIsolation(MixinTestCase):
     """A failing tag computation never breaks exits, placement or a reflow."""
 
@@ -929,7 +1077,9 @@ class TestDisplayExits(MixinTestCase):
                 self.make_exit(f"Way {i}", [f"w{i}"], location=room, destination=self.origin)
             self.exits_line(room)  # warm Evennia's caches
             with CaptureQueriesContext(connection) as queries:
-                self.exits_line(room)
+                line = self.exits_line(room)
+            # The tagged path ran: a fallback to Evennia's list would show no tag.
+            self.assertIn("|y<W0>|n Way 0", line)
             return len(queries)
 
         self.assertEqual(count(2), count(6))
@@ -1080,8 +1230,14 @@ class TestCmdMapExits(ExitCommandTestCase):
         self.make_exit("Lane", destination=_make_room("Lane End"), typeclass=DefaultExit)
         bookcase = self.make_exit("Bookcase", destination=_make_room("Study"))
         bookcase.locks.add("view:perm(Developer)")
+        panel = self.make_exit("Panel", destination=_make_room("Vault"), typeclass=DefaultExit)
+        panel.locks.add("view:perm(Developer)")
         result = self.call(CmdMap(), "/exits", caller=self.char1)
-        self.assertIn("  Lane — (not shown: no MapsExitMixin) — triggers: lane", result)
+        self.assertIn("  Lane — (no tag: not a MapsExitMixin exit) — triggers: lane", result)
+        self.assertIn(
+            "  Panel (hidden from players) — (no tag: not a MapsExitMixin exit) — triggers: panel",
+            result,
+        )
         self.assertIn("  Bookcase (hidden from players) — no tag — triggers: bookcase", result)
 
     def test_builds_a_command_nobody_has_used(self):
@@ -1212,6 +1368,15 @@ class TestCmdMapCheckExitReports(ExitCommandTestCase):
         self.assertIn("Exit names that begin with a tag: 1", result)
         self.assertIn(f"  {self.room1.key}: <N> Salt Flats", result)
 
+    def test_bracketless_tag_format_does_not_flood_the_name_report(self):
+        for key in ("Salt Flats", "East Road", "Inn", "n", "Nook"):
+            self.make_exit(key, destination=_make_room(f"To {key}"))
+        self.make_exit("N Salt Flats", destination=_make_room("Flats"))
+        with self.settings(MAPS_EXIT_TAG_FORMAT="|y{tag}|n {name}"):
+            result = self.check()
+        self.assertIn("Exit names that begin with a tag: 1", result)
+        self.assertIn(f"  {self.room1.key}: N Salt Flats", result)
+
     def test_unplaced_mixin_room_reported_for_triggers_and_names_not_layout(self):
         unplaced = _make_room("Unplaced Room")
         self.make_exit("north", location=unplaced, destination=self.room1)
@@ -1230,7 +1395,8 @@ class TestCmdMapCheckExitReports(ExitCommandTestCase):
         )
         from evennia_maps.commands import mixin_exit_typeclass_paths
 
-        paths = mixin_exit_typeclass_paths()
+        with self.assertNoLogs("evennia", level="ERROR"):
+            paths = mixin_exit_typeclass_paths()
         self.assertIn("evennia_maps.test_exit_tags.MapsTestExit", paths)
         self.assertNotIn("no_such_contrib.typeclasses.Gone", paths)
 

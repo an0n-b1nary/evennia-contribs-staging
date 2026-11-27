@@ -26,6 +26,13 @@ from django.db.models import Q
 
 logger = logging.getLogger("evennia")
 
+MIXIN_IN_USE = False
+"""Set by MapsExitMixin.__init_subclass__ once any mixin exit class exists.
+
+Until then no built mixin command can exist, so a tile write or delete in a
+game without the mixin skips every refresh query.
+"""
+
 
 def affected_room_ids(room_ids):
     """
@@ -120,6 +127,8 @@ def schedule_refresh(room_ids, *, skip_exit_ids=(), expand=True):
             of ``room_ids`` (a tile change). False for a change to one
             room's exit set.
     """
+    if not MIXIN_IN_USE:
+        return
     ids = frozenset(room_id for room_id in room_ids if room_id is not None)
     if not ids:
         return

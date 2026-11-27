@@ -106,9 +106,10 @@ class Exit(MapsExitMixin, ObjectParent, DefaultExit): ...
 ```
 
 It overrides `create_exit_cmdset()`, `at_cmdset_get()`, `at_init()`, `at_rename()`,
-`at_post_move()`, `at_object_post_creation()` and `delete()`, always calling `super()`. Put
-it before a mixin whose `at_object_delete()` can veto a deletion, so a vetoed delete refreshes
-nothing. `get_display_name()` is untouched: the tag is not part of the name. Use it together
+`at_post_move()`, `at_object_post_creation()` and `delete()`, always calling `super()`. Its
+position relative to other exit mixins is free: `delete()` refreshes siblings only after
+`DefaultObject.delete()` returns True, so an `at_object_delete()` veto anywhere in the MRO
+refreshes nothing. Keep it ahead of `DefaultExit`. `get_display_name()` is untouched: the tag is not part of the name. Use it together
 with `MapsRoomMixin`, which draws the tagged list; without the exit mixin a room keeps
 Evennia's stock list, since a tag that didn't work as a command would be a lie.
 
@@ -118,7 +119,7 @@ Evennia's stock list, since a tag that didn't work as a command would be a lie.
 
 | Setting | Default | Description |
 |---|---|---|
-| `MAPS_STAFF_LOCK` | `"cmd:perm(Builder)"` | Staff lock for place/move/unplace/pin/reflow/check |
+| `MAPS_STAFF_LOCK` | `"cmd:perm(Builder)"` | Staff lock for place/move/unplace/pin/reflow/exits/check |
 | `MAPS_DIRECTION_OFFSETS` | `{}` | Merged over `direction.DEFAULT_DIRECTION_OFFSETS` — add or override individual directions without redeclaring the whole table. Entries of kind `"in"` or `"out"` add synonyms to IN/OUT and never reach layout |
 | `MAPS_EXIT_TAG_FORMAT` | `"\|y<{tag}>\|n {name}"` | How an exit list shows a tagged exit (`MapsExitMixin`): `{tag}` is the label, `{name}` the exit's display name. An exit named only by its direction shows the tag alone |
 | `MAPS_EXIT_TAG_MAX_LENGTH` | `6` | The longest alias shown as a tag when an exit has no direction (`<LADDER>`) |

@@ -61,7 +61,8 @@ def portals_by_room(room_ids, *, source_plane, staff, viewer=None):
     per plane), and for non-staff a destination room hidden from the web is
     left out (one attribute read per candidate destination) — a portal
     naming a hidden interior would undo ``is_room_web_visible()`` by the
-    back door.
+    back door. For non-staff, an exit without the default view lock is
+    left out too, so a secret passage never shows as a "Go to" link.
 
     Args:
         room_ids (list[int]): Rooms on ``source_plane``.
@@ -76,11 +77,20 @@ def portals_by_room(room_ids, *, source_plane, staff, viewer=None):
         return {}
     from evennia.objects.models import ObjectDB
 
-    exit_rows = list(
+    from evennia_maps.direction import is_public_lock_storage
+
+    rows = (
         ObjectDB.objects.filter(db_location_id__in=room_ids, db_destination__isnull=False)
         .order_by("pk")
-        .values_list("db_location_id", "db_destination_id")
+        .values_list("db_location_id", "db_destination_id", "db_lock_storage")
     )
+    # A secret exit (no default view lock) is no portal for players: a named
+    # "Go to" link would reveal it (D31). Staff still see it.
+    exit_rows = [
+        (source_id, dest_id)
+        for source_id, dest_id, lock_storage in rows
+        if staff or is_public_lock_storage(lock_storage)
+    ]
     if not exit_rows:
         return {}
     dest_room_ids = {dest_id for _, dest_id in exit_rows}

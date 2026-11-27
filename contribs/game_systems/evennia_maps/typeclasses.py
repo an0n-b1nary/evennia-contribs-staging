@@ -60,6 +60,22 @@ def _exit_state(exit_obj):
     )
 
 
+def _sibling_ids(exit_obj):
+    """The ids of every exit in this exit's room, itself included.
+
+    Zero queries once the room's contents cache is warm (it is, for the room
+    a command is being matched in). A change means an exit left or joined the
+    room, including by a direct location write that fires no hook: an archived
+    exit restored to the room it was recorded in, for one.
+    """
+    from evennia_maps import direction
+
+    location = exit_obj.location
+    if location is None:
+        return frozenset()
+    return frozenset(e.id for e in direction.room_exits(location))
+
+
 class MapsRoomMixin:
     """Room mixin providing a terrain-tag set, change notification and tagged exits."""
 
@@ -204,6 +220,13 @@ class MapsExitMixin:
     only the room's exit list (MapsRoomMixin.get_display_exits) shows it.
     """
 
+    def __init_subclass__(cls, **kwargs):
+        """Tell the tile listeners a mixin exit class exists, so refreshes are worth running."""
+        super().__init_subclass__(**kwargs)
+        from evennia_maps import exit_commands
+
+        exit_commands.MIXIN_IN_USE = True
+
     def get_exit_tag(self):
         """Return this exit's tag.
 
@@ -258,15 +281,21 @@ class MapsExitMixin:
             triggers = [str(alias).strip().lower() for alias in exidbobj.aliases.all()]
         exidbobj.ndb.maps_exit_triggers = frozenset({key, *triggers})
         exidbobj.ndb.maps_exit_state = _exit_state(exidbobj)
+        exidbobj.ndb.maps_exit_siblings = _sibling_ids(exidbobj)
         return cmdset
 
     def at_cmdset_get(self, **kwargs):
         """Rebuild stale triggers before the command handler matches them.
 
         The command handler calls this on every exit in the room before each
-        command, so a relink, a direct location write, a rename or a lock
-        change is caught here (a zero-query comparison) and this room's
-        exit commands are rebuilt first. A ``force_init`` rebuild from
+        command. Zero-query comparisons catch, before matching: this exit
+        relinked, relocked, renamed without at_rename, or moved into a room by
+        a direct location write; and an exit joining or leaving this room by
+        any route, since the room's set of exit ids is recorded too. Then this
+        room's exit commands are rebuilt first. What remains is healed by the
+        next look: a room no one has issued a command in since, and guests,
+        whose cmdset Evennia's links contrib builds by calling
+        DefaultExit.at_cmdset_get() directly. A ``force_init`` rebuild from
         outside (Evennia's ``alias`` command, Building's doors) also
         refreshes the sibling exits, whose tags may depend on this one.
 
@@ -279,7 +308,9 @@ class MapsExitMixin:
 
         refresh = kwargs.pop("maps_refresh", False)
         state = self.ndb.maps_exit_state
-        stale = state is not None and state != _exit_state(self)
+        stale = state is not None and (
+            state != _exit_state(self) or self.ndb.maps_exit_siblings != _sibling_ids(self)
+        )
         if stale and not refresh and "force_init" not in kwargs:
             rooms = {self.db_location_id, state[1]}
             try:
@@ -302,6 +333,7 @@ class MapsExitMixin:
         super().at_init()
         self.ndb.maps_exit_triggers = None
         self.ndb.maps_exit_state = None
+        self.ndb.maps_exit_siblings = None
 
     def at_object_post_creation(self):
         """A new exit can take a direction away from a sibling (D10): refresh them."""

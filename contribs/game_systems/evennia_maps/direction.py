@@ -23,8 +23,8 @@ list. First match wins:
 1. declared: the exit's key or an alias is a direction name;
 2. map: the exit's two rooms are neighbours on the map (one cell apart on
    one plane, or the same x/y one floor apart in one stack), the exit has
-   the default view lock, and no other exit in the room fits or declares
-   that direction;
+   the default view lock, its destination is not hidden from the web map,
+   and no other exit in the room fits or declares that direction;
 3. alias: the exit's shortest alias, upper-cased, if it is no longer than
    MAPS_EXIT_TAG_MAX_LENGTH;
 4. no tag.
@@ -386,6 +386,51 @@ def is_public_exit(exit_obj):
         return False
 
 
+def is_public_lock_storage(lock_storage):
+    """
+    is_public_exit() for a raw ``db_lock_storage`` string, without loading the exit.
+
+    Args:
+        lock_storage (str): An object's stored lockstring, such as
+            ``"view:all();traverse:all()"``.
+
+    Returns:
+        bool: The same answer is_public_exit() gives for that lockstring.
+    """
+    locks = {}
+    for part in (lock_storage or "").split(";"):
+        access_type, sep, _ = part.partition(":")
+        if sep:
+            locks[access_type.strip()] = "".join(part.split()).lower()
+    return (
+        locks.get("view", "") in _PUBLIC_VIEW_LOCKS
+        and locks.get("search", "") in _PUBLIC_SEARCH_LOCKS
+    )
+
+
+def destination_hidden(exit_obj):
+    """
+    Return True if an exit leads to a room the web map hides from everyone.
+
+    A map tag on such an exit would tell players that a hidden room has a
+    tile, and where (D31). Static, with no viewer, so triggers stay the same
+    for everyone. Fails closed: a visibility check that raises hides.
+
+    Args:
+        exit_obj: An Evennia exit with a destination.
+
+    Returns:
+        bool: True when is_room_web_visible(destination, None) is False.
+    """
+    from evennia_maps.permissions import is_room_web_visible
+
+    try:
+        destination = exit_obj.destination
+        return destination is None or not is_room_web_visible(destination, None)
+    except Exception:
+        return True
+
+
 @contextlib.contextmanager
 def tag_memo(seed=None):
     """
@@ -555,7 +600,14 @@ def room_exit_tags(room, *, exits=None, positions=None):
             tags[exit_obj.id] = ExitTag(group.label, SOURCE_DECLARED, group)
             continue
         group = fit_by_id[exit_obj.id]
-        if group is not None and claims[group] == 1 and is_public_exit(exit_obj):
+        # A secret exit, or one into a hidden room, still claims its direction
+        # above (D10, D24, D31); it just never shows or answers to it.
+        if (
+            group is not None
+            and claims[group] == 1
+            and is_public_exit(exit_obj)
+            and not destination_hidden(exit_obj)
+        ):
             tags[exit_obj.id] = ExitTag(group.label, SOURCE_MAP, group)
             continue
         tags[exit_obj.id] = _alias_tag(exit_obj)

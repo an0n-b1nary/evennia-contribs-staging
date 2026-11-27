@@ -2780,6 +2780,13 @@ class TestPlaneTilesPortals(MapsApiTestCase):
             self._portals(), [{"plane_id": self.interior.pk, "destination_name": self.room2.key}]
         )
 
+    def test_destination_name_comes_through_raw(self):
+        # A20 #6: escaping belongs to the HTML that is built (the tooltip),
+        # never to the data or the panel's textContent links.
+        tile = placement.place_tile(self.room2, self.interior, 0, 0)
+        RoomTile.objects.filter(pk=tile.pk).update(room_name="Bert & Ernie's <Den>")
+        self.assertEqual(self._portals()[0]["destination_name"], "Bert & Ernie's <Den>")
+
     def test_names_the_destination_room_from_its_tile(self):
         tile = placement.place_tile(self.room2, self.interior, 0, 0)
         RoomTile.objects.filter(pk=tile.pk).update(room_name="The Taproom")
@@ -2804,7 +2811,7 @@ class TestPlaneTilesPortals(MapsApiTestCase):
         self.assertEqual(self._portals(), expected)
         self.assertEqual(self._portals(), expected)
 
-    def test_same_named_destinations_on_one_plane_order_by_room(self):
+    def test_same_named_destinations_on_one_plane_are_two_portals(self):
         first = _make_room("Booth")
         second = _make_room("Booth")
         placement.place_tile(second, self.interior, 1, 0)
@@ -2851,6 +2858,24 @@ class TestPlaneTilesPortals(MapsApiTestCase):
         self.assertEqual(
             self._portals(),
             [open_portal, {"plane_id": self.interior.pk, "destination_name": self.room2.key}],
+        )
+
+    def test_secret_exit_is_no_portal_for_players(self):
+        # D31: a named "Go to" link would reveal a secret passage. Staff see it.
+        placement.place_tile(self.room2, self.interior, 0, 0)
+        self.exit.locks.add("view:perm(Builder)")
+        self.assertEqual(self._portals(client=self.client2), [])
+        self.assertEqual(
+            self._portals(), [{"plane_id": self.interior.pk, "destination_name": self.room2.key}]
+        )
+
+    def test_public_sibling_keeps_the_portal_a_secret_exit_shares(self):
+        placement.place_tile(self.room2, self.interior, 0, 0)
+        self.exit.locks.add("view:perm(Builder)")
+        self._make_exit("door", self.room1, self.room2)
+        self.assertEqual(
+            self._portals(client=self.client2),
+            [{"plane_id": self.interior.pk, "destination_name": self.room2.key}],
         )
 
     def test_hidden_plane_drops_its_portal(self):
@@ -2905,8 +2930,10 @@ class TestPlaneTilesPortals(MapsApiTestCase):
         add_portal_rooms(6, 20)
         self.client.get(url, format="json")
         with CaptureQueriesContext(connection) as large:
-            self.client.get(url, format="json")
+            response = self.client.get(url, format="json")
         self.assertEqual(len(small), len(large))
+        # The portals were computed, not skipped.
+        self.assertEqual(sum(bool(t["portals"]) for t in response.data["results"]), 8)
 
 
 # ---------------------------------------------------------------------------

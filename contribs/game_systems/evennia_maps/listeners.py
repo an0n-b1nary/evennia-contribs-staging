@@ -32,7 +32,8 @@ Two independent listeners, both wired from MapsConfig.ready():
 - on_tile_placed / on_tile_removed (evennia_maps.signals): rebuild the
   traversal commands of MapsExitMixin exits whose map-inferred tags the
   tile change can alter (exit_commands.schedule_refresh). A refresh failure
-  is logged and never breaks placement.
+  is logged and never breaks placement. Both return at once, with no query,
+  in a game that has no MapsExitMixin class.
 
 - on_terrain_changed (evennia_maps.signals.terrain_changed): refreshes a
   placed tile's denormalized terrain snapshot. A game using
@@ -174,9 +175,11 @@ def relay_tile_deleted(sender, instance, **kwargs):
 def on_tile_placed(sender, tile, **kwargs):
     """Refresh exit commands around a placed or moved tile, after commit."""
     try:
-        from evennia_maps.exit_commands import schedule_refresh
+        from evennia_maps import exit_commands
 
-        schedule_refresh({tile.room_id})
+        if not exit_commands.MIXIN_IN_USE:
+            return
+        exit_commands.schedule_refresh({tile.room_id})
     except Exception:
         logger.exception(
             "evennia_maps.listeners: failed to schedule an exit refresh for room #%s",
@@ -191,12 +194,14 @@ def on_tile_removed(sender, room_id, **kwargs):
     tile again, the tile_placed that follows does the refresh.
     """
     try:
-        from evennia_maps.exit_commands import schedule_refresh
+        from evennia_maps import exit_commands
         from evennia_maps.models import RoomTile
 
+        if not exit_commands.MIXIN_IN_USE:
+            return
         if RoomTile.objects.filter(room_id=room_id).exists():
             return
-        schedule_refresh({room_id})
+        exit_commands.schedule_refresh({room_id})
     except Exception:
         logger.exception(
             "evennia_maps.listeners: failed to schedule an exit refresh for room #%s", room_id

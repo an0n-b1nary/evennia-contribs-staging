@@ -25,6 +25,7 @@ Settings:
 """
 
 import json
+import re
 from hashlib import sha256
 
 from django.conf import settings
@@ -526,10 +527,11 @@ class CmdMap(StrictSwitchMixin, MuxCommand):
         heal_exit_commands(room, tags)
         lines = [f"|wExits of {room.key}|n ({len(exits)})"]
         for exit_obj, tag in _exit_list_rows(exits, tags):
+            hidden = "" if direction.is_public_exit(exit_obj) else " (hidden from players)"
             if not isinstance(exit_obj, MapsExitMixin):
                 triggers = _stock_triggers(exit_obj)
                 lines.append(
-                    f"  {exit_obj.key} — (not shown: no MapsExitMixin) — "
+                    f"  {exit_obj.key}{hidden} — (no tag: not a MapsExitMixin exit) — "
                     f"triggers: {', '.join(triggers)}"
                 )
                 continue
@@ -539,7 +541,6 @@ class CmdMap(StrictSwitchMixin, MuxCommand):
                 exit_obj.at_cmdset_get()
             name = exit_obj.get_tagged_name(self.caller, tag=tag)
             source = f"tag {tag.label} ({tag.source})" if tag is not None else "no tag"
-            hidden = "" if direction.is_public_exit(exit_obj) else " (hidden from players)"
             lines.append(
                 f"  {name}{hidden} — {source} — triggers: {', '.join(_built_triggers(exit_obj))}"
             )
@@ -589,7 +590,10 @@ class CmdMap(StrictSwitchMixin, MuxCommand):
                     continue
                 key = exit_obj.key.casefold()
                 for prefix in direction.tag_prefixes(exit_obj):
-                    if key.startswith(prefix.casefold()):
+                    # The tag, then a space, then more name: with a tag format
+                    # that has no brackets, "East Road" or "Inn" must not match
+                    # E or IN, and an exit keyed just "n" names no tag.
+                    if re.match(re.escape(prefix.casefold()) + r"\s+\S", key):
                         prefixed.append(f"  {room.key}: {exit_obj.key}")
                         break
 
