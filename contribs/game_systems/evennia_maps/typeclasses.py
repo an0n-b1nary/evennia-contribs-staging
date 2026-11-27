@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
 """
-Room mixin for evennia_maps.
+Room and exit mixins for evennia_maps.
 
 A contrib cannot patch the game's own Room typeclass, and Evennia ships no
 attribute-change signal, so keeping a placed tile's terrain snapshot in
@@ -18,9 +18,42 @@ Without the mixin the map still works — a room can be placed with +map
 and reached via layout the same as any other — but nothing calls
 set_terrain(), so RoomTile.terrain stays "" (or stale) until a builder
 runs +map/check and fixes it by hand.
+
+MapsExitMixin (opt-in) gives exits their tags and the triggers that go with
+them; mix it in ahead of your other exit mixins and DefaultExit::
+
+    from evennia_maps.typeclasses import MapsExitMixin
+
+    class Exit(MapsExitMixin, ObjectParent, DefaultExit):
+        ...
+
+An exit tagged ``<N>`` answers ``n`` and ``north`` as well as its name,
+whether it declared the direction or the map gave it. Without the mixin,
+exits keep Evennia's stock commands and the room keeps the stock exit list.
 """
 
+import logging
+
 from evennia.typeclasses.attributes import AttributeProperty
+
+logger = logging.getLogger("evennia")
+
+_UNSET = object()
+
+
+def _exit_state(exit_obj):
+    """What an exit's built command depends on that has no hook of its own.
+
+    Zero queries: database fields already on the instance. A change to any
+    of them (relinked, moved by a direct location write, renamed without
+    at_rename, relocked) makes at_cmdset_get rebuild before matching.
+    """
+    return (
+        exit_obj.db_key,
+        exit_obj.db_location_id,
+        exit_obj.db_destination_id,
+        exit_obj.db_lock_storage,
+    )
 
 
 class MapsRoomMixin:
@@ -64,3 +97,152 @@ class MapsRoomMixin:
         from evennia_maps.signals import terrain_changed
 
         terrain_changed.send(sender=self.__class__, room=self)
+
+
+class MapsExitMixin:
+    """Exit mixin: a tag beside the exit's name and the triggers behind it.
+
+    The tag order, first match wins: a declared direction (key or alias),
+    a direction inferred from the map, the shortest alias up to
+    MAPS_EXIT_TAG_MAX_LENGTH, no tag. See evennia_maps.direction.
+
+    The traversal command answers the exit's key, its aliases, and every
+    name of its tag's direction (``n`` and ``north``; ``o`` and ``out``).
+    get_display_name() stays plain: the tag is not part of the name, and
+    only the room's exit list (MapsRoomMixin.get_display_exits) shows it.
+    """
+
+    def get_exit_tag(self):
+        """Return this exit's tag.
+
+        Returns:
+            evennia_maps.direction.ExitTag or None: The tag, computed with
+                the exit's room.
+        """
+        from evennia_maps import direction
+
+        return direction.exit_tag(self)
+
+    def get_tagged_name(self, looker=None, *, tag=_UNSET, **kwargs):
+        """Return the display name with the tag, as the exit list shows it.
+
+        Args:
+            looker: The object looking.
+            tag (ExitTag or None, optional): A tag already computed; by
+                default get_exit_tag().
+            **kwargs: Passed to get_display_name().
+
+        Returns:
+            str: The display name formatted with MAPS_EXIT_TAG_FORMAT.
+        """
+        from evennia_maps import direction
+
+        if tag is _UNSET:
+            tag = self.get_exit_tag()
+        name = self.get_display_name(looker, **kwargs)
+        return direction.format_tagged_name(name, tag, key=self.key)
+
+    def create_exit_cmdset(self, exidbobj):
+        """Build the stock exit cmdset, then add the tag's triggers as aliases.
+
+        Records the triggers it built in ``ndb.maps_exit_triggers`` so a
+        look can tell a stale command from a fresh one. If the tag can't be
+        computed, the stock command (key and stored aliases) is kept and
+        the failure logged.
+        """
+        from evennia_maps import direction
+
+        cmdset = super().create_exit_cmdset(exidbobj)
+        key = (exidbobj.db_key or "").strip().lower()
+        try:
+            triggers = direction.exit_triggers(exidbobj, direction.exit_tag(exidbobj))
+            for command in cmdset.commands:
+                command.set_aliases(triggers)
+        except Exception:
+            logger.exception(
+                "evennia_maps.typeclasses: exit tag failed for exit #%s; stock command kept",
+                getattr(exidbobj, "id", None),
+            )
+            triggers = [str(alias).strip().lower() for alias in exidbobj.aliases.all()]
+        exidbobj.ndb.maps_exit_triggers = frozenset({key, *triggers})
+        exidbobj.ndb.maps_exit_state = _exit_state(exidbobj)
+        return cmdset
+
+    def at_cmdset_get(self, **kwargs):
+        """Rebuild stale triggers before the command handler matches them.
+
+        The command handler calls this on every exit in the room before each
+        command, so a relink, a direct location write, a rename or a lock
+        change is caught here (a zero-query comparison) and this room's
+        exit commands are rebuilt first. A ``force_init`` rebuild from
+        outside (Evennia's ``alias`` command, Building's doors) also
+        refreshes the sibling exits, whose tags may depend on this one.
+
+        Keyword Args:
+            maps_refresh (bool): Internal; set by refresh_exit_commands so a
+                refresh doesn't cascade.
+            **kwargs: Passed to DefaultExit.at_cmdset_get().
+        """
+        from evennia_maps import exit_commands
+
+        refresh = kwargs.pop("maps_refresh", False)
+        state = self.ndb.maps_exit_state
+        stale = state is not None and state != _exit_state(self)
+        if stale and not refresh and "force_init" not in kwargs:
+            rooms = {self.db_location_id, state[1]}
+            try:
+                exit_commands.refresh_exit_commands(rooms, skip_exit_ids={self.id})
+            except Exception:
+                logger.exception(
+                    "evennia_maps.typeclasses: refresh before matching failed for exit #%s",
+                    self.id,
+                )
+            kwargs["force_init"] = True
+            refresh = True
+        super().at_cmdset_get(**kwargs)
+        if "force_init" in kwargs and not refresh:
+            exit_commands.schedule_refresh(
+                {self.db_location_id}, skip_exit_ids={self.id}, expand=False
+            )
+
+    def at_init(self):
+        """Forget the recorded triggers along with the dropped cmdset."""
+        super().at_init()
+        self.ndb.maps_exit_triggers = None
+        self.ndb.maps_exit_state = None
+
+    def at_object_post_creation(self):
+        """A new exit can take a direction away from a sibling (D10): refresh them."""
+        super().at_object_post_creation()
+        from evennia_maps import exit_commands
+
+        exit_commands.schedule_refresh({self.db_location_id}, skip_exit_ids={self.id}, expand=False)
+
+    def at_rename(self, oldname, newname):
+        """A new key can declare or drop a direction: refresh this room's exits."""
+        super().at_rename(oldname, newname)
+        from evennia_maps import exit_commands
+
+        exit_commands.schedule_refresh({self.db_location_id}, expand=False)
+
+    def at_post_move(self, source_location, move_type="move", **kwargs):
+        """An exit moved by move_to leaves one room's set and joins another's."""
+        super().at_post_move(source_location, move_type=move_type, **kwargs)
+        if source_location is None:
+            # Creation; at_object_post_creation handles it.
+            return
+        from evennia_maps import exit_commands
+
+        exit_commands.schedule_refresh(
+            {getattr(source_location, "id", None), self.db_location_id}, expand=False
+        )
+
+    def delete(self):
+        """Delete the exit, then refresh the siblings it leaves behind."""
+        location_id = self.db_location_id
+        deleted = super().delete()
+        if deleted:
+            from evennia_maps import exit_commands
+
+            exit_commands.schedule_refresh({location_id}, expand=False)
+        return deleted

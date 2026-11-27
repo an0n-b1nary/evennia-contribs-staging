@@ -8,13 +8,35 @@ Run:
     evennia test evennia_maps.test_exit_tags --settings settings.py
 """
 
-from django.db import connection
+import contextlib
+import threading
+from unittest import mock
+
+from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
+from evennia.objects.objects import DefaultExit
 from evennia.utils import create
 
-from evennia_maps import direction, layout, placement
-from evennia_maps.models import RoomTile
+from evennia_maps import direction, exit_commands, layout, placement
+from evennia_maps.models import MapPlane, RoomTile
+from evennia_maps.signals import tile_placed
 from evennia_maps.tests import MapsTestCase, _make_plane, _make_room
+from evennia_maps.typeclasses import MapsExitMixin
+
+
+class MapsTestExit(MapsExitMixin, DefaultExit):
+    """Test-local exit mixing in MapsExitMixin."""
+
+
+def built_triggers(exit_obj):
+    """Return the names the exit's built traversal command answers to."""
+    exit_obj.at_cmdset_get()
+    for cmdset in exit_obj.cmdset.cmdset_stack:
+        if cmdset.key == "ExitCmdSet":
+            (command,) = cmdset.commands
+            return {command.key, *command.aliases}
+    return set()
+
 
 CANONICAL_LABELS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW", "UP", "DOWN", "IN", "OUT"]
 
@@ -482,3 +504,351 @@ class TestInferredNeverLayout(ExitTagTestCase):
         placement.apply_plan(layout.plan(self.origin))
         tile = RoomTile.objects.get(room=far)
         self.assertEqual((tile.x, tile.y), (1, 1))
+
+
+class MixinTestCase(ExitTagTestCase):
+    """ExitTagTestCase with MapsExitMixin exits."""
+
+    exit_typeclass = MapsTestExit
+
+    def assert_moves_with(self, command, exit_obj):
+        """execute_cmd(command) takes char1 through exit_obj, then puts it back."""
+        start = self.char1.location
+        self.char1.execute_cmd(command)
+        self.assertEqual(self.char1.location, exit_obj.destination, command)
+        self.char1.move_to(start, quiet=True, move_hooks=False)
+
+    def assert_stays_with(self, command):
+        start = self.char1.location
+        self.char1.execute_cmd(command)
+        self.assertEqual(self.char1.location, start, command)
+
+
+class TestMapsExitMixin(MixinTestCase):
+    """The traversal command answers the tag's synonyms; the name stays plain."""
+
+    def test_salt_flats_acceptance(self):
+        # #183: `Salt Flats;n` lists as <N> Salt Flats and answers to
+        # salt flats, n, north and its other alias.
+        salt = self.make_exit("Salt Flats", ["n", "flats"], destination=_make_room("Flats"))
+        self.assertEqual(built_triggers(salt), {"salt flats", "n", "north", "flats"})
+        self.assertEqual(salt.get_tagged_name(self.char1), "|y<N>|n Salt Flats")
+        for command in ("north", "n", "salt flats", "flats", "NORTH"):
+            with self.subTest(command=command):
+                self.assert_moves_with(command, salt)
+
+    def test_display_name_key_and_aliases_stay_plain(self):
+        salt = self.make_exit("Salt Flats", ["n"], destination=_make_room("Flats"))
+        built_triggers(salt)
+        salt.at_cmdset_get(force_init=True)
+        self.assertEqual(salt.get_display_name(self.char1), "Salt Flats")
+        self.assertEqual(salt.key, "Salt Flats")
+        self.assertEqual(salt.aliases.all(), ["n"])
+
+    def test_out_answers_o(self):
+        street = self.make_exit("out", destination=_make_room("Street"))
+        self.assertEqual(built_triggers(street), {"out", "o"})
+        self.assert_moves_with("o", street)
+
+    def test_inferred_direction_is_a_trigger(self):
+        archway = self.make_exit("Archway", destination=self.placed_room("North", 0, 1))
+        self.assertEqual(built_triggers(archway), {"archway", "n", "north"})
+        self.assert_moves_with("n", archway)
+
+    def test_secret_exit_gets_no_inferred_trigger(self):
+        bookcase = self.make_exit("Bookcase", destination=self.placed_room("Study", 0, 1))
+        bookcase.locks.add("view:perm(Builder)")
+        self.assertEqual(built_triggers(bookcase), {"bookcase"})
+
+    def test_exit_without_view_lock_gets_no_inferred_trigger(self):
+        bookcase = self.make_exit("Bookcase", destination=self.placed_room("Study", 0, 1))
+        bookcase.locks.remove("view")
+        self.assertEqual(built_triggers(bookcase), {"bookcase"})
+
+    def test_declared_secret_exit_keeps_its_trigger(self):
+        hatch = self.make_exit("Hatch", ["n"], destination=_make_room("Below"))
+        hatch.locks.add("view:perm(Builder)")
+        self.assertEqual(built_triggers(hatch), {"hatch", "n", "north"})
+
+    def test_unlinked_declared_exit_still_builds(self):
+        salt = self.make_exit("Salt Flats", ["n"])
+        self.assertEqual(built_triggers(salt), {"salt flats", "n", "north"})
+
+    def test_at_init_forgets_the_recorded_triggers(self):
+        salt = self.make_exit("Salt Flats", ["n"], destination=_make_room("Flats"))
+        built_triggers(salt)
+        self.assertIsNotNone(salt.ndb.maps_exit_triggers)
+        salt.at_init()
+        self.assertIsNone(salt.ndb.maps_exit_triggers)
+        self.assertIsNone(salt.ndb.maps_exit_state)
+        self.assertEqual(built_triggers(salt), {"salt flats", "n", "north"})
+
+
+class TestExitCommandRefresh(MixinTestCase):
+    """Built commands follow the map and the room's exit set (D5)."""
+
+    def commit(self):
+        return self.captureOnCommitCallbacks(execute=True)
+
+    def test_move_updates_inferred_tag_and_triggers(self):
+        north = self.placed_room("North", 0, 1)
+        archway = self.make_exit("Archway", destination=north)
+        self.assertEqual(built_triggers(archway), {"archway", "n", "north"})
+        with self.commit():
+            placement.move_tile(north, 1, 0)
+        self.assertEqual(archway.get_exit_tag().label, "E")
+        self.assertEqual(built_triggers(archway), {"archway", "e", "east"})
+        self.assert_moves_with("e", archway)
+        self.assert_stays_with("n")
+
+    def test_rooms_with_an_exit_to_the_moved_room_refresh(self):
+        # Neighbour scope: moving A changes the tag of B -> A, which lives
+        # in B, not in A.
+        b_room = self.placed_room("B", 5, 5)
+        a_room = self.placed_room("A", 5, 6)
+        exit_b_a = self.make_exit("Arch", location=b_room, destination=a_room)
+        self.assertEqual(built_triggers(exit_b_a), {"arch", "n", "north"})
+        with self.commit():
+            placement.move_tile(a_room, 6, 5)
+        self.assertEqual(built_triggers(exit_b_a), {"arch", "e", "east"})
+
+    def test_rooms_the_moved_room_leads_to_refresh(self):
+        # B -> C's tag counts B's exits; moving B changes it from C's side
+        # too (C -> B).
+        b_room = self.placed_room("B", 5, 5)
+        c_room = self.placed_room("C", 5, 6)
+        self.make_exit("Arch", location=b_room, destination=c_room)
+        back = self.make_exit("Arch Back", location=c_room, destination=b_room)
+        self.assertEqual(built_triggers(back), {"arch back", "s", "south"})
+        with self.commit():
+            placement.move_tile(b_room, 4, 6)
+        self.assertEqual(built_triggers(back), {"arch back", "w", "west"})
+
+    def test_unplace_drops_the_inferred_trigger(self):
+        north = self.placed_room("North", 0, 1)
+        archway = self.make_exit("Archway", destination=north)
+        built_triggers(archway)
+        with self.commit():
+            placement.unplace_tile(north)
+        self.assertEqual(built_triggers(archway), {"archway"})
+
+    def test_plane_cascade_delete_refreshes(self):
+        other = _make_plane("Annex")
+        hall = self.placed_room("Hall", 0, 0, plane=other)
+        wing = self.placed_room("Wing", 1, 0, plane=other)
+        corridor = self.make_exit("Corridor", location=hall, destination=wing)
+        self.assertEqual(built_triggers(corridor), {"corridor", "e", "east"})
+        with self.commit():
+            MapPlane.objects.filter(pk=other.pk).delete()
+        self.assertEqual(built_triggers(corridor), {"corridor"})
+
+    def test_reflow_refreshes_on_commit(self):
+        placement.set_pin(self.origin, True)
+        far = self.placed_room("Far", 3, 3)
+        self.make_exit("east", destination=far)
+        archway = self.make_exit("Archway", destination=far)
+        self.assertEqual(built_triggers(archway), {"archway"})
+        with self.commit():
+            placement.apply_plan(layout.plan(self.origin))
+        # Far is now at (1, 0); `east` declares E, so Archway can't take it.
+        self.assertEqual(RoomTile.objects.get(room=far).x, 1)
+        self.assertEqual(built_triggers(archway), {"archway"})
+        lane = self.make_exit("Lane", location=far, destination=self.origin)
+        self.assertEqual(built_triggers(lane), {"lane", "w", "west"})
+
+    def test_reflow_that_rolls_back_refreshes_nothing(self):
+        north = self.placed_room("North", 0, 1)
+        archway = self.make_exit("Archway", destination=north)
+        built_triggers(archway)
+        move = layout.Move(room=north, plane=self.plane, x=1, y=0, created=False, pinned=False)
+        with (
+            self.commit(),
+            contextlib.suppress(RuntimeError),
+            transaction.atomic(),
+        ):
+            placement.apply_plan(layout.ReflowPlan(report=layout.LayoutReport(), moves=[move]))
+            raise RuntimeError("roll back")
+        archway.at_cmdset_get()
+        self.assertEqual(archway.ndb.maps_exit_triggers, {"archway", "n", "north"})
+
+    def test_repeated_moves_are_idempotent(self):
+        north = self.placed_room("North", 0, 1)
+        archway = self.make_exit("Archway", destination=north)
+        built_triggers(archway)
+        for _ in range(3):
+            with self.commit():
+                placement.move_tile(north, 0, 1)
+        (cmdset,) = [c for c in archway.cmdset.cmdset_stack if c.key == "ExitCmdSet"]
+        (command,) = cmdset.commands
+        self.assertEqual(sorted(command.aliases), ["n", "north"])
+        self.assertEqual(archway.aliases.all(), [])
+
+    def test_new_sibling_takes_the_direction_away(self):
+        north = self.placed_room("North", 0, 1)
+        archway = self.make_exit("Archway", destination=north)
+        built_triggers(archway)
+        with self.commit():
+            gate = self.make_exit("Gate", destination=north)
+        self.assertEqual(built_triggers(archway), {"archway"})
+        with self.commit():
+            gate.delete()
+        self.assertEqual(built_triggers(archway), {"archway", "n", "north"})
+
+    def test_new_declared_sibling_takes_the_direction_away(self):
+        archway = self.make_exit("Archway", destination=self.placed_room("North", 0, 1))
+        built_triggers(archway)
+        with self.commit():
+            self.make_exit("Road", ["n"], destination=_make_room("Elsewhere"))
+        self.assertEqual(built_triggers(archway), {"archway"})
+
+    def test_force_init_alias_edit_cascades_to_siblings(self):
+        # Evennia's `alias` command and Building's doors rebuild one exit
+        # with force_init; siblings whose tags depend on it follow.
+        archway = self.make_exit("Archway", destination=self.placed_room("North", 0, 1))
+        road = self.make_exit("Road", destination=_make_room("Elsewhere"))
+        built_triggers(archway)
+        built_triggers(road)
+        road.aliases.add("n")
+        with self.commit():
+            road.at_cmdset_get(force_init=True)
+        self.assertEqual(built_triggers(road), {"road", "n", "north"})
+        self.assertEqual(built_triggers(archway), {"archway"})
+
+    def test_rename_refreshes_siblings(self):
+        north = self.placed_room("North", 0, 1)
+        archway = self.make_exit("Archway", destination=north)
+        gate = self.make_exit("Gate", destination=_make_room("Yard"))
+        built_triggers(archway)
+        with self.commit():
+            gate.key = "north"
+        self.assertEqual(built_triggers(archway), {"archway"})
+
+    def test_move_to_refreshes_both_rooms(self):
+        north = self.placed_room("North", 0, 1)
+        archway = self.make_exit("Archway", destination=north)
+        gate = self.make_exit("Gate", destination=north)
+        other = self.placed_room("Other", 9, 9)
+        built_triggers(archway)
+        self.assertEqual(built_triggers(archway), {"archway"})
+        with self.commit():
+            gate.move_to(other, quiet=True, move_hooks=True)
+        self.assertEqual(built_triggers(archway), {"archway", "n", "north"})
+
+    def test_relinked_exit_heals_before_matching(self):
+        # Review 2 #4: no hook fires for @link; the zero-query state check
+        # in at_cmdset_get rebuilds before the command handler matches.
+        archway = self.make_exit("Archway", destination=self.placed_room("North", 0, 1))
+        east = self.placed_room("East", 1, 0)
+        built_triggers(archway)
+        archway.destination = east
+        self.assert_moves_with("e", archway)
+        self.assert_stays_with("n")
+
+    def test_direct_location_write_heals_both_rooms_before_matching(self):
+        # Building archives and restores exits with `exit.location = ...`,
+        # which fires no hook. The moved exit notices on its next
+        # at_cmdset_get in its new room and refreshes the old room too. (An
+        # exit written to location None is never consulted again; the next
+        # look in its old room heals that case.)
+        north = self.placed_room("North", 0, 1)
+        archway = self.make_exit("Archway", destination=north)
+        gate = self.make_exit("Gate", destination=north)
+        built_triggers(archway)
+        built_triggers(gate)
+        other = self.placed_room("Other", 9, 9)
+        gate.location = other
+        self.char1.move_to(other, quiet=True, move_hooks=False)
+        self.char1.execute_cmd("gate")
+        self.assertEqual(self.char1.location, north)
+        self.char1.move_to(self.origin, quiet=True, move_hooks=False)
+        self.assertEqual(archway.ndb.maps_exit_triggers, {"archway", "n", "north"})
+        self.assert_moves_with("n", archway)
+
+    def test_stock_exits_are_never_rebuilt(self):
+        north = self.placed_room("North", 0, 1)
+        stock = self.make_exit("Lane", destination=north, typeclass=DefaultExit)
+        stock.at_cmdset_get()
+        before = [c for c in stock.cmdset.cmdset_stack if c.key == "ExitCmdSet"]
+        with self.commit():
+            placement.move_tile(north, 1, 0)
+        after = [c for c in stock.cmdset.cmdset_stack if c.key == "ExitCmdSet"]
+        self.assertEqual([id(c) for c in before], [id(c) for c in after])
+        self.assertEqual(set(before[0].commands[0].aliases), set())
+
+    def test_refresh_leaves_unbuilt_exits_alone(self):
+        archway = self.make_exit("Archway", destination=self.placed_room("North", 0, 1))
+        self.assertEqual(exit_commands.refresh_exit_commands({self.origin.id}), 0)
+        built_triggers(archway)
+        self.assertEqual(exit_commands.refresh_exit_commands({self.origin.id}), 1)
+
+    def test_affected_room_ids(self):
+        a_room = self.placed_room("A", 5, 5)
+        b_room = _make_room("B")
+        c_room = _make_room("C")
+        self.make_exit("to b", location=a_room, destination=b_room)
+        self.make_exit("from c", location=c_room, destination=a_room)
+        self.make_exit("dangling", location=c_room)
+        self.assertEqual(
+            exit_commands.affected_room_ids({a_room.id}), {a_room.id, b_room.id, c_room.id}
+        )
+
+    def test_web_thread_refresh_goes_through_the_reactor(self):
+        handed = []
+
+        def run():
+            try:
+                exit_commands.schedule_refresh({self.origin.id}, expand=False)
+            finally:
+                connection.close()
+
+        with mock.patch("twisted.internet.reactor.callFromThread", side_effect=handed.append):
+            worker = threading.Thread(target=run)
+            worker.start()
+            worker.join()
+        self.assertEqual(len(handed), 1)
+        self.assertTrue(callable(handed[0]))
+
+    def test_on_commit_callbacks_have_a_qualname(self):
+        # on_commit(robust=True) logs __qualname__ when a callback raises.
+        with self.captureOnCommitCallbacks(execute=False) as callbacks:
+            exit_commands.schedule_refresh({self.origin.id})
+        self.assertEqual(len(callbacks), 1)
+        self.assertTrue(callbacks[0].__qualname__)
+
+
+class TestFailureIsolation(MixinTestCase):
+    """A failing tag computation never breaks exits, placement or a reflow."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(
+            direction, "room_exit_tags", side_effect=RuntimeError("tag failure")
+        )
+        self.salt = self.make_exit("Salt Flats", ["flats"], destination=_make_room("Flats"))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_exit_still_traversable_by_key_and_alias(self):
+        with self.assertLogs("evennia", level="ERROR"):
+            self.assertEqual(built_triggers(self.salt), {"salt flats", "flats"})
+        self.assert_moves_with("salt flats", self.salt)
+
+    def test_refresh_failure_is_logged_and_placement_succeeds(self):
+        north = self.placed_room("North", 0, 1)
+        archway = self.make_exit("Archway", destination=north)
+        with self.assertLogs("evennia", level="ERROR"):
+            built_triggers(archway)
+        received = []
+
+        def _second_receiver(sender, **kwargs):
+            received.append(kwargs["tile"].room_id)
+
+        tile_placed.connect(_second_receiver)
+        self.addCleanup(tile_placed.disconnect, _second_receiver)
+        move = layout.Move(room=north, plane=self.plane, x=2, y=2, created=False, pinned=False)
+        room3 = _make_room("Room3")
+        new = layout.Move(room=room3, plane=self.plane, x=3, y=3, created=True, pinned=False)
+        with self.assertLogs("evennia", "ERROR"), self.captureOnCommitCallbacks(execute=True):
+            placement.apply_plan(layout.ReflowPlan(report=layout.LayoutReport(), moves=[move, new]))
+        self.assertCountEqual(received, [north.id, room3.id])
+        self.assertEqual(RoomTile.objects.get(room=north).x, 2)
