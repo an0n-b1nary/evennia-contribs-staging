@@ -33,7 +33,7 @@ from django.db import IntegrityError, transaction
 from evennia.commands.default.muxcommand import MuxCommand
 
 from evennia_links.command_syntax import StrictSwitchMixin
-from evennia_maps import layout, placement
+from evennia_maps import direction, layout, placement
 from evennia_maps.direction import resolve as resolve_direction
 from evennia_maps.models import MapPlane, RoomTile
 from evennia_maps.permissions import is_staff, room_attr_values
@@ -69,6 +69,99 @@ def _explain_blocked(blocked):
     return f"held by {holder_label}, which this reflow does not move"
 
 
+_EXIT_TAG_FOOTER = "The tag is shown beside the exit's name; it is not part of the name."
+_MAX_ROWS = 10
+
+
+def _built_triggers(exit_obj):
+    """Return the names an exit's built traversal command answers to, key first."""
+    for cmdset in exit_obj.cmdset.cmdset_stack:
+        if cmdset.key == "ExitCmdSet":
+            for command in cmdset.commands:
+                return [command.key, *sorted(set(command.aliases) - {command.key})]
+    return []
+
+
+def _stock_triggers(exit_obj):
+    names = [exit_obj.db_key, *exit_obj.aliases.all()]
+    triggers = []
+    for name in names:
+        name = str(name or "").strip().casefold()
+        if name and name not in triggers:
+            triggers.append(name)
+    return triggers
+
+
+def _exit_triggers_now(exit_obj, tags):
+    """The names an exit answers to as of now, computed rather than read back."""
+    from evennia_maps.typeclasses import MapsExitMixin
+
+    if not isinstance(exit_obj, MapsExitMixin):
+        return _stock_triggers(exit_obj)
+    key = (exit_obj.db_key or "").strip().casefold()
+    return [key, *direction.exit_triggers(exit_obj, tags.get(exit_obj.id))]
+
+
+def _exit_list_rows(exits, tags):
+    """Exits in the room list's order: direction tags in compass order, then by name."""
+    from evennia_maps.typeclasses import MapsExitMixin
+
+    order = {label: index for index, label in enumerate(direction.COMPASS_ORDER)}
+    rows = []
+    for exit_obj in exits:
+        tag = tags.get(exit_obj.id) if isinstance(exit_obj, MapsExitMixin) else None
+        rank = len(order)
+        if tag is not None and tag.direction is not None:
+            rank = order.get(tag.label, rank)
+        rows.append((rank, exit_obj.key.casefold(), exit_obj.id, exit_obj, tag))
+    return [(row[3], row[4]) for row in sorted(rows, key=lambda r: r[:3])]
+
+
+def mixin_exit_typeclass_paths():
+    """Return the typeclass paths in use whose class is a MapsExitMixin exit.
+
+    One DISTINCT query over ObjectDB, then each path is imported once
+    (cached in sys.modules). A path that no longer imports, such as one from
+    a removed contrib, is skipped quietly rather than logged on every run.
+    """
+    import importlib
+
+    from evennia.objects.models import ObjectDB
+
+    from evennia_maps.typeclasses import MapsExitMixin
+
+    paths = []
+    for path in ObjectDB.objects.values_list("db_typeclass_path", flat=True).distinct():
+        if not path:
+            continue
+        module_path, _, name = path.rpartition(".")
+        try:
+            cls = getattr(importlib.import_module(module_path), name, None)
+        except Exception:
+            continue
+        if isinstance(cls, type) and issubclass(cls, MapsExitMixin):
+            paths.append(path)
+    return paths
+
+
+def _expected_cell(offset, source):
+    """Where a declared layout direction puts the destination, or None if layout ignores it."""
+    dx, dy, d_elevation, kind = offset
+    plane_id, x, y, zstack, elevation = source
+    if kind == "vertical":
+        if not zstack:
+            return None
+        return ("stack", zstack, elevation + d_elevation, x, y)
+    return ("plane", plane_id, x + dx, y + dy)
+
+
+def _cell_matches(expected, target):
+    plane_id, x, y, zstack, elevation = target
+    if expected[0] == "stack":
+        return (zstack, elevation, x, y) == expected[1:]
+    return (plane_id, x, y) == expected[1:]
+
+
 class CmdMap(StrictSwitchMixin, MuxCommand):
     """
     View and manage the room map.
@@ -90,16 +183,33 @@ class CmdMap(StrictSwitchMixin, MuxCommand):
                                            in one transaction (never moves a
                                            pinned tile; a move blocked by one
                                            doesn't stop the rest of the map)
+        +map/exits [<room>]             - (Staff) List a room's exits with
+                                           their tags, where each tag came
+                                           from, and the names that work
         +map/check                      - Lint: unmapped neighbors, missing
                                            terrain snapshots, tiles on room
-                                           types declared off-map
+                                           types declared off-map; with exit
+                                           tags, also exits whose direction
+                                           disagrees with the map, triggers
+                                           two exits share, and names that
+                                           begin with a tag
     """
 
     key = "+map"
     aliases = []  # noqa: RUF012
     help_category = "Building"
     locks = "cmd:all()"
-    switch_options = ("here", "place", "move", "unplace", "pin", "unpin", "reflow", "check")
+    switch_options = (
+        "here",
+        "place",
+        "move",
+        "unplace",
+        "pin",
+        "unpin",
+        "reflow",
+        "exits",
+        "check",
+    )
 
     def func(self):
         # MuxCommand ignores unknown switches; inspect the original input first.
@@ -123,6 +233,7 @@ class CmdMap(StrictSwitchMixin, MuxCommand):
             "pin": lambda: self._do_pin(True),
             "unpin": lambda: self._do_pin(False),
             "reflow": self._do_reflow,
+            "exits": self._do_exits,
             "check": self._do_check,
         }
         handler = dispatch.get(switch)
@@ -385,6 +496,135 @@ class CmdMap(StrictSwitchMixin, MuxCommand):
         lines.append(summary)
         return lines
 
+    def _do_exits(self):
+        from evennia.utils.utils import inherits_from
+
+        from evennia_maps.typeclasses import MapsExitMixin, heal_exit_commands
+
+        if not is_staff(self.caller):
+            self.caller.msg("|rYou need staff permissions to inspect exits.|n")
+            return
+        ref = self.args.strip()
+        if ref:
+            room = _room_ref(self.caller, ref)
+            if not room:
+                return
+        else:
+            room = self.caller.location
+            if room is None:
+                self.caller.msg("You have no location.")
+                return
+        if not inherits_from(room, "evennia.objects.objects.DefaultRoom"):
+            self.caller.msg("That is not a room.")
+            return
+        exits = direction.room_exits(room)
+        if not exits:
+            self.caller.msg(f"|w{room.key}|n: No exits.")
+            return
+
+        tags = direction.room_exit_tags(room)
+        heal_exit_commands(room, tags)
+        lines = [f"|wExits of {room.key}|n ({len(exits)})"]
+        for exit_obj, tag in _exit_list_rows(exits, tags):
+            if not isinstance(exit_obj, MapsExitMixin):
+                triggers = _stock_triggers(exit_obj)
+                lines.append(
+                    f"  {exit_obj.key} — (not shown: no MapsExitMixin) — "
+                    f"triggers: {', '.join(triggers)}"
+                )
+                continue
+            if exit_obj.ndb.maps_exit_triggers is None:
+                # Never built since the last reload: build it now, so what is
+                # printed is what the command handler will match.
+                exit_obj.at_cmdset_get()
+            name = exit_obj.get_tagged_name(self.caller, tag=tag)
+            source = f"tag {tag.label} ({tag.source})" if tag is not None else "no tag"
+            hidden = "" if direction.is_public_exit(exit_obj) else " (hidden from players)"
+            lines.append(
+                f"  {name}{hidden} — {source} — triggers: {', '.join(_built_triggers(exit_obj))}"
+            )
+        lines.append(_EXIT_TAG_FOOTER)
+        self.caller.msg("\n".join(lines))
+
+    def _exit_check_sections(self):
+        """+map/check's exit-tag reports, over MapsExitMixin exits only (D21)."""
+        from evennia.objects.models import ObjectDB
+
+        from evennia_maps.typeclasses import MapsExitMixin
+
+        paths = mixin_exit_typeclass_paths()
+        if not paths:
+            return []
+        location_ids = (
+            ObjectDB.objects.filter(db_typeclass_path__in=paths, db_location__isnull=False)
+            .values_list("db_location_id", flat=True)
+            .distinct()
+        )
+        rooms = sorted(ObjectDB.objects.filter(id__in=list(location_ids)), key=lambda r: r.id)
+        exits_by_room = {room.id: direction.room_exits(room) for room in rooms}
+        wanted = set(exits_by_room)
+        for exits in exits_by_room.values():
+            wanted.update(e.db_destination_id for e in exits)
+        positions = direction.tile_positions(wanted)
+        planes_by_id = {
+            plane.id: plane
+            for plane in MapPlane.objects.filter(id__in={p[0] for p in positions.values()})
+        }
+
+        disagreements, shared, prefixed = [], [], []
+        for room in rooms:
+            exits = exits_by_room[room.id]
+            tags = direction.room_exit_tags(room, exits=exits, positions=positions)
+            owners = {}
+            for exit_obj in exits:
+                for trigger in _exit_triggers_now(exit_obj, tags):
+                    owners.setdefault(trigger, []).append(exit_obj)
+            for trigger, holders in owners.items():
+                if len(holders) > 1:
+                    names = ", ".join(sorted((e.key for e in holders), key=str.casefold))
+                    shared.append(f'  {room.key}: "{trigger}" — {names}')
+
+            for exit_obj in exits:
+                if not isinstance(exit_obj, MapsExitMixin):
+                    continue
+                key = exit_obj.key.casefold()
+                for prefix in direction.tag_prefixes(exit_obj):
+                    if key.startswith(prefix.casefold()):
+                        prefixed.append(f"  {room.key}: {exit_obj.key}")
+                        break
+
+                source = positions.get(room.id)
+                target = positions.get(exit_obj.db_destination_id)
+                offset = resolve_direction(exit_obj)
+                if source is None or target is None or offset is None:
+                    continue
+                expected = _expected_cell(offset, source)
+                if expected is None or _cell_matches(expected, target):
+                    continue
+                label = direction.declared(exit_obj).label
+                found = f"({target[1]}, {target[2]})"
+                if target[0] != source[0]:
+                    plane = planes_by_id.get(target[0])
+                    found += f" on {plane.name if plane else f'plane #{target[0]}'}"
+                if expected[0] == "stack":
+                    floor = "up" if offset[2] > 0 else "down"
+                    want = f"({expected[3]}, {expected[4]}) one floor {floor}"
+                else:
+                    want = f"({expected[2]}, {expected[3]})"
+                disagreements.append(
+                    f"  {room.key}: {exit_obj.key} ({label}) — expected {want}, found {found}"
+                )
+
+        lines = []
+        for header, rows in (
+            ("Declared directions that disagree with the map", disagreements),
+            ("Triggers shared by two or more exits in one room", shared),
+            ("Exit names that begin with a tag", prefixed),
+        ):
+            lines.append(f"{header}: {len(rows)}")
+            lines.extend(rows[:_MAX_ROWS])
+        return lines
+
     def _do_check(self):
         if not is_staff(self.caller):
             self.caller.msg("|rYou need staff permissions to run map checks.|n")
@@ -429,4 +669,5 @@ class CmdMap(StrictSwitchMixin, MuxCommand):
             )
             for t in offmap[:10]:
                 lines.append(f"  #{t.room_id} {t.room_name} on {t.plane.name}")
+        lines.extend(self._exit_check_sections())
         self.caller.msg("\n".join(lines))

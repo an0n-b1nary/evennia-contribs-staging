@@ -18,9 +18,10 @@ from evennia.objects.objects import DefaultExit
 from evennia.utils import create
 
 from evennia_maps import direction, exit_commands, layout, placement
+from evennia_maps.commands import CmdMap
 from evennia_maps.models import MapPlane, RoomTile
 from evennia_maps.signals import tile_placed
-from evennia_maps.tests import MapsTestCase, _make_plane, _make_room
+from evennia_maps.tests import MapsCommandTestCase, MapsTestCase, _make_plane, _make_room
 from evennia_maps.typeclasses import MapsExitMixin
 
 
@@ -1016,3 +1017,237 @@ class TestWithoutMixins(ExitTagTestCase):
         after = [id(c) for e in (declared, archway) for c in e.cmdset.cmdset_stack]
         self.assertEqual(before, after)
         self.assertEqual(built_triggers(archway), {"archway"})
+
+
+class ExitCommandTestCase(MapsCommandTestCase):
+    """+map with MapsExitMixin exits; the fixture exit is deleted."""
+
+    exit_typeclass = MapsTestExit
+
+    def setUp(self):
+        super().setUp()
+        self.exit.delete()
+        self.plane = _make_plane()
+        placement.place_tile(self.room1, self.plane, 0, 0)
+
+    def make_exit(self, key, aliases=None, location=None, destination=None, **kwargs):
+        return create.create_object(
+            kwargs.pop("typeclass", self.exit_typeclass),
+            key=key,
+            aliases=aliases or [],
+            location=location or self.room1,
+            destination=destination,
+        )
+
+    def placed_room(self, key, x, y, plane=None):
+        room = _make_room(key)
+        placement.place_tile(room, plane or self.plane, x, y)
+        return room
+
+
+class TestCmdMapExits(ExitCommandTestCase):
+    """+map/exits [<room>] (D8, A11)."""
+
+    def test_lists_tags_sources_and_triggers(self):
+        self.make_exit("Salt Flats", ["n", "flats"], destination=_make_room("Flats"))
+        self.make_exit("Archway", destination=self.placed_room("East", 1, 0))
+        self.make_exit("Rickety Ladder", ["ladder"], destination=_make_room("Loft"))
+        self.make_exit("Gate", destination=_make_room("Yard"))
+        result = self.call(CmdMap(), "/exits", caller=self.char1)
+        lines = result.splitlines()
+        self.assertEqual(lines[0], f"Exits of {self.room1.key} (4)")
+        self.assertEqual(
+            lines[1:5],
+            [
+                "  <N> Salt Flats — tag N (declared) — triggers: salt flats, flats, n, north",
+                "  <E> Archway — tag E (map) — triggers: archway, e, east",
+                "  Gate — no tag — triggers: gate",
+                "  <LADDER> Rickety Ladder — tag LADDER (alias) — triggers: rickety ladder, ladder",
+            ],
+        )
+        self.assertEqual(
+            lines[-1], "The tag is shown beside the exit's name; it is not part of the name."
+        )
+
+    def test_names_a_room(self):
+        hall = self.placed_room("Hall", 5, 5)
+        self.make_exit("north", location=hall, destination=_make_room("Far"))
+        result = self.call(CmdMap(), f"/exits #{hall.id}", caller=self.char1)
+        self.assertIn("Exits of Hall (1)", result)
+        self.assertIn("  <N> — tag N (declared) — triggers: north, n", result)
+
+    def test_stock_exit_and_hidden_exit(self):
+        self.make_exit("Lane", destination=_make_room("Lane End"), typeclass=DefaultExit)
+        bookcase = self.make_exit("Bookcase", destination=_make_room("Study"))
+        bookcase.locks.add("view:perm(Developer)")
+        result = self.call(CmdMap(), "/exits", caller=self.char1)
+        self.assertIn("  Lane — (not shown: no MapsExitMixin) — triggers: lane", result)
+        self.assertIn("  Bookcase (hidden from players) — no tag — triggers: bookcase", result)
+
+    def test_builds_a_command_nobody_has_used(self):
+        salt = self.make_exit("Salt Flats", ["n"], destination=_make_room("Flats"))
+        salt.at_init()
+        self.assertIsNone(salt.ndb.maps_exit_triggers)
+        result = self.call(CmdMap(), "/exits", caller=self.char1)
+        self.assertIn("triggers: salt flats, n, north", result)
+        self.assertIsNotNone(salt.ndb.maps_exit_triggers)
+
+    def test_heals_a_stale_command_before_printing(self):
+        north = self.placed_room("North", 0, 1)
+        archway = self.make_exit("Archway", destination=north)
+        gate = self.make_exit("Gate", destination=_make_room("Yard"))
+        built_triggers(archway)
+        gate.db_key = "north"
+        result = self.call(CmdMap(), "/exits", caller=self.char1)
+        self.assertIn("  Archway — no tag — triggers: archway", result)
+
+    def test_no_exits(self):
+        bare = self.placed_room("Bare", 7, 7)
+        result = self.call(CmdMap(), f"/exits #{bare.id}", caller=self.char1)
+        self.assertIn("Bare: No exits.", result)
+
+    def test_not_a_room(self):
+        result = self.call(CmdMap(), f"/exits #{self.obj1.id}", caller=self.char1)
+        self.assertIn("That is not a room.", result)
+
+    def test_bad_arguments(self):
+        for args in ("not-a-number", "999999999", "#999999999"):
+            with self.subTest(args=args):
+                result = self.call(CmdMap(), f"/exits {args}", caller=self.char1)
+                self.assertIn("Could not find", result)
+
+    def test_players_are_refused(self):
+        result = self.call(CmdMap(), "/exits", caller=self.char2)
+        self.assertIn("staff permissions", result)
+
+
+class TestCmdMapCheckExitReports(ExitCommandTestCase):
+    """+map/check's exit-tag reports (D9, D21, D25, A7, A14)."""
+
+    def check(self):
+        return self.call(CmdMap(), "/check", caller=self.char1)
+
+    def test_sections_present_with_mixin_exits(self):
+        self.make_exit("Gate", destination=_make_room("Yard"))
+        result = self.check()
+        self.assertIn("Declared directions that disagree with the map: 0", result)
+        self.assertIn("Triggers shared by two or more exits in one room: 0", result)
+        self.assertIn("Exit names that begin with a tag: 0", result)
+
+    def test_planar_disagreement(self):
+        self.make_exit("east", destination=self.placed_room("North Room", 0, 1))
+        result = self.check()
+        self.assertIn("Declared directions that disagree with the map: 1", result)
+        self.assertIn(f"  {self.room1.key}: east (E) — expected (1, 0), found (0, 1)", result)
+
+    def test_agreeing_exit_is_not_reported(self):
+        self.make_exit("north", destination=self.placed_room("North Room", 0, 1))
+        self.assertIn("Declared directions that disagree with the map: 0", self.check())
+
+    def test_cross_plane_disagreement(self):
+        annex = _make_plane("Annex")
+        self.make_exit("Hall", ["n"], destination=self.placed_room("Annex Hall", 0, 1, annex))
+        result = self.check()
+        self.assertIn(
+            f"  {self.room1.key}: Hall (N) — expected (0, 1), found (0, 1) on Annex", result
+        )
+
+    def test_vertical_disagreement(self):
+        ground = _make_plane("Tower 0", zstack="tower", elevation=0)
+        upper = _make_plane("Tower 1", zstack="tower", elevation=1)
+        hall = self.placed_room("Tower Hall", 0, 0, ground)
+        loft = self.placed_room("Loft", 1, 0, upper)
+        self.make_exit("up", location=hall, destination=loft)
+        result = self.check()
+        self.assertIn(
+            "  Tower Hall: up (UP) — expected (0, 0) one floor up, found (1, 0) on Tower 1", result
+        )
+
+    def test_vertical_exit_from_a_standalone_plane_is_not_reported(self):
+        self.make_exit("up", destination=self.placed_room("Annex", 0, 0, _make_plane("Annex")))
+        self.assertIn("Declared directions that disagree with the map: 0", self.check())
+
+    def test_in_out_and_unplaced_destinations_are_not_reported(self):
+        self.make_exit("in", destination=self.placed_room("Far", 5, 5))
+        self.make_exit("north", destination=_make_room("Unplaced"))
+        self.assertIn("Declared directions that disagree with the map: 0", self.check())
+
+    def test_shared_direction_reported_on_every_synonym(self):
+        self.make_exit("Road", ["n"], destination=_make_room("A"))
+        self.make_exit("north", destination=_make_room("B"))
+        result = self.check()
+        self.assertIn("Triggers shared by two or more exits in one room: 2", result)
+        self.assertIn(f'  {self.room1.key}: "n" — north, Road', result)
+        self.assertIn(f'  {self.room1.key}: "north" — north, Road', result)
+
+    def test_shared_in_is_reported(self):
+        # D25: no exemption for IN or OUT.
+        self.make_exit("The Bakery", ["in"], destination=_make_room("Bakery"))
+        self.make_exit("The Tavern", ["in"], destination=_make_room("Tavern"))
+        self.assertIn(f'  {self.room1.key}: "in" — The Bakery, The Tavern', self.check())
+
+    def test_shared_alias_and_key_against_alias(self):
+        self.make_exit("Rope", ["ladder"], destination=_make_room("A"))
+        self.make_exit("Rickety Ladder", ["ladder"], destination=_make_room("B"))
+        self.make_exit("gate", destination=_make_room("C"))
+        self.make_exit("Old Gate", ["Gate"], destination=_make_room("D"))
+        result = self.check()
+        self.assertIn(f'  {self.room1.key}: "ladder" — Rickety Ladder, Rope', result)
+        self.assertIn(f'  {self.room1.key}: "gate" — gate, Old Gate', result)
+
+    def test_stock_exit_sharing_a_mixin_exits_trigger(self):
+        self.make_exit("Salt Flats", ["n"], destination=_make_room("A"))
+        self.make_exit("north", destination=_make_room("B"), typeclass=DefaultExit)
+        self.assertIn(f'  {self.room1.key}: "north" — north, Salt Flats', self.check())
+
+    def test_hidden_exit_counts_for_shared_triggers(self):
+        hatch = self.make_exit("Hatch", ["n"], destination=_make_room("A"))
+        hatch.locks.add("view:perm(Developer)")
+        self.make_exit("Road", ["n"], destination=_make_room("B"))
+        self.assertIn(f'  {self.room1.key}: "n" — Hatch, Road', self.check())
+
+    def test_name_beginning_with_a_tag(self):
+        self.make_exit("<N> Salt Flats", destination=_make_room("Flats"))
+        result = self.check()
+        self.assertIn("Exit names that begin with a tag: 1", result)
+        self.assertIn(f"  {self.room1.key}: <N> Salt Flats", result)
+
+    def test_unplaced_mixin_room_reported_for_triggers_and_names_not_layout(self):
+        unplaced = _make_room("Unplaced Room")
+        self.make_exit("north", location=unplaced, destination=self.room1)
+        self.make_exit("Road", ["n"], location=unplaced, destination=self.room2)
+        self.make_exit("<S> Lane", location=unplaced, destination=self.room2)
+        result = self.check()
+        self.assertIn('  Unplaced Room: "n" — north, Road', result)
+        self.assertIn("  Unplaced Room: <S> Lane", result)
+        self.assertIn("Declared directions that disagree with the map: 0", result)
+
+    def test_unloadable_typeclass_path_is_skipped_quietly(self):
+        self.make_exit("Gate", destination=_make_room("Yard"))
+        broken = _make_room("Broken")
+        type(broken).objects.filter(id=broken.id).update(
+            db_typeclass_path="no_such_contrib.typeclasses.Gone"
+        )
+        from evennia_maps.commands import mixin_exit_typeclass_paths
+
+        paths = mixin_exit_typeclass_paths()
+        self.assertIn("evennia_maps.test_exit_tags.MapsTestExit", paths)
+        self.assertNotIn("no_such_contrib.typeclasses.Gone", paths)
+
+
+class TestCmdMapCheckWithoutMixins(MapsCommandTestCase):
+    """No MapsExitMixin exit anywhere: +map/check is unchanged (D21)."""
+
+    def test_exit_sections_absent(self):
+        create.create_object(
+            self.exit_typeclass, key="n", location=self.room1, destination=self.room2
+        )
+        create.create_object(
+            self.exit_typeclass, key="north", location=self.room1, destination=self.room2
+        )
+        placement.place_tile(self.room1, _make_plane(), 0, 0)
+        result = self.call(CmdMap(), "/check", caller=self.char1)
+        self.assertIn("Unmapped neighbors", result)
+        self.assertNotIn("Declared directions that disagree", result)
+        self.assertNotIn("Triggers shared", result)
+        self.assertNotIn("begin with a tag", result)
