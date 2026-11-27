@@ -97,9 +97,20 @@
   }
 
   function cellCenter(tile) {
-    // Pins sit at the middle of the cell, not its corner. They stay fixed-size
-    // on purpose - a pin that scaled with zoom would be unreadable zoomed out.
+    // The portal glyph and the heatmap sit at the middle of the cell. Pins stay
+    // fixed-size on purpose - a pin that scaled with zoom would be unreadable
+    // zoomed out.
     return [(tile.y + 0.5) * TILE_PX, (tile.x + 0.5) * TILE_PX];
+  }
+
+  // Lore and hangout pins are this many screen pixels square, anchored to a
+  // fixed corner of the cell so several pins on one cell never cover each
+  // other or the portal glyph: lore top-right, hangout top-left.
+  var PIN_PX = 16;
+
+  function cellCorner(tile, side) {
+    // The cell's top edge (north is up), on its left or right side.
+    return [(tile.y + 1) * TILE_PX, (side === "right" ? tile.x + 1 : tile.x) * TILE_PX];
   }
 
   function isPortal(tile) {
@@ -579,11 +590,12 @@
     if (!tile.has_lore) {
       return null;
     }
-    return L.marker(cellCenter(tile), {
+    return L.marker(cellCorner(tile, "right"), {
       icon: L.divIcon({
         className: "",
         html: '<div class="evennia-maps-lore-marker">&#9733;</div>',
-        iconSize: [TILE_PX, TILE_PX],
+        iconSize: [PIN_PX, PIN_PX],
+        iconAnchor: [PIN_PX, 0],
       }),
     }).bindTooltip("Lore is associated with this area.");
   }
@@ -593,7 +605,7 @@
       return null;
     }
     var label = hangoutLabel(tile.hangout_type);
-    return L.marker(cellCenter(tile), {
+    return L.marker(cellCorner(tile, "left"), {
       icon: L.divIcon({
         className: "",
         html:
@@ -602,7 +614,8 @@
           '">' +
           escapeHtml(label.charAt(0)) +
           "</div>",
-        iconSize: [TILE_PX, TILE_PX],
+        iconSize: [PIN_PX, PIN_PX],
+        iconAnchor: [0, 0],
       }),
     }).bindTooltip(escapeHtml(label));
   }

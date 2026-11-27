@@ -480,7 +480,7 @@ script rather than CSS, so the script reads `tile`, `edge`, `hover`, `active`,
 | `--evennia-maps-edge` | `rgba(255, 255, 255, 0.25)` | cell edges, the terrain key's border |
 | `--evennia-maps-frame` | `rgba(255, 255, 255, 0.15)` | the border around either map |
 | `--evennia-maps-hover` | `#ffffff` | the edge of the cell under the pointer |
-| `--evennia-maps-active` | `#ffce54` | the edge of a cell with a scene running |
+| `--evennia-maps-active` | `#ffce54` | the edge of a cell with a scene running, portal cells included |
 | `--evennia-maps-active-glow` | `rgba(255, 206, 84, 0.8)` | that cell's glow |
 | `--evennia-maps-portal` | `#b39ddb` | a portal cell's edge and arrow |
 | `--evennia-maps-portal-fill` | `#2b2536` | a portal cell's fill (script only) |
@@ -490,8 +490,8 @@ script rather than CSS, so the script reads `tile`, `edge`, `hover`, `active`,
 | `--evennia-maps-panel-text` | `#f0f0f0` | text on badges and the terrain key |
 | `--evennia-maps-error` | `rgba(255, 128, 128, 0.4)` | the load-error banner's border |
 | `--evennia-maps-heat` | `#ff7043` | the activity heatmap |
-| `--evennia-maps-lore` | `#ffd54f` | lore pins |
-| `--evennia-maps-hangout` | `#80cbc4` | hangout markers |
+| `--evennia-maps-lore` | `#ffd54f` | lore pins (a cell's top-right corner) |
+| `--evennia-maps-hangout` | `#80cbc4` | hangout markers (a cell's top-left corner) |
 
 Terrain colours come from `MAPS_TERRAINS`, not from these.
 

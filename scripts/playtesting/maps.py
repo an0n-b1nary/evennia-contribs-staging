@@ -20,6 +20,9 @@ OVERWORLD = "Sandbox Overworld"
 UNDERCROFT = "Sandbox Undercroft"
 INTERIOR = "Consulate Interior"
 OVERLAYS = ("Activity heatmap", "Lore pins", "Hangouts")
+# Lore and hangout pins are this many pixels square at a fixed cell corner
+# (PIN_PX in evennia_maps.js).
+PIN_PX = 16
 
 # Each drawn cell, in viewport pixels, with what kind of layer drew it.
 CELLS_JS = """() => [...document.querySelectorAll(
@@ -390,23 +393,44 @@ class MapSuite:
             layout, _ = self.layout(page, tiles, f"overworld zoom {label}")
             zoom.update(layout)
             pins = page.evaluate(PINS_JS)
-            # Every cell's centre from the fitted grid, clipped or not.
+            # Where each kind of pin belongs, from the fitted grid, clipped or
+            # not: the heatmap and the portal glyph at the cell's centre, lore
+            # in its top-right corner and hangouts top-left, PIN_PX square.
             (left, top), pitch = layout["origin_px"], layout["pitch_px"]
-            centres = {
-                name: (left + (column + 0.5) * pitch, top + (row + 0.5) * pitch)
-                for name, (column, row) in layout["cells"].items()
-            }
+            half = PIN_PX / 2
+            feed = {tile["room_name"]: tile for tile in tiles}
+            expected = {"heatmap": [], "lore": [], "hangouts": [], "portal": []}
+            for name, (column, row) in layout["cells"].items():
+                tile = feed[name]
+                x0, y0 = left + column * pitch, top + row * pitch
+                centre = (x0 + pitch / 2, y0 + pitch / 2)
+                if tile["recent_scene_count"]:
+                    expected["heatmap"].append(centre)
+                if tile["portals"]:
+                    expected["portal"].append(centre)
+                if tile["has_lore"]:
+                    expected["lore"].append((x0 + pitch - half, y0 + half))
+                if tile["hangout_type"]:
+                    expected["hangouts"].append((x0 + half, y0 + half))
             offsets = []
             for kind, markers in pins.items():
+                assert len(markers) == len(expected[kind]), (label, kind, markers)
                 for marker in markers:
                     nearest = min(
-                        centres.values(),
+                        expected[kind],
                         key=lambda c, m=marker: (c[0] - m["cx"]) ** 2 + (c[1] - m["cy"]) ** 2,
                     )
                     offsets.append(
                         max(abs(nearest[0] - marker["cx"]), abs(nearest[1] - marker["cy"]))
                     )
                     zoom.setdefault("pin_size_px", {}).setdefault(kind, [marker["w"], marker["h"]])
+            for kind in ("lore", "hangouts"):
+                for marker in pins[kind]:
+                    assert abs(marker["w"] - PIN_PX) <= 1 and abs(marker["h"] - PIN_PX) <= 1, (
+                        label,
+                        kind,
+                        marker,
+                    )
             assert max(offsets) <= 1.5, (label, max(offsets))
             zoom["max_pin_offset_px"] = max(offsets)
             self.note(f"overworld_zoom_{label}", zoom)
@@ -1022,7 +1046,10 @@ class MapSuite:
                 )
                 cases = [
                     ("§1 entry routes, Leaflet load and fitted geometry", self.entry),
-                    ("§1 geometry and pin centring at both zoom extremes", self.geometry_at_limits),
+                    (
+                        "§1 geometry and pin placement at both zoom extremes",
+                        self.geometry_at_limits,
+                    ),
                     ("§1 terrain colours, legend and hover, sprite and fallback", self.terrain),
                     (
                         "§1 the fallback cell is visibly distinct from sprites",

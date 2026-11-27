@@ -352,13 +352,17 @@
   stroke-width: 1;
 }
 
+/* Lore and hangout pins fill a 16px box pinned to a fixed corner of their
+   cell (lore top-right, hangout top-left; see PIN_PX in evennia_maps.js), so
+   they never cover each other or the portal glyph in the middle. */
 .evennia-maps-lore-marker {
   display: flex;
   align-items: center;
   justify-content: center;
   width: 100%;
   height: 100%;
-  font-size: 1.1em;
+  font-size: 0.9em;
+  line-height: 1;
   color: var(--evennia-maps-lore, #ffd54f);
 }
 
@@ -368,7 +372,8 @@
   justify-content: center;
   width: 100%;
   height: 100%;
-  font-size: 0.85em;
+  font-size: 0.65em;
+  line-height: 1;
   font-weight: bold;
   color: var(--evennia-maps-canvas, #1b1b1b);
   background: var(--evennia-maps-hangout, #80cbc4);
