@@ -7,6 +7,14 @@ Declared here (rather than in listeners.py) so they're eager-safe and
 export-ready — no listeners are connected by importing this module.
 
 tile_placed     — fires when a RoomTile is created or moved.
+tile_removed    — fires after commit, once per deleted RoomTile, whatever
+                  deleted it: placement.unplace_tile(), a reflow's
+                  delete-and-recreate (each mover gets tile_removed, then
+                  tile_placed), a cascade from a deleted plane or room, or
+                  the admin. Kwargs room_id, plane_id, x, y (the row is
+                  gone, so no tile object), sender=RoomTile. There is no
+                  actor: a cascade has none. Never sent for a deletion that
+                  rolls back.
 tile_conflicted — fires when placement targets an already-occupied cell.
 terrain_changed — fires when a room's terrain changes, so a placed tile's
                   denormalized terrain snapshot can be refreshed. Games
@@ -40,6 +48,7 @@ collect_tile_detail — the room-panel seam. Sent once per click on the live
 from django.dispatch import Signal
 
 tile_placed = Signal()
+tile_removed = Signal()
 tile_conflicted = Signal()
 terrain_changed = Signal()
 collect_tile_overlays = Signal()

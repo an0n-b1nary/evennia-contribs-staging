@@ -18,3 +18,14 @@ class MapsConfig(AppConfig):
         from evennia_maps.signals import terrain_changed
 
         connect_on_ready(terrain_changed, on_terrain_changed)
+
+        from django.db.models.signals import post_delete
+
+        from evennia_maps.listeners import relay_tile_deleted
+        from evennia_maps.models import RoomTile
+
+        post_delete.connect(
+            relay_tile_deleted,
+            sender=RoomTile,
+            dispatch_uid="evennia_maps.relay_tile_deleted",
+        )

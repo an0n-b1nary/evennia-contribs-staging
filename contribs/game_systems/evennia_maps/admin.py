@@ -3,8 +3,10 @@
 """Django admin registration for evennia_maps."""
 
 from django.contrib import admin
+from django.db import transaction
 
 from evennia_maps.models import MapPlane, RoomTile
+from evennia_maps.signals import tile_placed
 
 
 @admin.register(MapPlane)
@@ -29,3 +31,16 @@ class RoomTileAdmin(admin.ModelAdmin):
     list_filter = ["plane", "pinned"]  # noqa: RUF012
     search_fields = ["room_name", "terrain"]  # noqa: RUF012
     readonly_fields = ["updated_at"]  # noqa: RUF012
+
+    def save_model(self, request, obj, form, change):
+        """Save the tile, then send tile_placed on commit like placement does.
+
+        An admin edit is the one position write that bypasses placement.py,
+        so without this its listeners would never hear about it.
+        """
+        super().save_model(request, obj, form, change)
+
+        def send_tile_placed():
+            tile_placed.send_robust(sender=RoomTile, tile=obj, actor=None, created=not change)
+
+        transaction.on_commit(send_tile_placed, robust=True)

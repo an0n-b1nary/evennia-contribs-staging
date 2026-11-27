@@ -54,7 +54,12 @@ from evennia_maps.overlays import (
     overlay_url_templates,
 )
 from evennia_maps.permissions import is_room_web_visible, is_staff
-from evennia_maps.signals import collect_tile_detail, collect_tile_overlays, tile_placed
+from evennia_maps.signals import (
+    collect_tile_detail,
+    collect_tile_overlays,
+    tile_placed,
+    tile_removed,
+)
 from evennia_maps.typeclasses import MapsRoomMixin
 from evennia_maps.views import (
     PlaneListView,
@@ -1140,6 +1145,121 @@ class TestExitCreationListener(MapsTestCase):
             self.exit_typeclass, key="north", location=self.room1, destination=self.room2
         )
         self.assertFalse(RoomTile.objects.filter(room=self.room2).exists())
+
+
+class TestTileRemoved(MapsTestCase):
+    """tile_removed reaches listeners for every way a RoomTile is deleted."""
+
+    def setUp(self):
+        super().setUp()
+        self.plane = _make_plane()
+        self.received = []
+        tile_removed.connect(self._on_removed)
+        self.addCleanup(tile_removed.disconnect, self._on_removed)
+
+    def _on_removed(self, sender, **kwargs):
+        self.received.append((kwargs["room_id"], kwargs["plane_id"], kwargs["x"], kwargs["y"]))
+
+    def _admin(self):
+        from django.contrib import admin
+
+        from evennia_maps.admin import RoomTileAdmin
+
+        return RoomTileAdmin(RoomTile, admin.site)
+
+    # Each path deletes `room`'s tile on `plane` its own way.
+
+    def _unplace(self, room, plane):
+        placement.unplace_tile(room)
+
+    def _reflow_mover(self, room, plane):
+        move = layout.Move(room=room, plane=plane, x=4, y=4, created=False, pinned=False)
+        placement.apply_plan(layout.ReflowPlan(report=layout.LayoutReport(), moves=[move]))
+
+    def _plane_queryset_delete(self, room, plane):
+        MapPlane.objects.filter(pk=plane.pk).delete()
+
+    def _room_delete(self, room, plane):
+        room.delete()
+
+    def _visibility_room_delete(self, room, plane):
+        anchor = _make_room(f"Anchor {plane.pk}")
+        plane.visibility_room = anchor
+        plane.save()
+        anchor.delete()
+
+    def _admin_delete_queryset(self, room, plane):
+        self._admin().delete_queryset(None, RoomTile.objects.filter(room=room))
+
+    def test_every_delete_path_sends_tile_removed(self):
+        paths = [
+            self._unplace,
+            self._reflow_mover,
+            self._plane_queryset_delete,
+            self._room_delete,
+            self._visibility_room_delete,
+            self._admin_delete_queryset,
+        ]
+        # Population test: an empty list would pass for nothing.
+        self.assertTrue(paths)
+        for path_fn in paths:
+            with self.subTest(path=path_fn.__name__):
+                self.received.clear()
+                room = _make_room(f"Room {path_fn.__name__}")
+                plane = _make_plane(name=f"Plane {path_fn.__name__}")
+                placement.place_tile(room, plane, 1, 2)
+                expected = (room.id, plane.id, 1, 2)
+                with self.captureOnCommitCallbacks(execute=True):
+                    path_fn(room, plane)
+                self.assertIn(expected, self.received)
+
+    def test_one_signal_per_deleted_tile(self):
+        room3 = _make_room("Room3")
+        placement.place_tile(self.room1, self.plane, 0, 0)
+        placement.place_tile(room3, self.plane, 1, 0)
+        plane_id = self.plane.id
+        with self.captureOnCommitCallbacks(execute=True):
+            self.plane.delete()
+        self.assertCountEqual(
+            self.received,
+            [(self.room1.id, plane_id, 0, 0), (room3.id, plane_id, 1, 0)],
+        )
+
+    def test_rolled_back_delete_sends_nothing(self):
+        placement.place_tile(self.room1, self.plane, 0, 0)
+        with (
+            self.captureOnCommitCallbacks(execute=True),
+            contextlib.suppress(RuntimeError),
+            transaction.atomic(),
+        ):
+            placement.unplace_tile(self.room1)
+            raise RuntimeError("roll the deletion back")
+        self.assertEqual(self.received, [])
+        self.assertTrue(RoomTile.objects.filter(room=self.room1).exists())
+
+    def test_nothing_sent_before_commit(self):
+        placement.place_tile(self.room1, self.plane, 0, 0)
+        with self.captureOnCommitCallbacks(execute=False) as callbacks:
+            placement.unplace_tile(self.room1)
+            self.assertEqual(self.received, [])
+        self.assertEqual(len(callbacks), 1)
+
+    def test_admin_save_sends_tile_placed_on_commit(self):
+        placed = []
+
+        def _on_placed(sender, **kwargs):
+            placed.append((kwargs["tile"].room_id, kwargs["created"]))
+
+        tile_placed.connect(_on_placed)
+        self.addCleanup(tile_placed.disconnect, _on_placed)
+        admin = self._admin()
+        tile = RoomTile(plane=self.plane, room=self.room1, x=0, y=0, room_name="Room")
+        with self.captureOnCommitCallbacks(execute=True):
+            admin.save_model(None, tile, None, change=False)
+        tile.x = 3
+        with self.captureOnCommitCallbacks(execute=True):
+            admin.save_model(None, tile, None, change=True)
+        self.assertEqual(placed, [(self.room1.id, True), (self.room1.id, False)])
 
 
 class TestUnmappableRoomTypes(MapsTestCase):

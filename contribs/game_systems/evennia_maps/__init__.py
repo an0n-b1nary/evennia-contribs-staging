@@ -13,6 +13,7 @@ Public API (model classes loaded lazily to avoid AppRegistryNotReady):
 Signals (eagerly exported — plain Signal() objects, safe at app-load time):
 
     tile_placed
+    tile_removed            — sent after commit for every deleted RoomTile
     tile_conflicted
     terrain_changed
     collect_tile_overlays   — the web tile-overlay seam: sent once per map
@@ -42,6 +43,7 @@ from evennia_maps.signals import (
     terrain_changed,
     tile_conflicted,
     tile_placed,
+    tile_removed,
 )
 
 _LAZY = {
@@ -56,6 +58,7 @@ __all__ = [
     "terrain_changed",
     "tile_conflicted",
     "tile_placed",
+    "tile_removed",
 ]
 
 

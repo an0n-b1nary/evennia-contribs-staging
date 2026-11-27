@@ -24,6 +24,11 @@ Two independent listeners, both wired from MapsConfig.ready():
   MAPS_UNMAPPABLE_ROOM_TYPES is honoured *here and only here* for that
   reason — see _is_unmappable().
 
+- relay_tile_deleted (Django post_delete, sender=RoomTile): turns every
+  RoomTile deletion into one tile_removed, sent on commit. One receiver on
+  the model covers every delete site, cascades and the admin included, so
+  no write path has to remember to send it.
+
 - on_terrain_changed (evennia_maps.signals.terrain_changed): refreshes a
   placed tile's denormalized terrain snapshot. A game using
   MapsRoomMixin gets this via Room.set_terrain(); a game that doesn't
@@ -134,3 +139,28 @@ def on_terrain_changed(sender, room, **kwargs):
             "evennia_maps.listeners: failed to refresh terrain snapshot for room #%s",
             getattr(room, "id", None),
         )
+
+
+def relay_tile_deleted(sender, instance, **kwargs):
+    """Send tile_removed for a deleted RoomTile once its transaction commits.
+
+    Connected to Django's post_delete for RoomTile in MapsConfig.ready().
+    The values are copied now, while the instance is in hand; the callback
+    is a closure (on_commit's robust mode logs ``__qualname__``, which a
+    functools.partial lacks).
+    """
+    from django.db import transaction
+
+    from evennia_maps.signals import tile_removed
+
+    payload = {
+        "room_id": instance.room_id,
+        "plane_id": instance.plane_id,
+        "x": instance.x,
+        "y": instance.y,
+    }
+
+    def send_tile_removed():
+        tile_removed.send_robust(sender=type(instance), **payload)
+
+    transaction.on_commit(send_tile_removed, robust=True)
