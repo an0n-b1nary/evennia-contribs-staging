@@ -2,6 +2,8 @@
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
 """Visibility for two-ended story relationships."""
 
+import re
+
 from .follows import can_view_scope
 from .models import StoryThread, ThreadLink
 
@@ -31,3 +33,32 @@ def visible_carry(thread, character):
     ):
         return destination
     return None
+
+
+_CARRY_AUDIT = re.compile(r"#([0-9]+)\.([0-9]+) → (#[0-9]+\.[0-9]+)")
+
+
+def visible_staff_log(plot, character):
+    """Project legacy carry text against its current, authorized endpoints."""
+    entries = []
+    for entry in plot.staff_log or []:
+        if entry["action"] != "carried thread":
+            entries.append(entry)
+            continue
+        detail = ""
+        match = _CARRY_AUDIT.fullmatch(entry.get("detail") or "")
+        if match and match[1] == str(plot.plot_number):
+            source_ref = f"#{match[1]}.{match[2]}"
+            source = (
+                plot.story_threads.filter(number=match[2])
+                .select_related("carried_to__plot")
+                .first()
+            )
+            if source is None or can_view_scope(plot, source, character):
+                detail = source_ref
+            if source is not None:
+                destination = visible_carry(source, character)
+                if destination is not None and destination.ref == match[3]:
+                    detail = f"{source_ref} → {destination.ref}"
+        entries.append({**entry, "detail": detail})
+    return entries

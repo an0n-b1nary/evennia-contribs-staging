@@ -27,9 +27,9 @@ urlpatterns = [
 FIXTURE = Path("plot-follow-mixed-fixture.json")
 
 
-@override_settings(ROOT_URLCONF=__name__)
 class PlotFollowMixedReaderTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(override_settings(ROOT_URLCONF=__name__))
         partner = os.environ["ECS_PLOT_MIXED_PARTNER"]
         version = os.environ["ECS_PLOT_MIXED_VERSION"]
         package = f"evennia_{partner}"

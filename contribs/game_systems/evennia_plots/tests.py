@@ -1114,6 +1114,20 @@ class TestCmdPlot(EvenniaCommandTest):
         result = self.call(CmdPlot(), f"/conclude #{thread.plot_number}", caller=self.char1)
         self.assertIn("Bonus XP", result)
 
+    def test_conclude_checklist_uses_scoped_sources_and_distinct_scene_ids(self):
+        from evennia_plots import threads
+        from evennia_plots.models import StoryCalendarLink, StorySceneLink
+
+        plot = _make_thread("Scoped bonus", creator=self.char1, status="active")
+        story = threads.add_thread(plot, self.char1, "Scoped awards")
+        StoryCalendarLink.objects.create(story_thread=story, event_id=55, advance_notice_met=True)
+        StorySceneLink.objects.create(story_thread=story, scene_id=66)
+        ScenePlotLink.objects.create(thread=plot, scene_id=66)
+        result = self.call(CmdPlot(), f"/conclude #{plot.plot_number}", caller=self.char1)
+        self.assertIn("3/5", result)
+        self.assertIn("calendar event with 1+ week advance notice", result)
+        self.assertNotIn("multiple linked scenes", result)
+
     def test_invite_adds_character_to_invite_list(self):
         thread = _make_thread("InviteTest", creator=self.char1, status="active")
         self.call(CmdPlot(), f"/invite #{thread.plot_number}={self.char2.key}", caller=self.char1)
@@ -1377,6 +1391,56 @@ class TestWebPagesRender(EvenniaTest):
         self.assertIn("Start a New Plot", html)
         self.assertIn("id_name", html)
         self.assertIn('name="csrfmiddlewaretoken"', html)
+
+    def _post_plot(self, view, **kwargs):
+        request = self.factory.post(
+            "/plots/",
+            {
+                "name": "Posted plot",
+                "description": "Edited",
+                "privacy": "private",
+                "thread_policy": "open",
+            },
+        )
+        request.user = self.account2
+        self.account2.characters.add(self.char2)
+        return view.as_view()(request, **kwargs)
+
+    def test_plot_create_then_edit_posts_succeed_for_owner(self):
+        response = self._post_plot(PlotCreateView)
+        self.assertEqual(response.status_code, 302)
+        plot = PlotThread.objects.get(name="Posted plot")
+        self.assertTrue(plot.is_owner(self.char2))
+        PlotThread.objects.filter(pk=plot.pk).update(name="First name", privacy="public")
+        response = self._post_plot(PlotEditView, pk=plot.pk)
+        self.assertEqual(response.status_code, 302)
+        plot.refresh_from_db()
+        self.assertEqual((plot.name, plot.privacy), ("Posted plot", "private"))
+
+    def test_stale_web_editor_cannot_change_privacy_or_prune_follows(self):
+        from django.core.exceptions import PermissionDenied
+
+        from evennia_plots import threads
+        from evennia_plots.follows import change_follow
+        from evennia_plots.models import PlotFollow
+
+        threads.add_owner(self.thread, self.char1, self.char2)
+        change_follow(self.thread, self.char2)
+        original = PlotEditView.check_permission
+
+        def lose_owner_after_preflight(view, character_id, target):
+            original(view, character_id, target)
+            threads.remove_owner(self.thread, self.char1, self.char2)
+
+        with (
+            patch.object(PlotEditView, "check_permission", lose_owner_after_preflight),
+            self.assertRaises(PermissionDenied),
+        ):
+            self._post_plot(PlotEditView, pk=self.thread.pk)
+        self.thread.refresh_from_db()
+        self.assertEqual(self.thread.privacy, "public")
+        self.assertFalse(self.thread.is_owner(self.char2))
+        self.assertTrue(PlotFollow.objects.filter(plot=self.thread, character=self.char2).exists())
 
     def test_thread_edit_form_renders_with_the_existing_thread(self):
         html = self._as_owner(

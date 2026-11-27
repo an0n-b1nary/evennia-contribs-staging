@@ -177,7 +177,7 @@ class PlotDetailView(DetailView):
 
         from evennia_links.characters import web_character, web_roster
         from evennia_plots.linked_subjects import Kind, project_links
-        from evennia_plots.relationships import visible_carry, visible_sequels
+        from evennia_plots.relationships import visible_carry, visible_sequels, visible_staff_log
 
         staff = is_staff_user(self.request)
         account = self.request.user
@@ -259,7 +259,9 @@ class PlotDetailView(DetailView):
         context["owners"] = thread.owners.all()
         context["is_owner_led"] = thread.is_owner_led
         context["can_manage"] = manages
-        context["staff_log"] = list(reversed(thread.staff_log or []))[:10] if manages else []
+        context["staff_log"] = (
+            list(reversed(visible_staff_log(thread, character)))[:10] if manages else []
+        )
 
         from evennia_plots.follows import subscriptions
 
@@ -422,7 +424,6 @@ class PlotCreateView(AuthoringMixin, FormView):
             description=form.cleaned_data.get("description", ""),
             privacy=form.cleaned_data["privacy"],
             thread_policy=form.cleaned_data.get("thread_policy") or None,
-            authorize=lambda current: _require_manager(self.request, current, character_id),
         )
         return HttpResponseRedirect(reverse("evennia_plots:plot-detail", kwargs={"pk": thread.pk}))
 
@@ -473,6 +474,7 @@ class PlotEditView(AuthoringMixin, FormView):
             description=form.cleaned_data.get("description", ""),
             privacy=form.cleaned_data["privacy"],
             thread_policy=form.cleaned_data.get("thread_policy") or None,
+            authorize=lambda current: _require_manager(self.request, current, character_id),
         )
         return HttpResponseRedirect(reverse("evennia_plots:plot-detail", kwargs={"pk": thread.pk}))
 

@@ -549,17 +549,21 @@ class PlotThread(models.Model):
         self.save(update_fields=["status"])
         plot_signals.plot_thread_activated.send(sender=type(self), thread=self)
 
-    def conclude(self, concluded_by=None):
-        """Transition to CONCLUDED, compute bonus XP, and fire the signal.
+    def conclude(self, concluded_by=None, *, authorize=None):
+        """Conclude the plot and return the computed XP award."""
+        bonus, _ = self.conclude_with_checklist(concluded_by, authorize=authorize)
+        return bonus
 
-        Args:
-            concluded_by: ObjectDB character who concluded the thread (optional).
+    def conclude_with_checklist(self, concluded_by=None, *, authorize=None):
+        """Return the committed XP award and the criteria that earned it."""
 
-        Returns:
-            int: The computed bonus XP (0–5).
-        """  # noqa: RUF002
+        def write(plot):
+            if authorize is not None and not authorize(plot):
+                raise PermissionDenied("Only the plot's owners (or staff) can conclude it.")
+            return self._conclude_locked(plot, concluded_by)
+
         try:
-            return with_plot_writer(self.pk, lambda plot: self._conclude_locked(plot, concluded_by))
+            return with_plot_writer(self.pk, write)
         except Exception:
             self.refresh_from_db()
             raise
@@ -569,7 +573,8 @@ class PlotThread(models.Model):
 
         if plot.status not in (self.Status.ACTIVE, self.Status.PROPOSED):
             raise ValueError(f"Plot #{plot.plot_number} is already {plot.get_status_display()}.")
-        bonus = plot._compute_bonus_xp()
+        checklist = plot._bonus_xp_checklist()
+        bonus = sum(points for points, _ in checklist)
         self.bonus_xp_computed = plot.bonus_xp_computed = bonus
         self.status = plot.status = self.Status.CONCLUDED
         self.concluded_at = plot.concluded_at = timezone.now()
@@ -579,12 +584,18 @@ class PlotThread(models.Model):
         plot_signals.plot_thread_concluded.send(
             sender=type(self), thread=self, bonus_xp=bonus, concluded_by=concluded_by
         )
-        return bonus
+        return bonus, checklist
 
-    def archive(self, archived_by=None):
+    def archive(self, archived_by=None, *, authorize=None):
         """Transition to ARCHIVED (no bonus)."""
+
+        def write(plot):
+            if authorize is not None and not authorize(plot):
+                raise PermissionDenied("Only staff can archive plots.")
+            self._archive_locked(plot, archived_by)
+
         try:
-            with_plot_writer(self.pk, lambda plot: self._archive_locked(plot, archived_by))
+            with_plot_writer(self.pk, write)
         except Exception:
             self.refresh_from_db()
             raise
@@ -636,7 +647,11 @@ class PlotThread(models.Model):
     # ------------------------------------------------------------------
 
     def _compute_bonus_xp(self):
-        """Evaluate the three-item bonus checklist and return the total (0–5).
+        """Return the sum of qualifying XP criteria."""
+        return sum(points for points, _ in self._bonus_xp_checklist())
+
+    def _bonus_xp_checklist(self):
+        """Return the three possible XP criteria that qualified.
 
         Checklist:
 
@@ -644,10 +659,8 @@ class PlotThread(models.Model):
         - +1  Thread has 2 or more linked scenes.
         - +1  Thread has at least one PlotBoardLink with is_ic_post=True.
 
-        Returns:
-            int: Total bonus XP (0–5).
-        """  # noqa: RUF002
-        total = 0
+        """
+        checklist = []
         scopes = self.story_threads.exclude(status__in=("requested", "declined"))
         if (
             self.calendar_links.filter(advance_notice_met=True).exists()
@@ -655,7 +668,7 @@ class PlotThread(models.Model):
                 story_thread__in=scopes, advance_notice_met=True
             ).exists()
         ):
-            total += 3
+            checklist.append((3, "calendar event with 1+ week advance notice"))
         scene_ids = self.scene_links.values_list("scene_id", flat=True).order_by()
         scoped_scene_ids = (
             StorySceneLink.objects.filter(story_thread__in=scopes)
@@ -663,17 +676,18 @@ class PlotThread(models.Model):
             .order_by()
         )
         if len(list(scene_ids.union(scoped_scene_ids)[:2])) >= 2:
-            total += 1
+            checklist.append((1, "multiple linked scenes"))
         from evennia_links.collect import collect_dicts
 
         content = collect_dicts(plot_signals.collect_thread_content, sender=type(self), thread=self)
         if (
             self.board_links.filter(is_ic_post=True).exists()
             or StoryBoardLink.objects.filter(story_thread__in=scopes, is_ic_post=True).exists()
-            or any(value is True for value in content.values())
         ):
-            total += 1
-        return total
+            checklist.append((1, "linked cutscene post"))
+        elif any(value is True for value in content.values()):
+            checklist.append((1, "linked creative contribution"))
+        return checklist
 
     @property
     def bonus_xp_should_award(self):

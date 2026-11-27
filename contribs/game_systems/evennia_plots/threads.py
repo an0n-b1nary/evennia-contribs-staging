@@ -128,7 +128,7 @@ def can_request(plot, actor):
 
 
 def can_resolve(thread, actor):
-    if actor is None or thread.status != StoryThread.Status.OPEN:
+    if actor is None or thread.status != StoryThread.Status.OPEN or not thread.plot.can_view(actor):
         return False
     if thread.plot.can_manage(actor):
         return True

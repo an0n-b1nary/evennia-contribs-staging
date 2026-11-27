@@ -957,7 +957,10 @@ class PlotFollowInboxTests(PlotNoticeFixture):
 
     def test_carry_and_sequel_notice_actions_hide_unreadable_counterpart(self):
         from evennia_notices.services import project
+        from evennia_plots.commands import _display_thread
         from evennia_plots.models import ThreadLink
+
+        threads.add_owner(self.plot, self.char1, self.char2)
 
         with self.captureOnCommitCallbacks(execute=True):
             old = threads.add_thread(self.plot, self.char1, "Public loose end")
@@ -969,6 +972,10 @@ class PlotFollowInboxTests(PlotNoticeFixture):
             ThreadLink.create_sequel(sequel, self.plot, self.char1)
             carried, _ = threads.carry(old, self.char1, sequel)
         sequel.edit(self.char1, privacy=PlotThread.Privacy.PRIVATE)
+        self.plot.log_staff_action(self.char1, "carried thread", f"{old.ref} → {carried.ref}")
+        self.assertIn(f"carried thread: {old.ref}", _display_thread(self.plot, self.char2))
+        self.assertNotIn(carried.ref, _display_thread(self.plot, self.char2))
+        self.assertIn(carried.ref, _display_thread(self.plot, self.char1))
 
         context = NoticeContext(self.account2, self.char2)
         active = [event for item in project(context) for event in item.events]

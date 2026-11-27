@@ -106,3 +106,133 @@ class PlotFollowTests(EvenniaTest):
         ScenePlotLink.create_link(scene, self.plot, self.char1)
         self.assertEqual(self.plot.participants.filter(character=self.char2).count(), 1)
         self.assertEqual(len(project_links(self.plot, Kind.SCENE, self.char1)), 1)
+
+    def test_stale_lifecycle_commands_recheck_under_writer(self):
+        from evennia_plots import models, signals
+
+        threads.add_owner(self.plot, self.char1, self.char2)
+        ref = f"#{self.plot.plot_number}"
+        before = models.PlotActivity.objects.count(), models.PlotNoticeReceipt.objects.count()
+        writer = models.with_plot_writer
+
+        def lose_owner(plot_id, operation):
+            threads.remove_owner(self.plot, self.char1, self.char2)
+            return writer(plot_id, operation)
+
+        with (
+            patch.object(models, "with_plot_writer", side_effect=lose_owner),
+            patch.object(signals.plot_thread_concluded, "send") as receiver,
+            patch.object(self.char2, "msg") as msg,
+        ):
+            self.cmd._do_conclude(ref)
+            self.assertIn("Only the plot's owners", msg.call_args.args[0])
+        receiver.assert_not_called()
+
+        def lose_staff(plot_id, operation):
+            with patch("evennia_plots.commands.is_plot_staff", return_value=False):
+                return writer(plot_id, operation)
+
+        with (
+            patch.object(models, "with_plot_writer", side_effect=lose_staff),
+            patch.object(signals.plot_thread_archived, "send") as receiver,
+            patch.object(self.char1, "msg") as msg,
+        ):
+            self.cmd.caller = self.char1
+            self.cmd._do_archive(ref)
+            self.assertEqual(msg.call_args.args[0], "Only staff can archive plots.")
+        receiver.assert_not_called()
+        self.plot.refresh_from_db()
+        self.thread.refresh_from_db()
+        self.assertEqual(self.plot.status, PlotThread.Status.ACTIVE)
+        self.assertEqual(self.thread.status, StoryThread.Status.OPEN)
+        self.assertEqual(
+            before, (models.PlotActivity.objects.count(), models.PlotNoticeReceipt.objects.count())
+        )
+
+    def test_original_thread_creator_cannot_resolve_after_losing_plot_access(self):
+        story = threads.add_thread(self.plot, self.char2, "Originally public")
+        self.assertTrue(threads.can_resolve(story, self.char2))
+        self.plot.edit(self.char1, privacy=PlotThread.Privacy.PRIVATE)
+        with self.assertRaises(threads.ThreadError):
+            threads.resolve(story, self.char2, "Resolution")
+        story.refresh_from_db()
+        self.assertEqual(story.status, StoryThread.Status.OPEN)
+
+    def test_link_commands_treat_unreadable_and_missing_endpoints_alike(self):
+        from django.apps import apps
+        from django.utils import timezone
+
+        for app in ("evennia_boards", "evennia_calendar", "evennia_lore", "evennia_scenes"):
+            if not apps.is_installed(app):
+                self.skipTest(f"optional {app} partner is absent")
+        from evennia_boards.models import Board, Post
+        from evennia_calendar.models import CalendarEvent
+        from evennia_lore.commands import CmdLore
+        from evennia_lore.models import LoreEntry, PlotLoreLink, StoryLoreLink
+        from evennia_plots.models import (
+            PlotActivity,
+            PlotBoardLink,
+            PlotCalendarLink,
+            PlotNoticeReceipt,
+            ScenePlotLink,
+        )
+        from evennia_scenes.models import Scene
+
+        scene = Scene.objects.create(title="Hidden scene", privacy=Scene.Privacy.VIEW_PRIVATE)
+        event = CalendarEvent.objects.create(
+            title="Cancelled event",
+            scheduled_time=timezone.now(),
+            is_cancelled=True,
+        )
+        board = Board.objects.create(name="Public board")
+        post = Post.create_post(board, self.char1, "Hidden post", "Content")
+        private = PlotThread.create_thread("Private target", self.char1, privacy="private")
+        private.activate()
+        entry = LoreEntry.objects.create(entry_number=19, title="Edited lore", author=self.char2)
+        lore_cmd = CmdLore()
+        lore_cmd.caller = self.char2
+        target = f"#{self.plot.plot_number}"
+        models = (
+            PlotActivity,
+            PlotNoticeReceipt,
+            PlotBoardLink,
+            PlotCalendarLink,
+            ScenePlotLink,
+            PlotLoreLink,
+            StoryLoreLink,
+        )
+        before = [model.objects.count() for model in models]
+        with (
+            patch("evennia_boards.presentation.PolicyContext.mode_for", return_value="hide"),
+            patch.object(self.char2, "msg") as message,
+        ):
+            cases = (
+                (self.cmd._do_link_scene, target, str(scene.pk), "999999"),
+                (self.cmd._do_link_event, target, str(event.pk), "999999"),
+                (
+                    self.cmd._do_link_post,
+                    target,
+                    f"{board.name}/{post.post_number}",
+                    f"{board.name}/999999",
+                ),
+                (
+                    lore_cmd._do_link_plot,
+                    f"#{entry.entry_number}",
+                    f"#{private.plot_number}",
+                    "#999999",
+                ),
+                (
+                    lore_cmd._do_link_plot,
+                    f"#{entry.entry_number}",
+                    f"#{private.plot_number}.1",
+                    "#999999.1",
+                ),
+            )
+            for command, arg, denied, missing in cases:
+                with self.subTest(command=command.__name__, denied=denied):
+                    command(arg, denied)
+                    refusal = message.call_args.args[0]
+                    self.assertIn("No accessible", refusal)
+                    command(arg, missing)
+                    self.assertEqual(message.call_args.args[0], refusal)
+        self.assertEqual([model.objects.count() for model in models], before)

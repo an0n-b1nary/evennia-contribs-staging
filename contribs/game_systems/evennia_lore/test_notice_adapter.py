@@ -113,7 +113,9 @@ class LoreRoutingTests(EvenniaTest):
         command.caller = self.char2
         with patch.object(self.char2, "msg") as message:
             command._do_link_plot(f"#{self.entry.entry_number}", "#17.2")
-        self.assertEqual(message.call_args.args[0], "No plot #17 found.")
+        self.assertEqual(
+            message.call_args.args[0], "Plot linking requires an installed Plots partner."
+        )
         self.assertEqual(PlotLoreLink.objects.filter(entry=self.entry).count(), 1)
 
     def _decision(self):

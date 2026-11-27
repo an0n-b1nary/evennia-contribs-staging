@@ -168,6 +168,11 @@ class TestSeededPlotThreads(SeededSandboxMixin, EvenniaTest):
         private.activate()
         ThreadLink.create_sequel(private, source, self.owner)
         destination, _ = threads.carry(old, self.owner, private)
+        threads.add_owner(source, self.owner, self.char2)
+        recorded = f"{old.ref} → {destination.ref}"
+        source.log_staff_action(self.owner, "carried thread", recorded)
+        source.log_staff_action(self.owner, "added owner", "Unrelated audit detail")
+        self.account.characters.add(self.char2)
         public = PlotThread.create_thread("Public continuation", self.owner)
         public.activate()
         ThreadLink.create_sequel(public, private, self.owner)
@@ -180,9 +185,23 @@ class TestSeededPlotThreads(SeededSandboxMixin, EvenniaTest):
         self.assertNotIn(destination.ref, self._render(PlotDetailView, pk=source.pk))
         self.assertNotIn("Private continuation", self._render(PlotDetailView, pk=public.pk))
 
+        restricted = self._render(
+            PlotDetailView, user=self.account, puppet=self.char2, pk=source.pk
+        )
+        self.assertIn("carried thread", restricted)
+        self.assertIn(old.ref, restricted)
+        self.assertNotIn(destination.ref, restricted)
+        self.assertIn("Unrelated audit detail", restricted)
+        command = _display_thread(source, self.char2)
+        self.assertIn(f"carried thread: {old.ref}", command)
+        self.assertNotIn(destination.ref, command)
+        self.assertIn(recorded, _display_thread(source, self.owner))
+        source.refresh_from_db()
+        self.assertEqual(source.staff_log[-2]["detail"], recorded)
+
         self.account2.characters.add(self.owner)
         html = self._render(PlotDetailView, user=self.account2, puppet=self.owner, pk=source.pk)
-        self.assertIn(destination.ref, html)
+        self.assertIn(recorded, html)
         self.assertNotIn(f"/plots/{private.pk}/", html)
         html = self._render(PlotDetailView, user=self.account2, puppet=self.owner, pk=public.pk)
         self.assertIn("Private continuation", html)

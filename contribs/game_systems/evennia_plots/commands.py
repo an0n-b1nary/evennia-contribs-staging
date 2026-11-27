@@ -31,7 +31,7 @@ absolute URLs for MXP telnet clients.
 import difflib
 from decimal import Decimal, InvalidOperation
 
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -452,7 +452,7 @@ def _thread_section(plot, caller, screenreader=False):
 def _display_thread(thread, caller):
     """Return full plot detail text for +plot <#N>."""
     from evennia_plots.linked_subjects import Kind, project_links
-    from evennia_plots.relationships import visible_sequels
+    from evennia_plots.relationships import visible_sequels, visible_staff_log
 
     is_participant = thread.is_participant(caller)
     show_ooc = is_participant or is_plot_staff(caller)
@@ -579,7 +579,7 @@ def _display_thread(thread, caller):
 
     if thread.staff_log and _can_edit_thread(thread, caller):
         lines.append("\n|w[Staff actions]|n")
-        for entry in thread.staff_log[-5:]:
+        for entry in visible_staff_log(thread, caller)[-5:]:
             detail = f": {entry['detail']}" if entry.get("detail") else ""
             lines.append(f"  {entry['at'][:10]}: {entry['staff']} {entry['action']}{detail}")
 
@@ -1233,13 +1233,13 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         except ImportError:
             caller.msg("Scene linking requires the evennia_scenes app to be installed.")
             return
-        if not scene_arg.isdigit():
+        if not scene_arg.isdecimal():
             caller.msg("Scene ID must be an integer.")
             return
         try:
             scene = Scene.objects.get(pk=int(scene_arg))
         except Scene.DoesNotExist:
-            caller.msg(f"No scene #{scene_arg} found.")
+            caller.msg("No accessible scene found.")
             return
         from evennia_plots.models import ScenePlotLink
 
@@ -1247,11 +1247,11 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             _, created = ScenePlotLink.create_link(
                 scene=scene, thread=thread, linked_by=caller, story_thread=scope
             )
-        except PermissionDenied as exc:
-            caller.msg(str(exc))
+        except (ObjectDoesNotExist, PermissionDenied):
+            caller.msg("No accessible scene found.")
             return
         if created:
-            caller.msg(f"|gLinked scene #{scene_arg} to plot #{thread.plot_number}.|n")
+            caller.msg(f"|gLinked scene #{scene_arg} to plot {destination}.|n")
         else:
             caller.msg(f"Scene #{scene_arg} is already linked to {destination}.")
 
@@ -1272,13 +1272,16 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             caller.msg("Usage: |w+plot/post <#N|#N.M>=<board#>/<post#>|n")
             return
         board_str, _, post_str = post_arg.partition("/")
+        if not post_str.strip().isdecimal():
+            caller.msg("Post number must be an integer.")
+            return
         board, err = _lookup_board(board_str.strip())
         if err:
-            caller.msg(err)
+            caller.msg("No accessible board post found.")
             return
         post, err = _lookup_post(board, post_str.strip())
         if err:
-            caller.msg(err)
+            caller.msg("No accessible board post found.")
             return
         from evennia_plots.models import PlotBoardLink
 
@@ -1286,8 +1289,8 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             _, created = PlotBoardLink.create_link(
                 thread, post, linked_by=caller, story_thread=scope
             )
-        except PermissionDenied as exc:
-            caller.msg(str(exc))
+        except (ObjectDoesNotExist, PermissionDenied):
+            caller.msg("No accessible board post found.")
             return
         if created:
             caller.msg(f"|gLinked post {board.name}/{post.post_number} to {destination}.|n")
@@ -1304,7 +1307,7 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         if not thread.can_link(caller):
             caller.msg(f"You don't have permission to link content to {destination}.")
             return
-        if not event_arg.isdigit():
+        if not event_arg.isdecimal():
             caller.msg("Event ID must be an integer.")
             return
         try:
@@ -1315,7 +1318,7 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         try:
             event = CalendarEvent.objects.get(pk=int(event_arg))
         except CalendarEvent.DoesNotExist:
-            caller.msg(f"No calendar event #{event_arg} found.")
+            caller.msg("No accessible calendar event found.")
             return
         from evennia_plots.models import PlotCalendarLink
 
@@ -1323,8 +1326,8 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             link, created = PlotCalendarLink.create_link(
                 thread=thread, event=event, linked_by=caller, story_thread=scope
             )
-        except PermissionDenied as exc:
-            caller.msg(str(exc))
+        except (ObjectDoesNotExist, PermissionDenied):
+            caller.msg("No accessible calendar event found.")
             return
         if created:
             notice = " |g(advance notice bonus met!)|n" if link.advance_notice_met else ""
@@ -1458,18 +1461,15 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             caller.msg(f"Plot #{thread.plot_number} is already {thread.get_status_display()}.")
             return
         try:
-            bonus = thread.conclude(concluded_by=caller)
-        except ValueError as exc:
+            bonus, criteria = thread.conclude_with_checklist(
+                concluded_by=caller, authorize=lambda current: _can_edit_thread(current, caller)
+            )
+        except (PermissionDenied, ValueError) as exc:
             caller.msg(str(exc))
             return
-        bonus_desc = []
-        if thread.calendar_links.filter(advance_notice_met=True).exists():
-            bonus_desc.append("+3 XP: calendar event with 1+ week advance notice")
-        if thread.scene_links.count() >= 2:
-            bonus_desc.append("+1 XP: multiple linked scenes")
-        if thread.board_links.filter(is_ic_post=True).exists():
-            bonus_desc.append("+1 XP: linked cutscene post")
-        checklist = "\n  ".join(bonus_desc) if bonus_desc else "(none)"
+        checklist = (
+            "\n  ".join(f"+{points} XP: {reason}" for points, reason in criteria) or "(none)"
+        )
         caller.msg(
             f"|gPlot #{thread.plot_number} '{thread.name}' concluded.|n\n"
             f"Bonus XP computed: |w{bonus}/5|n\n"
@@ -1515,8 +1515,8 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             caller.msg(f"Plot #{thread.plot_number} is already archived.")
             return
         try:
-            thread.archive(archived_by=caller)
-        except ValueError as exc:
+            thread.archive(archived_by=caller, authorize=lambda _current: is_plot_staff(caller))
+        except (PermissionDenied, ValueError) as exc:
             caller.msg(str(exc))
             return
         caller.msg(

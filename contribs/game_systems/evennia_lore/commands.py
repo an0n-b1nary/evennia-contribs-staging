@@ -974,7 +974,7 @@ class CmdLore(StrictSwitchMixin, EditingMixin, MuxCommand):
         if not _can_edit_entry(entry, caller):
             caller.msg("Only the entry author (or staff) can link plots.")
             return
-        from evennia_lore.plot_links import create_link, story_model
+        from evennia_lore.plot_links import ScopedLinkUnavailable, create_link, writable_story_model
 
         plot_part, dot, story_part = plot_arg.removeprefix("#").partition(".")
         if not plot_part.isdecimal() or (dot and not story_part.isdecimal()):
@@ -982,24 +982,31 @@ class CmdLore(StrictSwitchMixin, EditingMixin, MuxCommand):
             return
         try:
             plots = _get_model("LORE_PLOTS_APP_LABEL", "PlotThread", "evennia_plots")
+        except LookupError:
+            caller.msg("Plot linking requires an installed Plots partner.")
+            return
+        stories = writable_story_model() if dot else None
+        if dot and stories is None:
+            caller.msg("Story thread linking is unavailable.")
+            return
+        try:
             plot = plots.objects.get(plot_number=int(plot_part))
-        except (LookupError, ObjectDoesNotExist, ValueError):
-            caller.msg(f"No plot #{plot_part} found.")
+        except (ObjectDoesNotExist, ValueError):
+            caller.msg("No accessible plot or thread found.")
             return
         scope = None
-        if dot:
-            stories = story_model()
-            if stories is None:
-                caller.msg("Story thread linking is unavailable.")
-                return
+        if stories is not None:
             scope = stories.objects.filter(plot=plot, number=int(story_part)).first()
             if scope is None:
-                caller.msg("No such thread.")
+                caller.msg("No accessible plot or thread found.")
                 return
         try:
             _, created = create_link(entry, plot, caller, scope)
-        except PermissionDenied as exc:
+        except ScopedLinkUnavailable as exc:
             caller.msg(str(exc))
+            return
+        except (ObjectDoesNotExist, PermissionDenied):
+            caller.msg("No accessible plot or thread found.")
             return
         ref = scope.ref if scope else f"#{plot.plot_number}"
         if created:

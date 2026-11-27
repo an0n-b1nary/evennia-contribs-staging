@@ -31,12 +31,20 @@ def story_model():
         return None
 
 
+def writable_story_model():
+    return story_model() if _capability("create_lore_link") else None
+
+
+class ScopedLinkUnavailable(PermissionDenied):
+    """The configured Plots partner lacks the scoped writer."""
+
+
 def create_link(entry, plot, actor, story_thread=None):
     from .commands import _can_edit_entry
 
     writer = _capability("create_lore_link")
     if story_thread is not None and writer is None:
-        raise PermissionDenied("Story thread linking is unavailable.")
+        raise ScopedLinkUnavailable("Story thread linking is unavailable.")
 
     def create(current, scope):
         live = LoreEntry.objects.select_for_update().filter(pk=entry.pk).first()
