@@ -1278,7 +1278,7 @@ class TestWebPagesRender(EvenniaTest):
             parent=self.thread, author=self.char1, content="The caravan set out."
         )
 
-    def _render(self, view, *, path_="/plots/", user=None, puppet=None, **kwargs):
+    def _render_response(self, view, *, path_="/plots/", user=None, puppet=None, **kwargs):
         request = self.factory.get(path_)
         request.user = AnonymousUser() if user is None else user
         # Evennia's general_context processor reads request.session["puppet"]
@@ -1289,8 +1289,10 @@ class TestWebPagesRender(EvenniaTest):
         else:
             with patch.object(user, "get_all_puppets", return_value=[puppet]):
                 response = view.as_view()(request, **kwargs)
-        response.render()
-        html = response.content.decode()
+        return response.render()
+
+    def _render(self, view, **kwargs):
+        html = self._render_response(view, **kwargs).content.decode()
         self.assertIn("evennia_plots/css/evennia_plots.css", html)
         return html
 
@@ -1310,6 +1312,57 @@ class TestWebPagesRender(EvenniaTest):
             r'<input[^>]*id="id_tag_filter"[^>]*class="form-control form-control-sm evennia-plots-filter-control"',
         )
         self.assertNotRegex(html, r'<input[^>]*class="[^"]*"[^>]*class=')
+
+    def test_plot_tables_count_only_distinct_scenes_for_the_selected_viewer(self):
+        if not apps.is_installed("evennia_scenes"):
+            self.skipTest("optional Scenes package is absent")
+        from evennia_plots import threads
+        from evennia_plots.models import StorySceneLink
+        from evennia_scenes.models import Scene, SceneParticipant
+
+        self.thread.arc = self.arc
+        self.thread.save(update_fields=["arc"])
+        public = threads.add_thread(self.thread, self.char1, "Visible scope")
+        restricted = threads.add_thread(self.thread, self.char1, "Restricted scope")
+        restricted.status = "requested"
+        restricted.save(update_fields=["status"])
+        private = Scene.objects.create(title="Private scene", privacy=Scene.Privacy.VIEW_PRIVATE)
+        SceneParticipant.objects.create(scene=private, character=self.char2, is_invited=True)
+        visible = Scene.objects.create(title="Scoped-only scene")
+        hidden = Scene.objects.create(title="Public scene in a restricted scope")
+        shared = Scene.objects.create(title="Scene in both scopes")
+        ScenePlotLink.objects.create(thread=self.thread, scene_id=private.pk)
+        ScenePlotLink.objects.create(thread=self.thread, scene_id=shared.pk)
+        StorySceneLink.objects.create(story_thread=public, scene_id=visible.pk)
+        StorySceneLink.objects.create(story_thread=restricted, scene_id=hidden.pk)
+        StorySceneLink.objects.create(story_thread=public, scene_id=shared.pk)
+        from evennia.utils.create import create_object
+
+        alt = create_object("evennia.DefaultCharacter", key="Scene-count alt", nohome=True)
+        self.account.characters.add(self.char1)
+        self.account2.characters.add(self.char2)
+        self.account2.characters.add(alt)
+
+        for view, kwargs in ((PlotListView, {}), (PlotArcDetailView, {"pk": self.arc.pk})):
+            for user, puppet, expected in (
+                (None, None, 2),
+                (self.account2, self.char2, 3),
+                (self.account2, alt, 2),
+                (self.account, self.char1, 4),
+            ):
+                with self.subTest(view=view.__name__, puppet=puppet):
+                    response = self._render_response(view, user=user, puppet=puppet, **kwargs)
+                    self.assertIn(f">Scenes</span>{expected}</td>", response.content.decode())
+                    self.assertEqual(response["Cache-Control"], "private, no-store")
+
+    @override_settings(PLOTS_SCENES_APP_LABEL="missing_scenes")
+    def test_plot_tables_count_zero_when_scenes_is_unavailable(self):
+        self.thread.arc = self.arc
+        self.thread.save(update_fields=["arc"])
+        ScenePlotLink.objects.create(thread=self.thread, scene_id=500)
+        for view, kwargs in ((PlotListView, {}), (PlotArcDetailView, {"pk": self.arc.pk})):
+            response = self._render_response(view, **kwargs)
+            self.assertIn(">Scenes</span>0</td>", response.content.decode())
 
     def test_thread_list_renders_its_empty_state(self):
         PlotThread.objects.all().delete()

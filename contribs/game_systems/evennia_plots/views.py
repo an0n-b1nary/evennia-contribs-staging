@@ -105,12 +105,37 @@ def _with_open_thread_counts(queryset):
     )
 
 
+def _projection_character(account):
+    from evennia_links.characters import web_character, web_roster
+
+    character = web_character(account)
+    return character if character in web_roster(account) else None
+
+
+class _PlotTableView:
+    """Apply viewer-specific display counts after the table's plot selection."""
+
+    def _with_visible_scene_counts(self, threads, *, staff):
+        from evennia_plots.linked_subjects import Kind, project_links
+
+        viewer = _projection_character(self.request.user)
+        threads = list(threads)
+        for thread in threads:
+            thread.visible_scene_count = len(project_links(thread, Kind.SCENE, viewer, staff=staff))
+        return threads
+
+    def render_to_response(self, context, **response_kwargs):
+        response = super().render_to_response(context, **response_kwargs)
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+
 # ---------------------------------------------------------------------------
 # Read-only views
 # ---------------------------------------------------------------------------
 
 
-class PlotListView(ListView):
+class PlotListView(_PlotTableView, ListView):
     """Paginated list of active public plot threads, with optional tag filter."""
 
     model = PlotThread
@@ -137,6 +162,9 @@ class PlotListView(ListView):
         context["page_title"] = "Plots"
         context["tag_filter"] = self.request.GET.get("tag", "")
         context["all_major_tags"] = PlotTag.objects.filter(is_major=True).order_by("name")
+        context["threads"] = self._with_visible_scene_counts(
+            context["threads"], staff=is_staff_user(self.request)
+        )
         return context
 
 
@@ -175,15 +203,12 @@ class PlotDetailView(DetailView):
 
         from types import SimpleNamespace
 
-        from evennia_links.characters import web_character, web_roster
         from evennia_plots.linked_subjects import Kind, project_links
         from evennia_plots.relationships import visible_carry, visible_sequels, visible_staff_log
 
         staff = is_staff_user(self.request)
         account = self.request.user
-        viewer = web_character(account)
-        if viewer not in web_roster(account):
-            viewer = None
+        viewer = _projection_character(account)
         try:
             from evennia_boards.presentation import web_viewer
         except ImportError:
@@ -260,7 +285,7 @@ class PlotDetailView(DetailView):
         context["is_owner_led"] = thread.is_owner_led
         context["can_manage"] = manages
         context["staff_log"] = (
-            list(reversed(visible_staff_log(thread, character)))[:10] if manages else []
+            list(reversed(visible_staff_log(thread, character, limit=10))) if manages else []
         )
 
         from evennia_plots.follows import subscriptions
@@ -283,7 +308,7 @@ class PlotDetailView(DetailView):
         return context
 
 
-class PlotArcDetailView(DetailView):
+class PlotArcDetailView(_PlotTableView, DetailView):
     """Detail view for a plot arc showing IC updates and member threads."""
 
     model = PlotArc
@@ -307,7 +332,7 @@ class PlotArcDetailView(DetailView):
             threads_qs = threads_qs.filter(
                 privacy__in=[PlotThread.Privacy.PUBLIC, PlotThread.Privacy.INVITE_ONLY],
             )
-        context["threads"] = threads_qs
+        context["threads"] = self._with_visible_scene_counts(threads_qs, staff=staff)
 
         context["is_staff"] = staff
         context["pauses_xp"] = arc.pauses_xp

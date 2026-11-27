@@ -579,7 +579,7 @@ def _display_thread(thread, caller):
 
     if thread.staff_log and _can_edit_thread(thread, caller):
         lines.append("\n|w[Staff actions]|n")
-        for entry in visible_staff_log(thread, caller)[-5:]:
+        for entry in visible_staff_log(thread, caller, limit=5):
             detail = f": {entry['detail']}" if entry.get("detail") else ""
             lines.append(f"  {entry['at'][:10]}: {entry['staff']} {entry['action']}{detail}")
 

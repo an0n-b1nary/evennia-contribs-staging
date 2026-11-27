@@ -82,7 +82,7 @@
         {% endfor %}
       </td>
       <td role="cell"><span class="evennia-plots-cell-label" aria-hidden="true">Owners</span>{% for owner in thread.owners.all %}{{ owner.character_name|default:"Unattributed" }}{% if not forloop.last %}, {% endif %}{% empty %}Unattributed{% endfor %}</td>
-      <td role="cell"><span class="evennia-plots-cell-label" aria-hidden="true">Scenes</span>{{ thread.scene_links.count }}</td>
+      <td role="cell"><span class="evennia-plots-cell-label" aria-hidden="true">Scenes</span>{{ thread.visible_scene_count }}</td>
       <td role="cell"><span class="evennia-plots-cell-label" aria-hidden="true">Arc</span>{% if thread.arc %}<a href="{% url 'evennia_plots:plot-arc-detail' thread.arc.pk %}">{{ thread.arc.name }}</a>{% endif %}</td>
     </tr>
     {% endfor %}

@@ -236,3 +236,14 @@ class PlotFollowTests(EvenniaTest):
                     command(arg, missing)
                     self.assertEqual(message.call_args.args[0], refusal)
         self.assertEqual([model.objects.count() for model in models], before)
+
+    def test_staff_audit_resolves_only_entries_in_the_requested_slice(self):
+        from evennia_plots.relationships import visible_staff_log
+
+        discarded = {"action": "carried thread", "detail": f"{self.thread.ref} → #99.1"}
+        recent = [{"action": "added owner", "detail": str(index)} for index in range(12)]
+        self.plot.staff_log = [discarded, *recent]
+        with self.assertNumQueries(0):
+            self.assertEqual(visible_staff_log(self.plot, self.char1, limit=5), recent[-5:])
+            self.assertEqual(visible_staff_log(self.plot, self.char1, limit=10), recent[-10:])
+        self.assertEqual(self.plot.staff_log, [discarded, *recent])

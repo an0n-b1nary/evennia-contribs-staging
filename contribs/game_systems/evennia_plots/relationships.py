@@ -38,10 +38,10 @@ def visible_carry(thread, character):
 _CARRY_AUDIT = re.compile(r"#([0-9]+)\.([0-9]+) → (#[0-9]+\.[0-9]+)")
 
 
-def visible_staff_log(plot, character):
+def visible_staff_log(plot, character, *, limit):
     """Project legacy carry text against its current, authorized endpoints."""
     entries = []
-    for entry in plot.staff_log or []:
+    for entry in (plot.staff_log or [])[-limit:]:
         if entry["action"] != "carried thread":
             entries.append(entry)
             continue
