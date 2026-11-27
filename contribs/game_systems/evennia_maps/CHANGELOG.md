@@ -9,7 +9,49 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-11-27
+
+### Breaking
+
+- The tile feed's `portals` list replaces `portal_plane_id`, with no compatibility field:
+  one `{plane_id, destination_name}` per destination room on another coordinate space.
+  `api.views.portal_target_planes_by_room()` is replaced by `portals_by_room()`.
+- `direction.get_offsets()` returns layout directions only; the full table, `in`/`out`/`o`
+  included, is `direction.get_directions()`.
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.
+
+### Added
+
+- **Exit tags** (#183). The new opt-in `MapsExitMixin` gives each exit a tag, first match
+  wins: a declared direction, a direction inferred from the map (neighbouring cells, only
+  when exactly one exit fits and only for exits everyone can see), the shortest alias up to
+  `MAPS_EXIT_TAG_MAX_LENGTH`, or none. The tag's direction names are added to the exit's
+  triggers, so `<N> Salt Flats` answers `n` and `north`. Built commands are rebuilt when
+  tiles or sibling exits change, and before matching when an exit was relinked or relocked.
+  A map tag never moves or places a room.
+- `MapsRoomMixin.get_display_exits()` lists `MapsExitMixin` exits with their tags in compass
+  order (N NE E SE S SW W NW UP DOWN IN OUT), then the rest alphabetically.
+- `in`, `out` and `o` as no-offset directions: they tag and trigger exits, never layout.
+- Settings `MAPS_EXIT_TAG_FORMAT` and `MAPS_EXIT_TAG_MAX_LENGTH`.
+- `+map/exits [<room>]` (staff): each exit's tag, tag source and triggers.
+- `+map/check` reports, for games using `MapsExitMixin`: declared directions that disagree
+  with the map, triggers shared by two or more exits in one room, and exit names that begin
+  with a tag.
+- `tile_removed` signal, sent after commit for every deleted `RoomTile` (unplace, reflow,
+  plane and room cascades, the admin). Admin tile edits now send `tile_placed`.
+- Portal cells open the room panel with one "Go to <destination>" link per portal; the
+  tooltip names the room and its portals and keeps the room's terrain, region and badges.
+  A live scene on a portal room turns its border to the active colour.
+- Lore pins sit in a cell's top-right corner and hangout markers in its top-left, so they
+  no longer cover each other or the portal arrow.
+
+### Fixed
+
+- A portal room's active scenes and upcoming events can be reached from the live map by
+  mouse and keyboard (#225).
+- An unanchored standalone plane (a staff-built city) and a world stack now portal to any
+  other world stack, so overworld → city → interior and back works by clicking. Floors of
+  one stack still never count as portals.
 
 ## [0.11.0] - 2026-10-21
 
