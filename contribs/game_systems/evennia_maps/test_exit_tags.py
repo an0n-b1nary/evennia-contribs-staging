@@ -852,3 +852,167 @@ class TestFailureIsolation(MixinTestCase):
             placement.apply_plan(layout.ReflowPlan(report=layout.LayoutReport(), moves=[move, new]))
         self.assertCountEqual(received, [north.id, room3.id])
         self.assertEqual(RoomTile.objects.get(room=north).x, 2)
+
+
+class TestDisplayExits(MixinTestCase):
+    """MapsRoomMixin's tagged, compass-ordered exit list (D6)."""
+
+    def exits_line(self, room=None, **kwargs):
+        return (room or self.origin).get_display_exits(self.char1, **kwargs)
+
+    def test_compass_order_then_the_rest_alphabetically(self):
+        far = _make_room("Far")
+        names = ["out", "in", "d", "u", "nw", "w", "sw", "s", "se", "e", "ne", "n"]
+        for name in names:
+            self.make_exit(name, destination=far)
+        self.make_exit("Zigzag Path", destination=far)
+        self.make_exit("Rickety Ladder", ["ladder"], destination=far)
+        self.make_exit("archway", destination=far)
+        self.assertEqual(
+            self.exits_line(),
+            "|wExits:|n |y<N>|n, |y<NE>|n, |y<E>|n, |y<SE>|n, |y<S>|n, |y<SW>|n, |y<W>|n, "
+            "|y<NW>|n, |y<UP>|n, |y<DOWN>|n, |y<IN>|n, |y<OUT>|n, archway, "
+            "|y<LADDER>|n Rickety Ladder, and Zigzag Path",
+        )
+
+    def test_salt_flats_example(self):
+        self.make_exit("Salt Flats", ["n", "flats"], destination=_make_room("Flats"))
+        self.make_exit("Hot Springs", ["s"], destination=_make_room("Springs"))
+        self.assertEqual(self.exits_line(), "|wExits:|n |y<N>|n Salt Flats and |y<S>|n Hot Springs")
+
+    def test_inferred_tag_is_listed_like_a_declared_one(self):
+        self.make_exit("Archway", destination=self.placed_room("North", 0, 1))
+        self.make_exit("Gate", ["e"], destination=_make_room("East"))
+        self.assertEqual(self.exits_line(), "|wExits:|n |y<N>|n Archway and |y<E>|n Gate")
+
+    def test_hidden_exit_not_listed_but_still_counts(self):
+        north = self.placed_room("North", 0, 1)
+        bookcase = self.make_exit("Bookcase", destination=north)
+        bookcase.locks.add("view:perm(Developer)")
+        self.make_exit("Archway", destination=north)
+        # char2 is a player; char1, a superuser, would see the bookcase.
+        self.assertEqual(self.origin.get_display_exits(self.char2), "|wExits:|n Archway")
+
+    def test_exit_order_falls_back_to_evennia(self):
+        self.make_exit("Salt Flats", ["n"], destination=_make_room("Flats"))
+        self.make_exit("Gate", destination=_make_room("Yard"))
+        line = self.exits_line(exit_order=("Gate",))
+        self.assertEqual(line, "|wExits:|n Gate and Salt Flats")
+
+    def test_unlinked_declared_exit_is_listed(self):
+        self.make_exit("Salt Flats", ["n"])
+        self.assertEqual(self.exits_line(), "|wExits:|n |y<N>|n Salt Flats")
+
+    def test_room_with_only_stock_exits_matches_evennia(self):
+        from evennia.objects.objects import DefaultRoom
+
+        north = self.placed_room("North", 0, 1)
+        self.make_exit("north", destination=_make_room("Far"), typeclass=DefaultExit)
+        self.make_exit("Archway", destination=north, typeclass=DefaultExit)
+        self.assertEqual(self.exits_line(), DefaultRoom.get_display_exits(self.origin, self.char1))
+        self.assertEqual(self.exits_line(), "|wExits:|n north and Archway")
+
+    def test_stock_exit_beside_a_mixin_exit_is_listed_untagged(self):
+        self.make_exit("Salt Flats", ["n"], destination=_make_room("Flats"))
+        self.make_exit("south", destination=_make_room("Springs"), typeclass=DefaultExit)
+        self.assertEqual(self.exits_line(), "|wExits:|n |y<N>|n Salt Flats and south")
+
+    def test_look_shows_the_tags(self):
+        self.make_exit("Salt Flats", ["n"], destination=_make_room("Flats"))
+        self.assertIn("|wExits:|n |y<N>|n Salt Flats", self.char1.at_look(self.origin))
+
+    def test_query_count_does_not_grow_with_exits(self):
+        def count(n):
+            room = self.placed_room(f"Room {n}", 20 + n, 20)
+            for i in range(n):
+                self.make_exit(f"Way {i}", [f"w{i}"], location=room, destination=self.origin)
+            self.exits_line(room)  # warm Evennia's caches
+            with CaptureQueriesContext(connection) as queries:
+                self.exits_line(room)
+            return len(queries)
+
+        self.assertEqual(count(2), count(6))
+        self.assertLessEqual(count(3), 1)
+
+    def test_tag_failure_falls_back_to_evennia(self):
+        self.make_exit("Salt Flats", ["n"], destination=_make_room("Flats"))
+        with (
+            mock.patch.object(direction, "room_exit_tags", side_effect=RuntimeError("boom")),
+            self.assertLogs("evennia", level="ERROR"),
+        ):
+            self.assertEqual(self.exits_line(), "|wExits:|n Salt Flats")
+
+
+class TestTriggerDrift(MixinTestCase):
+    """A tag shown on look always works as a command (A1)."""
+
+    def test_relinked_exit_heals_on_look(self):
+        archway = self.make_exit("Archway", destination=self.placed_room("North", 0, 1))
+        east = self.placed_room("East", 1, 0)
+        built_triggers(archway)
+        archway.db_destination = east
+        archway.save(update_fields=["db_destination"])
+        archway.ndb.maps_exit_state = None  # as if another process relinked it
+        self.assertEqual(self.exits_line(), "|wExits:|n |y<E>|n Archway")
+        self.assertEqual(archway.ndb.maps_exit_triggers, {"archway", "e", "east"})
+
+    def test_renamed_sibling_heals_on_look(self):
+        north = self.placed_room("North", 0, 1)
+        archway = self.make_exit("Archway", destination=north)
+        gate = self.make_exit("Gate", destination=_make_room("Yard"))
+        built_triggers(archway)
+        gate.key = "north"  # at_rename's refresh waits for a commit that never comes here
+        self.assertEqual(archway.ndb.maps_exit_triggers, {"archway", "n", "north"})
+        self.assertEqual(self.exits_line(), "|wExits:|n |y<N>|n and Archway")
+        self.assertEqual(archway.ndb.maps_exit_triggers, {"archway"})
+
+    def test_exit_removed_by_a_direct_location_write_heals_on_look(self):
+        north = self.placed_room("North", 0, 1)
+        archway = self.make_exit("Archway", destination=north)
+        gate = self.make_exit("Gate", destination=north)
+        built_triggers(archway)
+        gate.location = None
+        self.assertEqual(self.exits_line(), "|wExits:|n |y<N>|n Archway")
+        self.assert_moves_with("n", archway)
+
+    def test_look_query_count_with_a_stale_exit(self):
+        north = self.placed_room("North", 0, 1)
+        archway = self.make_exit("Archway", destination=north)
+        gate = self.make_exit("Gate", destination=_make_room("Yard"))
+        built_triggers(archway)
+        built_triggers(gate)
+        self.exits_line()
+        with CaptureQueriesContext(connection) as fresh:
+            self.exits_line()
+        gate.db_key = "north"  # no at_rename: the look must heal it
+        with CaptureQueriesContext(connection) as stale:
+            self.exits_line()
+        self.assertEqual(archway.ndb.maps_exit_triggers, {"archway"})
+        self.assertEqual(len(stale), len(fresh))
+
+    def exits_line(self):
+        return self.origin.get_display_exits(self.char1)
+
+
+class TestWithoutMixins(ExitTagTestCase):
+    """A game without MapsExitMixin sees no change (D15, D20)."""
+
+    def test_appearance_and_commands_unchanged(self):
+        from evennia.objects.objects import DefaultRoom
+
+        north = self.placed_room("North", 0, 1)
+        declared = self.make_exit("north", destination=_make_room("Far"))
+        archway = self.make_exit("Archway", destination=north)
+        self.assertNotIsInstance(archway, MapsExitMixin)
+        self.assertEqual(
+            self.origin.get_display_exits(self.char1),
+            DefaultRoom.get_display_exits(self.origin, self.char1),
+        )
+        self.assertEqual(built_triggers(declared), {"north"})
+        self.assertEqual(built_triggers(archway), {"archway"})
+        before = [id(c) for e in (declared, archway) for c in e.cmdset.cmdset_stack]
+        with self.captureOnCommitCallbacks(execute=True):
+            placement.move_tile(north, 1, 0)
+        after = [id(c) for e in (declared, archway) for c in e.cmdset.cmdset_stack]
+        self.assertEqual(before, after)
+        self.assertEqual(built_triggers(archway), {"archway"})

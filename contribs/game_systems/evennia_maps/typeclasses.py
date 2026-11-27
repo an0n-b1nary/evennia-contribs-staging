@@ -14,6 +14,10 @@ your other room mixins/ObjectParent::
     class Room(MapsRoomMixin, ObjectParent, DefaultRoom):
         ...
 
+MapsRoomMixin also lists exits with their tags in compass order when any
+exit in the room uses MapsExitMixin (it overrides get_display_exits; with
+only stock exits the list is Evennia's own).
+
 Without the mixin the map still works — a room can be placed with +map
 and reached via layout the same as any other — but nothing calls
 set_terrain(), so RoomTile.terrain stays "" (or stale) until a builder
@@ -57,7 +61,7 @@ def _exit_state(exit_obj):
 
 
 class MapsRoomMixin:
-    """Room mixin providing a terrain-tag set and change notification."""
+    """Room mixin providing a terrain-tag set, change notification and tagged exits."""
 
     # -- Terrain tags: a set of strings, e.g. {"forest", "hills"} --
     terrain_tags = AttributeProperty(default=None, autocreate=False)
@@ -97,6 +101,94 @@ class MapsRoomMixin:
         from evennia_maps.signals import terrain_changed
 
         terrain_changed.send(sender=self.__class__, room=self)
+
+    def get_display_exits(self, looker, **kwargs):
+        """List exits with their tags, in compass order.
+
+        Exits tagged with a direction come first, in the order N NE E SE S
+        SW W NW UP DOWN IN OUT, then every other exit alphabetically. An
+        exit named only by its direction shows as its tag (``<N>``).
+
+        Falls back to Evennia's list when an ``exit_order`` is given, when
+        no visible exit uses MapsExitMixin, or if the tags can't be
+        computed. Also rebuilds any exit command in the room whose triggers
+        no longer match its tag, so what is shown always works.
+
+        Args:
+            looker: The object looking.
+            **kwargs: Passed on as Evennia does.
+
+        Returns:
+            str: The exits line, or "" for a room with no visible exits.
+        """
+        if kwargs.get("exit_order"):
+            return super().get_display_exits(looker, **kwargs)
+        exits = self.filter_visible(self.contents_get(content_type="exit"), looker, **kwargs)
+        if not any(isinstance(exit_obj, MapsExitMixin) for exit_obj in exits):
+            return super().get_display_exits(looker, **kwargs)
+        from django.utils.translation import gettext as _
+        from evennia.utils.utils import iter_to_str
+
+        from evennia_maps import direction
+
+        try:
+            tags = direction.room_exit_tags(self)
+            heal_exit_commands(self, tags)
+            order = {label: index for index, label in enumerate(direction.COMPASS_ORDER)}
+            rows = []
+            for exit_obj in exits:
+                name = exit_obj.get_display_name(looker, **kwargs)
+                rank = len(order)
+                if isinstance(exit_obj, MapsExitMixin):
+                    tag = tags.get(exit_obj.id)
+                    if tag is not None and tag.direction is not None:
+                        rank = order.get(tag.label, rank)
+                    shown = exit_obj.get_tagged_name(looker, tag=tag, **kwargs)
+                else:
+                    shown = name
+                rows.append((rank, name.casefold(), shown))
+        except Exception:
+            logger.exception(
+                "evennia_maps.typeclasses: tagged exit list failed for room #%s", self.id
+            )
+            return super().get_display_exits(looker, **kwargs)
+        names = iter_to_str([row[2] for row in sorted(rows)], endsep=_(", and"))
+        label = _("Exits")
+        return f"|w{label}:|n {names}" if names else ""
+
+
+def heal_exit_commands(room, tags):
+    """Rebuild any built MapsExitMixin command in a room whose triggers are stale.
+
+    A tag shown in brackets must work as a command (D1). Hooks and tile
+    signals keep built commands current, but a destination change, a
+    direct location write, a plane's stack edit or a write from another
+    process has no hook; this check catches them when the room is looked
+    at. No queries: ``tags`` is already computed and exits are cached.
+
+    Args:
+        room: The room.
+        tags (dict): direction.room_exit_tags(room).
+
+    Returns:
+        int: How many exits were rebuilt.
+    """
+    from evennia_maps import direction
+
+    rebuilt = 0
+    with direction.tag_memo({room.id: tags}):
+        for exit_obj in direction.room_exits(room):
+            if not isinstance(exit_obj, MapsExitMixin):
+                continue
+            recorded = exit_obj.ndb.maps_exit_triggers
+            if recorded is None:
+                continue
+            key = (exit_obj.db_key or "").strip().lower()
+            expected = frozenset({key, *direction.exit_triggers(exit_obj, tags.get(exit_obj.id))})
+            if recorded != expected:
+                exit_obj.at_cmdset_get(force_init=True, maps_refresh=True)
+                rebuilt += 1
+    return rebuilt
 
 
 class MapsExitMixin:
