@@ -38,9 +38,10 @@ class TestTypeclassComposition(EvenniaTest):
         self.assertTrue(issubclass(Room, PosingRoomMixin))
 
     def test_exit_mro_maps_before_building_and_default(self):
-        """MapsExitMixin comes first: its cmdset hooks wrap DefaultExit's, and
-        its delete() refreshes siblings only once BuildingExitMixin's
-        at_object_delete() has let the deletion through."""
+        """MapsExitMixin is mixed in ahead of DefaultExit, whose cmdset hooks it
+        wraps. It goes before BuildingExitMixin by convention only: neither
+        overrides a hook the other does, and a Building delete veto refreshes
+        nothing either way, since delete() refreshes after super() succeeds."""
         mro = Exit.__mro__
         self.assertTrue(issubclass(Exit, MapsExitMixin))
         self.assertLess(mro.index(MapsExitMixin), mro.index(BuildingExitMixin))

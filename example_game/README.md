@@ -49,11 +49,12 @@ mix in `SocialCharacterMixin`/`PosingCharacterMixin` and
 ignore-filtering runs before header/highlight in the cooperative `msg()`
 chain — see both contribs' READMEs; `MapsRoomMixin` takes no part in that
 chain and is the only room mixin that overrides `get_display_exits()`, so its
-position is free). `typeclasses/exits.py` mixes in `MapsExitMixin` ahead of
-`BuildingExitMixin`, so exits list with tags (`<N> gallery`) and answer their
-direction's names: Sample Home's undeclared `upstairs` door lists as
-`<UP> upstairs` because the map puts the floor above at the same x/y. Pose/say/emit activity reaches
-`evennia_rptracker` and `evennia_scenes` through `evennia_posing`'s
+position is free). `typeclasses/exits.py` mixes in `MapsExitMixin`, so exits
+list with tags (`<N> gallery`) and answer their direction's names. Sample
+Home's undeclared `upstairs` door stays untagged even though the map puts the
+floor above at the same x/y: it leads to an owner-only bedroom the web map
+hides, and a tag would reveal where that room is. Pose/say/emit activity
+reaches `evennia_rptracker` and `evennia_scenes` through `evennia_posing`'s
 `pose_recorded` signal: `world/sandbox/apps.py` connects it, at server
 start, to the single ordered listener in `world/sandbox/glue.py`, which
 calls `capture_to_scene`, then `record_rp_activity`, then chargen's
@@ -1472,8 +1473,9 @@ Three mechanisms, for three different needs:
     steps 10–12 in Chromium (see CONTRIBUTING), but look at its screenshots.
 11. **Overlays light up and link out** — on the live map, toggle the overlay
     controls: the Consulate Hall shows the active-scene highlight (its portal
-    border takes the active colour) and an upcoming event, the Archive shows the heaviest heat (three closed scenes against
-    Market Row's one) and recent logs, three rooms show different hangout
+    border takes the active colour) and an upcoming event, the Archive shows
+    the heaviest heat (three closed scenes against Market Row's one) and
+    recent logs, three rooms show different hangout
     letters, and tiles are labelled `The Commons` *or* `The Waterfront` rather
     than all the same. Click a tile to open its room panel, and click through
     to the region, the scene log and the event page. Open Market Row's panel

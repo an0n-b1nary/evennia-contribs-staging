@@ -10,9 +10,10 @@ Contrib sandbox extensions:
   `<N> Salt Flats` for an exit declared `Salt Flats;n` or one the map puts
   north of its room, and the exit answers `n` and `north` as well as its
   name. It overrides `create_exit_cmdset`/`at_cmdset_get` and refreshes its
-  sibling exits from `delete()`, so it goes first: `BuildingExitMixin` can
-  veto a deletion in `at_object_delete()`, and a vetoed delete must refresh
-  nothing.
+  sibling exits from `delete()` only once `DefaultObject.delete()` has
+  returned True, so a `BuildingExitMixin.at_object_delete()` veto refreshes
+  nothing wherever the mixins sit. Its position among the exit mixins is
+  free; it goes first by convention, matching the contrib's README.
 - `BuildingExitMixin` (evennia_building) — protects Building's entrances
   from deletion and checks departures on traversal.
 
