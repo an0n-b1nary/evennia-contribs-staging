@@ -4,16 +4,29 @@
 
 import argparse
 import importlib.metadata
+import io
+import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from email import message_from_bytes
 from importlib.util import find_spec
 from pathlib import Path
 from zipfile import ZipFile
 
+from ci_install_contribs import pip_install_command
 from ci_run_partner_tests import LINKS_TEST_RUNNER, test_exit_code
+
+MIXED_BASE = "a6ea957ce9ce5ca7b76a52a58e466ea17722144d"
+MIXED_VERSIONS = {
+    "scenes": ("0.8.4", "0.8.5"),
+    "lore": ("0.10.5", "0.10.6"),
+    "plots": ("0.8.2", "0.8.3"),
+    "notices": ("0.1.2", "0.1.3"),
+}
+ABSENT_PLOTS_RENDER_LABEL = "evennia_scenes.test_plot_backlinks.PlotBacklinkRenderTests.test_absent_plots_renders_empty_links"
 
 FOCUSED_LABELS = {
     "evennia_calendar": (
@@ -77,7 +90,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("game_dir", type=Path)
     parser.add_argument("--absent", action="append", default=[])
+    parser.add_argument("--plot-backlink-render", action="store_true")
     selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--legacy-plot-partner", choices=MIXED_VERSIONS)
     selection.add_argument(
         "--coverage",
         choices=("broad", "focused"),
@@ -93,6 +108,8 @@ def main(argv=None):
     selection.add_argument("--minimal-plots", action="store_true")
     selection.add_argument("--minimal-xp", action="store_true")
     args = parser.parse_args(argv)
+    if args.plot_backlink_render and "evennia_plots" not in args.absent:
+        parser.error("--plot-backlink-render requires a physically absent Plots profile")
     if args.minimal_xp:
         args.absent = sorted(
             set(args.absent) | {"evennia_links", "evennia_notices", "evennia_accessibility"}
@@ -165,8 +182,20 @@ def main(argv=None):
         + "PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']\n"
         + f"LINKS_NOTICE_SOURCES = {sources!r}\n"
     )
+    if args.legacy_plot_partner:
+        if (
+            game.name != "game"
+            or not game.parent.name.startswith("ci-profile-")
+            or Path(sys.prefix).resolve() != game.parent / "venv"
+        ):
+            parser.error("--legacy-plot-partner requires a fresh ci_profile.py environment")
+        return run_mixed(game, args.legacy_plot_partner)
     focused = args.coverage == "focused"
     labels = ["ci_notices_partner_tests", "evennia_links.test_notices"]
+    if args.plot_backlink_render:
+        if find_spec("evennia_scenes") is None:
+            parser.error("--plot-backlink-render requires Scenes")
+        labels.append(ABSENT_PLOTS_RENDER_LABEL)
     if find_spec("evennia_notices") is not None:
         labels.append("evennia_notices")
     if find_spec("evennia_moderation") is not None:
@@ -224,6 +253,78 @@ def main(argv=None):
         if find_spec("evennia_notices") is not None:
             labels.extend(["evennia_xp.test_notice_inbox", "evennia_xp.test_notice_concurrency"])
     return run_suite(game, labels)
+
+
+def _mixed_phase(game, partner, version, label, *, migrate):
+    env = dict(
+        os.environ,
+        DJANGO_SETTINGS_MODULE="server.conf.notices_test_settings",
+        ECS_PLOT_MIXED_PARTNER=partner,
+        ECS_PLOT_MIXED_VERSION=version,
+        ECS_PLOT_MIXED_MIGRATE="1" if migrate else "0",
+    )
+    worker = (
+        "import django, evennia, os, unittest; django.setup(); evennia._init(); "
+        "from django.core.management import call_command; "
+        "os.environ['ECS_PLOT_MIXED_MIGRATE'] == '1' and "
+        "call_command('migrate', interactive=False, verbosity=0); "
+        "unittest.main(module=None)"
+    )
+    qualified = f"ci_notices_partner_tests.PlotFollowMixedReaderTests.{label}"
+    print(f"{partner} {version}: {qualified}", flush=True)
+    result = subprocess.run(
+        [sys.executable, "-c", worker, qualified],
+        cwd=game,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    return test_exit_code(result)
+
+
+def _install_base_partner(partner):
+    root = Path(__file__).resolve().parents[1]
+    package = f"contribs/game_systems/evennia_{partner}"
+    archive = subprocess.check_output(
+        ["git", "archive", "--format=tar", MIXED_BASE, package],
+        cwd=root,
+    )
+    with tempfile.TemporaryDirectory(prefix=f"plots-mixed-{partner}-") as temporary:
+        with tarfile.open(fileobj=io.BytesIO(archive)) as content:
+            content.extractall(temporary, filter="data")
+        subprocess.run(
+            [
+                *pip_install_command(),
+                "--no-deps",
+                "--force-reinstall",
+                str(Path(temporary) / package),
+            ],
+            check=True,
+            stdin=subprocess.DEVNULL,
+        )
+
+
+def run_mixed(game, partner):
+    """Use fresh Python processes on each side of the installed package change."""
+    shutil.copyfile(
+        Path(__file__).with_name("ci_plot_follow_mixed_tests.py"),
+        game / "ci_plot_follow_mixed_tests.py",
+    )
+    old, new = MIXED_VERSIONS[partner]
+    if partner in {"scenes", "lore"}:
+        code = _mixed_phase(game, partner, new, f"test_seed_{partner}", migrate=True)
+        if code:
+            return code
+    _install_base_partner(partner)
+    label = {
+        "scenes": "test_base_scenes_omits_restricted_backlink",
+        "lore": "test_base_lore_omits_restricted_backlink_and_weight",
+        "plots": "test_base_plots_with_new_scenes_and_lore",
+        "notices": "test_base_inbox_routes_legacy_plots_and_holds_follows",
+    }[partner]
+    return _mixed_phase(game, partner, old, label, migrate=partner in {"plots", "notices"})
 
 
 def run_suite(game, labels):

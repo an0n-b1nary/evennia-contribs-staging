@@ -356,3 +356,57 @@ class PlotNoticeConcurrencyTests(TransactionTestCase):
         with self.assertRaises(ValueError):
             plot.conclude()
         self.assertEqual(relevant.count(), 3)
+
+    def test_stale_conclusion_and_archive_emit_only_actual_transitions(self):
+        from evennia_plots.models import PlotActivity
+
+        for first in ("archive", "conclude"):
+            with self.subTest(first=first):
+                plot = self.plot()
+                staged = threads.add_thread(plot, self.owner, "Open during transition")
+                stale = PlotThread.objects.get(pk=plot.pk)
+
+                def later(first=first, stale=stale):
+                    try:
+                        return stale.conclude() if first == "archive" else stale.archive()
+                    except ValueError as exc:
+                        return exc
+
+                _, result = self.overlap(getattr(plot, first), later)
+                expected = {"opened", "closed", "archived"}
+                if first == "archive":
+                    self.assertIsInstance(result, ValueError)
+                else:
+                    self.assertIsNone(result)
+                    expected.add("concluded")
+                self.assertEqual(
+                    set(PlotActivity.objects.filter(plot=plot).values_list("kind", flat=True)),
+                    expected,
+                )
+                self.assertEqual(
+                    PlotActivity.objects.filter(thread=staged, kind="closed").count(), 1
+                )
+                with self.assertRaises(ValueError):
+                    plot.archive()
+                self.assertEqual(PlotActivity.objects.filter(plot=plot, kind="archived").count(), 1)
+
+    def test_same_sequel_and_carry_are_staged_once(self):
+        from evennia_plots.models import PlotActivity, ThreadLink
+
+        source, target = self.plot(), self.plot()
+        old_thread = threads.add_thread(source, self.owner, "Open before conclusion")
+        source.conclude()
+        old_thread.refresh_from_db()
+        first, second = self.overlap(
+            lambda: ThreadLink.create_sequel(target, source, self.owner),
+            lambda: ThreadLink.create_sequel(target, source, self.owner),
+        )
+        self.assertEqual((first[1], second[1]), (True, False))
+        self.assertEqual(PlotActivity.objects.filter(plot=source, kind="sequel").count(), 1)
+        (new_thread, _), loser = self.overlap(
+            lambda: threads.carry(old_thread, self.owner, target),
+            lambda: threads.carry(old_thread, self.owner, target),
+        )
+        self.assertIsInstance(loser, threads.ThreadError)
+        self.assertEqual(PlotActivity.objects.filter(thread=old_thread, kind="carried").count(), 1)
+        self.assertEqual(PlotActivity.objects.filter(thread=new_thread, kind="opened").count(), 1)

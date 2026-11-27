@@ -310,6 +310,12 @@ def route(recipient, *, source, event, context=None, transfer_id=None):
                         raise RetryRouting
                 is_first = True
                 if key is not None:
+                    if not any(
+                        outcome.status == "visible"
+                        for aid, (outcome, _, _) in viewer_outcomes.items()
+                        if aid not in viewer_suppressed
+                    ):
+                        raise RetryRouting
                     envelope, is_first = _group_envelope(owner, source, key, timezone.now())
                 else:
                     for collision_attempt in range(3):

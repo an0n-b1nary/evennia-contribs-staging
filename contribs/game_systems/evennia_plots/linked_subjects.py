@@ -162,6 +162,8 @@ def activity_subject(item, character, *, account=None, subjects=None):
 
 
 def _initial_scope(plot, story_thread, linked_by):
+    if plot.status == plot.Status.ARCHIVED:
+        raise PermissionDenied("This plot is not accepting links.")
     scope = None
     if story_thread is not None:
         scope = StoryThread.objects.filter(pk=story_thread.pk, plot=plot).first()

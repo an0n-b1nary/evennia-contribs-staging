@@ -152,3 +152,38 @@ class TestSeededPlotThreads(SeededSandboxMixin, EvenniaTest):
         self.assertTrue(storm.scene_links.exists())
         self.assertTrue(storm.story_threads.filter(status="requested").exists())
         self.assertTrue(storm.story_threads.filter(carried_from__status="carried").exists())
+
+    def test_carry_and_sequel_relationships_hide_unreadable_endpoint(self):
+        from evennia_plots import threads
+        from evennia_plots.commands import _display_thread, _thread_line
+        from evennia_plots.models import PlotThread, ThreadLink
+        from evennia_plots.views import PlotDetailView
+
+        source = PlotThread.create_thread("Public beginning", self.owner)
+        source.activate()
+        old = threads.add_thread(source, self.owner, "Loose end")
+        source.conclude(self.owner)
+        old.refresh_from_db()
+        private = PlotThread.create_thread("Private continuation", self.owner, privacy="private")
+        private.activate()
+        ThreadLink.create_sequel(private, source, self.owner)
+        destination, _ = threads.carry(old, self.owner, private)
+        public = PlotThread.create_thread("Public continuation", self.owner)
+        public.activate()
+        ThreadLink.create_sequel(public, private, self.owner)
+
+        for screenreader in (False, True):
+            with mock.patch("evennia_plots.commands.uses_screenreader", return_value=screenreader):
+                self.assertNotIn(str(private), _display_thread(public, self.char2))
+            self.assertNotIn(destination.ref, _thread_line(old, screenreader, viewer=self.char2))
+            self.assertIn(destination.ref, _thread_line(old, screenreader, viewer=self.owner))
+        self.assertNotIn(destination.ref, self._render(PlotDetailView, pk=source.pk))
+        self.assertNotIn("Private continuation", self._render(PlotDetailView, pk=public.pk))
+
+        self.account2.characters.add(self.owner)
+        html = self._render(PlotDetailView, user=self.account2, puppet=self.owner, pk=source.pk)
+        self.assertIn(destination.ref, html)
+        self.assertNotIn(f"/plots/{private.pk}/", html)
+        html = self._render(PlotDetailView, user=self.account2, puppet=self.owner, pk=public.pk)
+        self.assertIn("Private continuation", html)
+        self.assertNotIn(f"/plots/{private.pk}/", html)

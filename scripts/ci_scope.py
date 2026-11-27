@@ -74,7 +74,11 @@ JOBS = {
     "notices-partners": (
         EVERY_CONTRIB,
         # The runner copies the fixture module into each host game.
-        ("scripts/ci_run_notices_tests.py", "scripts/ci_notices_partner_tests.py"),
+        (
+            "scripts/ci_run_notices_tests.py",
+            "scripts/ci_notices_partner_tests.py",
+            "scripts/ci_plot_follow_mixed_tests.py",
+        ),
     ),
     # Reads every upgrade input outside contribs/, so a change that selects a
     # populated upgrade also selects the job that runs it.
@@ -83,6 +87,7 @@ JOBS = {
         (
             "scripts/ci_run_notices_tests.py",
             "scripts/ci_notices_partner_tests.py",
+            "scripts/ci_plot_follow_mixed_tests.py",
             "scripts/ci_run_resources_tests.py",
             "scripts/ci_resources_partner_tests.py",
             # The upgrades copy the base commit's example game but run the

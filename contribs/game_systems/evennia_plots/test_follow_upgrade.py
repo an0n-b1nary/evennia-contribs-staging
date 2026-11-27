@@ -148,3 +148,94 @@ class PlotFollowUpgradeTests(EvenniaTestMixin, TransactionTestCase):
                 alternate.close()
                 del connections[alias]
                 del connections.databases[alias]
+
+    def test_populated_inbox_and_pending_transaction_identity_survive_upgrade(self):
+        from dataclasses import asdict
+
+        from django.apps import apps
+
+        if not apps.is_installed("evennia_notices"):
+            self.skipTest("optional Inbox partner is absent")
+        from evennia_links.notices import NoticeContext
+        from evennia_notices.models import DeliveryReceipt, Notice, NoticeEvent, Recipient
+        from evennia_notices.services import _fingerprint
+        from evennia_plots import notices
+        from evennia_plots.integrations.notices import event_for
+
+        self.account.characters.add(self.char1)
+        old_target = [("evennia_plots", "0004_plotnoticereceipt")]
+        executor = MigrationExecutor(connection)
+        target = executor.loader.graph.leaf_nodes("evennia_plots")
+        executor.migrate(old_target)
+        try:
+            old = executor.loader.project_state(old_target).apps
+            Plot = old.get_model("evennia_plots", "PlotThread")
+            Owner = old.get_model("evennia_plots", "PlotOwner")
+            Thread = old.get_model("evennia_plots", "StoryThread")
+            SceneLink = old.get_model("evennia_plots", "ScenePlotLink")
+            OldReceipt = old.get_model("evennia_plots", "PlotNoticeReceipt")
+            plot = Plot.objects.create(plot_number=963, name="Existing plot", status="active")
+            owner = Owner.objects.create(plot=plot, character_id=self.char1.pk)
+            thread = Thread.objects.create(
+                plot=plot,
+                number=1,
+                title="Pending before upgrade",
+                status="requested",
+                created_by_id=self.char2.pk,
+            )
+            scene_link = SceneLink.objects.create(thread=plot, scene_id=76)
+            source = OldReceipt.objects.create(
+                plot=plot,
+                thread=thread,
+                owner=owner,
+                kind="request",
+                actor_id=self.char2.pk,
+                character_id=self.char1.pk,
+                event_key=f"plot-request-{thread.pk}-{owner.pk}",
+            )
+            # The old Inbox acknowledged this event while the source missed
+            # its final state write. Upgrade must preserve both identities.
+            event = event_for(
+                PlotNoticeReceipt(
+                    plot_id=plot.pk,
+                    thread_id=thread.pk,
+                    owner_id=owner.pk,
+                    kind="request",
+                    actor_id=self.char2.pk,
+                    character_id=self.char1.pk,
+                    occurred_at=source.occurred_at,
+                )
+            )
+            recipient = Recipient.objects.create(character=self.char1)
+            envelope = Notice.objects.create(recipient=recipient, source="plots")
+            constituent = NoticeEvent.objects.create(notice=envelope, **asdict(event))
+            delivery = DeliveryReceipt.objects.create(
+                recipient=recipient,
+                source="plots",
+                event_id=event.event_id,
+                stored_event=constituent,
+                fingerprint=_fingerprint(event),
+                disposition="retained",
+            )
+        finally:
+            MigrationExecutor(connection).migrate(target)
+
+        from evennia_plots.models import PlotActivity, ScenePlotLink
+
+        row = PlotNoticeReceipt.objects.get(pk=source.pk)
+        self.assertEqual(row.event_key, delivery.event_id)
+        self.assertEqual(row.state, PlotNoticeReceipt.State.PENDING)
+        self.assertEqual(ScenePlotLink.objects.get(pk=scene_link.pk).scene_id, 76)
+        self.assertFalse(PlotActivity.objects.exists())
+        with override_settings(
+            LINKS_NOTICE_SOURCES={"plots": "evennia_plots.integrations.notices.PlotNoticeSource"},
+            NOTICES_ENABLED=True,
+        ):
+            notices.prepare(NoticeContext(self.account, self.char1))
+        row.refresh_from_db()
+        delivery.refresh_from_db()
+        self.assertEqual(row.state, PlotNoticeReceipt.State.INBOX)
+        self.assertEqual(delivery.fingerprint, _fingerprint(event))
+        self.assertEqual(delivery.transfer_id, row.event_key)
+        self.assertEqual(delivery.stored_event_id, constituent.pk)
+        self.assertEqual(DeliveryReceipt.objects.count(), 1)

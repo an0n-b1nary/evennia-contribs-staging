@@ -131,8 +131,18 @@ def _policy(row, account, witnesses):
     return _ignore(row, account, witnesses)
 
 
-def _snapshot(row, accounts, witnesses):
-    policies = {account.pk: _policy(row, account, witnesses) for account in accounts}
+def _snapshot(row, accounts, witnesses, *, ingress=False):
+    policies = {}
+    for account in accounts:
+        policy = _policy(row, account, witnesses)
+        if (
+            ingress
+            and row.kind == PlotNoticeReceipt.Kind.FOLLOW
+            and policy == "allow"
+            and witnesses.status(row, account=account) != "visible"
+        ):
+            policy = "suppress"
+        policies[account.pk] = policy
     row.suppressed_accounts = sorted(
         set(row.suppressed_accounts)
         | {pk for pk, policy in policies.items() if policy == "suppress"}
@@ -170,12 +180,12 @@ def record(kind, plot, actor, recipients, *, thread=None, activity=None, account
         owners = accounts.get(character.pk, [])
         backend = _backend(row)
         if not owners:
-            if activity is None or backend == "standalone":
+            if activity is None or backend in ("standalone", "inbox"):
                 _stage_transient(row)
             continue
 
         witnesses = Witnesses([row])
-        policies = _snapshot(row, owners, witnesses)
+        policies = _snapshot(row, owners, witnesses, ingress=True)
         all_denied = all(policy == "suppress" for policy in policies.values())
         if (activity is not None and all_denied) or (
             backend == "standalone" and (witnesses.status(row) != "visible" or all_denied)
@@ -544,7 +554,7 @@ def _stage_transient(row):
     accounts = {context.account.pk: context.account for context in sessions}
     for account in accounts.values():
         account.attributes.reset_cache()
-    _snapshot(row, accounts.values(), Witnesses([row]))
+    _snapshot(row, accounts.values(), Witnesses([row]), ingress=True)
     transaction.on_commit(lambda: _start_transient(row, mode, sessions), robust=True)
 
 

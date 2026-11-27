@@ -910,3 +910,72 @@ class PlotFollowInboxTests(PlotNoticeFixture):
         lore.save(update_fields=["is_archived"])
         [item] = project(NoticeContext(self.account2, self.char2), source="plots")
         self.assertIn("4 new links", item.text)
+
+    def test_follow_replay_keeps_original_link_provenance(self):
+        if not HAS_SOCIAL:
+            self.skipTest("real ignore transitions require Social")
+        from django.apps import apps
+
+        if not apps.is_installed("evennia_scenes"):
+            self.skipTest("optional Scenes partner is absent")
+        from evennia_notices.models import DeliveryReceipt
+        from evennia_plots.models import ScenePlotLink
+        from evennia_scenes.models import Scene
+
+        scene = Scene.objects.create(title="Before replay", creator=self.requester)
+        with (
+            patch.object(notices, "notify", return_value=RouteResult("retry")),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            ScenePlotLink.create_link(scene, self.plot, self.char1)
+        row = PlotNoticeReceipt.objects.get(character=self.char2, activity__kind="scene")
+        self.assertEqual(row.state, State.PENDING)
+        scene.creator = self.char1
+        scene.save(update_fields=["creator"])
+
+        def ignoring(viewer, sender_object, kind, **kwargs):
+            if viewer == self.account2 and sender_object == self.requester and kind == "notices":
+                return "hide"
+            return None
+
+        ignore_mode_requested.connect(ignoring, weak=False)
+        try:
+            with transaction.atomic():
+                notify_ignore_policy_changing(self.account2)
+        finally:
+            ignore_mode_requested.disconnect(ignoring)
+        with self.captureOnCommitCallbacks(execute=True):
+            notices.prepare(NoticeContext(self.account2, self.char2))
+        row.refresh_from_db()
+        self.assertEqual(row.activity.actor_ids, sorted([self.char1.pk, self.requester.pk]))
+        self.assertEqual(row.state, State.SUPPRESSED)
+        self.assertFalse(
+            DeliveryReceipt.objects.filter(
+                event_id=row.event_key, recipient__character=self.char2
+            ).exists()
+        )
+
+    def test_carry_and_sequel_notice_actions_hide_unreadable_counterpart(self):
+        from evennia_notices.services import project
+        from evennia_plots.models import ThreadLink
+
+        with self.captureOnCommitCallbacks(execute=True):
+            old = threads.add_thread(self.plot, self.char1, "Public loose end")
+            self.plot.conclude(self.char1)
+        old.refresh_from_db()
+        sequel = PlotThread.create_thread("Secret sequel", self.char1)
+        sequel.activate()
+        with self.captureOnCommitCallbacks(execute=True):
+            ThreadLink.create_sequel(sequel, self.plot, self.char1)
+            carried, _ = threads.carry(old, self.char1, sequel)
+        sequel.edit(self.char1, privacy=PlotThread.Privacy.PRIVATE)
+
+        context = NoticeContext(self.account2, self.char2)
+        active = [event for item in project(context) for event in item.events]
+        sequel_row = PlotNoticeReceipt.objects.get(character=self.char2, activity__kind="sequel")
+        carry_row = PlotNoticeReceipt.objects.get(character=self.char2, activity__kind="carried")
+        self.assertNotIn(sequel_row.event_key, {event.event_id for event in active})
+        self.assertIn(carry_row.event_key, {event.event_id for event in active})
+        for item in project(context):
+            self.assertNotIn("Secret sequel", item.text)
+            self.assertNotIn(carried.ref, repr(item.actions))
