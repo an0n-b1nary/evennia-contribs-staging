@@ -4,7 +4,7 @@
 
 from django.apps import apps
 from django.conf import settings
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import FieldError, PermissionDenied
 
 from .activity import Kind, enabled, occurrence, stage
 from .follows import can_view_scope
@@ -34,6 +34,56 @@ def _model(partner, name):
         return None
 
 
+def _can_view_scene(scene, character, *, staff):
+    if getattr(scene, "is_archived", None) is not False:
+        return False
+
+    config = getattr(getattr(scene, "_meta", None), "app_config", None)
+    if getattr(config, "name", None) == "evennia_scenes":
+        from evennia_scenes import permissions
+
+        if staff is None and character is not None:
+            from evennia_scenes.commands import _is_staff
+
+            staff = _is_staff(character)
+        check = getattr(permissions, "can_view_scene", None)
+        if check is not None:
+            return check(scene, getattr(character, "pk", None), staff=bool(staff))
+        return (
+            scene.is_web_readable(scene.privacy)
+            or bool(staff)
+            or (
+                character is not None
+                and scene.participants.filter(character_id=character.pk, is_invited=True).exists()
+            )
+        )
+
+    privacy = getattr(scene, "privacy", None)
+    if privacy is None:
+        return False
+    readable = getattr(scene, "is_web_readable", None)
+    if callable(readable):
+        if readable(privacy):
+            return True
+    else:
+        public = getattr(scene, "WEB_READABLE_PRIVACY", None)
+        if isinstance(public, (tuple, list, set, frozenset)) and privacy in public:
+            return True
+
+    private = getattr(getattr(scene, "Privacy", None), "VIEW_PRIVATE", None)
+    if privacy != private:
+        return False
+    if staff:
+        return True
+    participants = getattr(scene, "participants", None)
+    if character is None or participants is None:
+        return False
+    try:
+        return participants.filter(character_id=character.pk, is_invited=True).exists()
+    except FieldError:
+        return False
+
+
 def subject_value(
     kind,
     subject,
@@ -47,27 +97,7 @@ def subject_value(
 ):
     """Return the safely projected subject for this viewer, or None."""
     if kind == Kind.SCENE:
-        if subject.is_archived:
-            return None
-        from evennia_scenes import permissions
-
-        check = getattr(permissions, "can_view_scene", None)
-        if staff is None:
-            from evennia_scenes.commands import _is_staff
-
-            staff = _is_staff(character) if character is not None else False
-        if check is not None:
-            visible = check(subject, getattr(character, "pk", None), staff=staff)
-        else:
-            visible = (
-                subject.is_web_readable(subject.privacy)
-                or staff
-                or (
-                    character is not None
-                    and subject.participants.filter(character=character, is_invited=True).exists()
-                )
-            )
-        return subject if visible else None
+        return subject if _can_view_scene(subject, character, staff=staff) else None
     if kind == Kind.POST:
         if subject.is_archived and not legacy_web:
             return None
