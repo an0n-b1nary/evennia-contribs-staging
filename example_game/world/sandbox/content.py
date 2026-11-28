@@ -509,7 +509,7 @@ IC_LINKS = (
     ("plaza", "consulate", ("hall", "east"), ("plaza", "west")),
     ("consulate", "market", ("market", "north"), ("hall", "south")),
     # The Garden's way back carries no alias on purpose: the map gives it E
-    # (the Plaza is the cell east of it), so the seed shows one map-inferred
+    # (the Plaza is the cell east of it), so the overworld shows a map-inferred
     # tag, `<E> plaza`, answering e/east/plaza. Layout is unchanged - the
     # Plaza's declared `west` places the Garden.
     ("plaza", "garden", ("garden", "west"), ("plaza", None)),

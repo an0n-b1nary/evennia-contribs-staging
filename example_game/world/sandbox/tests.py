@@ -733,7 +733,9 @@ class TestSeededMapWorld(SeededSandboxMixin, EvenniaTest):
                 self.char1.execute_cmd(command)
                 self.assertEqual(self.char1.location, plaza)
 
-    def test_the_inferred_tag_adds_no_map_check_rows(self):
+    def test_the_garden_shares_no_trigger_and_disagrees_with_nothing(self):
+        # Guards the Garden against a future shared trigger or a declared
+        # direction that contradicts its tile; D33's own seam is the test above.
         from evennia_maps.commands import CmdMap
 
         command = CmdMap()
@@ -741,25 +743,24 @@ class TestSeededMapWorld(SeededSandboxMixin, EvenniaTest):
         lines = command._exit_check_sections()
         self.assertFalse([line for line in lines if "Garden Walk" in line], lines)
 
-    def test_sample_homes_upstairs_door_takes_no_direction_from_a_hidden_room(self):
+    def test_sample_homes_upstairs_door_takes_up_from_the_map(self):
         # Building places a home's floors on a private stack at the same x/y,
-        # so the map would make the undeclared `upstairs` door UP - but it
-        # leads to the owner-only Restricted Bedroom, which the web map hides,
-        # and a tag would place it (D31). It keeps its name alone.
+        # so the undeclared `upstairs` door is UP from the map. Its bedroom is
+        # private to the owner on the web map (MAPS_ROOM_VISIBILITY), but only
+        # staff and secret rooms are kept from map tags (D34).
         from evennia.objects.models import ObjectDB
 
-        from evennia_maps import direction
         from evennia_maps.permissions import is_room_web_visible
 
         upstairs = ObjectDB.objects.get(db_key="upstairs")
         self.assertFalse(is_room_web_visible(upstairs.destination, None))
-        self.assertIsNotNone(direction.room_exit_tags(upstairs.location))
-        self.assertIsNone(upstairs.get_exit_tag())
+        self.assertEqual(upstairs.aliases.all(), [])
+        tag = upstairs.get_exit_tag()
+        self.assertEqual((tag.label, tag.source), ("UP", "map"))
         line = upstairs.location.get_display_exits(self.char1)
-        self.assertIn("upstairs", line)
-        self.assertNotIn("<UP>", line)
+        self.assertIn("<UP>|n upstairs", line)
         upstairs.at_cmdset_get()
-        self.assertEqual(upstairs.ndb.maps_exit_triggers, {"upstairs"})
+        self.assertEqual(upstairs.ndb.maps_exit_triggers, {"upstairs", "u", "up"})
 
     def test_map_check_reports_the_undercroft_disagreements(self):
         # The undercroft's hand-placed tiles (content.py's deliberate

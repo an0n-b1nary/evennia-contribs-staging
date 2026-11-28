@@ -109,9 +109,10 @@ It overrides `create_exit_cmdset()`, `at_cmdset_get()`, `at_init()`, `at_rename(
 `at_post_move()`, `at_object_post_creation()` and `delete()`, always calling `super()`. Its
 position relative to other exit mixins is free: `delete()` refreshes siblings only after
 `DefaultObject.delete()` returns True, so an `at_object_delete()` veto anywhere in the MRO
-refreshes nothing. Keep it ahead of `DefaultExit`. `get_display_name()` is untouched: the tag is not part of the name. Use it together
-with `MapsRoomMixin`, which draws the tagged list; without the exit mixin a room keeps
-Evennia's stock list, since a tag that didn't work as a command would be a lie.
+refreshes nothing. Keep it ahead of `DefaultExit`. `get_display_name()` is untouched: the
+tag is not part of the name. Use it together with `MapsRoomMixin`, which draws the tagged
+list; without the exit mixin a room keeps Evennia's stock list, since a tag that didn't work
+as a command would be a lie.
 
 ---
 
@@ -153,9 +154,12 @@ With `MapsExitMixin`, every exit gets a tag, first match wins:
 1. **Declared:** its key or an alias is a direction name. `Salt Flats;n` is `<N>`.
 2. **Map:** its two rooms are neighbours on the map — one cell apart on one plane, or the
    same x/y one floor apart in one stack — and no other exit in the room fits or declares that
-   direction. Only exits everyone can see (the default view lock), into rooms the web map
-   shows, take a direction this way, so a tag never reveals a secret passage or places a hidden
-   room. Such an exit still counts, so it can't hand its direction to a sibling.
+   direction. Only exits everyone can see (the default view lock) that don't lead into a staff
+   or secret room (`room_type == "staff"` or `allow_teleport == "secret"`) take a direction this
+   way, so a tag never reveals a secret passage or points at a room hidden from every player.
+   `MAPS_ROOM_VISIBILITY` doesn't apply here: rooms it hides only from some viewers, such as
+   private homes, still get map tags. An exit left out this way still counts, so it can't hand
+   its direction to a sibling.
 3. **Alias:** its shortest alias, up to `MAPS_EXIT_TAG_MAX_LENGTH` characters: `<LADDER>`.
 4. No tag.
 

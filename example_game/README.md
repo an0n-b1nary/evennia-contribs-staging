@@ -50,13 +50,14 @@ ignore-filtering runs before header/highlight in the cooperative `msg()` chain
 — see both contribs' READMEs; `MapsRoomMixin` takes no part in that chain and
 is the only room mixin that overrides `get_display_exits()`, so its position
 is free). `typeclasses/exits.py` mixes in `MapsExitMixin`, so exits list with
-tags (`<N> gallery`) and answer their direction's names. One tag comes from
+tags (`<N> gallery`) and answer their direction's names. Two tags come from
 the map alone: the Garden Walk's way back, keyed `plaza` with no direction
 alias, lists as `<E> plaza` and answers `e`, `east` and `plaza`, because the
-Plaza is the cell east of it. Sample Home's undeclared `upstairs` door stays
-untagged even though the map puts the floor above at the same x/y: it leads to
-an owner-only bedroom the web map hides, and a tag would reveal where that
-room is. Pose/say/emit activity reaches `evennia_rptracker` and
+Plaza is the cell east of it; and Sample Home's undeclared `upstairs` door
+lists as `<UP> upstairs`, because the map puts the floor above at the same
+x/y. The bedroom it leads to is private to its owner on the web map, but only
+staff and secret rooms are kept from map tags, so a home's own doors still get
+them. Pose/say/emit activity reaches `evennia_rptracker` and
 `evennia_scenes` through `evennia_posing`'s `pose_recorded` signal:
 `world/sandbox/apps.py` connects it, at server start, to the single ordered
 listener in `world/sandbox/glue.py`, which calls `capture_to_scene`, then
@@ -1477,9 +1478,8 @@ Three mechanisms, for three different needs:
     controls: the Consulate Hall shows the active-scene highlight (its portal
     border takes the active colour) and an upcoming event, the Archive shows
     the heaviest heat (three closed scenes against Market Row's one) and
-    recent logs, three rooms show different hangout
-    letters, and tiles are labelled `The Commons` *or* `The Waterfront` rather
-    than all the same. Click a tile to open its room panel, and click through
+    recent logs, three rooms show different hangout letters, and tiles are
+    labelled `The Commons` *or* `The Waterfront` rather than all the same. Click a tile to open its room panel, and click through
     to the region, the scene log and the event page. Open Market Row's panel
     and check its lore, plot and gathering sections, then narrow the window
     below 768px and confirm the panel becomes a bottom sheet that Escape
@@ -1502,10 +1502,9 @@ Three mechanisms, for three different needs:
     Tunnel's `cistern`, The Vault's `sump` and The Sump's `vault`. In the
     Consulate Lobby, `+map/exits` lists each exit's tag, where the tag came
     from and its triggers; in the Garden Walk it shows `plaza` tagged E from
-    the map. Then run `+map/reflow The Cistern` as a dry
-    run and confirm the two-step cascade: Service Tunnel `blocked_by_pinned`,
-    Vault `blocked_by_blocked`. Do **not** apply it — the misalignment is the
-    demo.
+    the map. Then run `+map/reflow The Cistern` as a dry run and confirm the
+    two-step cascade: Service Tunnel `blocked_by_pinned`, Vault
+    `blocked_by_blocked`. Do **not** apply it — the misalignment is the demo.
 14. **A missing partner degrades, it does not break** — `pip uninstall
     evennia-calendar`, drop it from `INSTALLED_APPS` and from
     `web/website/urls.py`, restart, and confirm the map still renders with the

@@ -178,7 +178,8 @@ def heal_exit_commands(room, tags):
 
     A tag shown in brackets must work as a command (D1). Hooks and tile
     signals keep built commands current, but a destination change, a
-    direct location write, a plane's stack edit or a write from another
+    direct location write, a plane's stack edit, a destination becoming a
+    staff or secret room (or ceasing to be one) or a write from another
     process has no hook; this check catches them when the room is looked
     at. No queries: ``tags`` is already computed and exits are cached.
 
@@ -293,9 +294,11 @@ class MapsExitMixin:
         a direct location write; and an exit joining or leaving this room by
         any route, since the room's set of exit ids is recorded too. Then this
         room's exit commands are rebuilt first. What remains is healed by the
-        next look: a room no one has issued a command in since, and guests,
-        whose cmdset Evennia's links contrib builds by calling
-        DefaultExit.at_cmdset_get() directly. A ``force_init`` rebuild from
+        next look: a destination becoming a staff or secret room, or ceasing
+        to be one (D31/D34; no hook and nothing recorded changes), a room no
+        one has issued a command in since, and guests, whose cmdset
+        Evennia's links contrib builds by calling DefaultExit.at_cmdset_get()
+        directly. A ``force_init`` rebuild from
         outside (Evennia's ``alias`` command, Building's doors) also
         refreshes the sibling exits, whose tags may depend on this one.
 

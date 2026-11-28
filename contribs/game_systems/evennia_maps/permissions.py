@@ -7,7 +7,7 @@ HTTP staff checks use the shared ``evennia_links.is_staff_user`` policy;
 ``MAPS_STAFF_LOCK`` remains the lock for map commands and authoring policy.
 
 Settings:
-    MAPS_STAFF_LOCK — lock string for place/move/unplace/pin/reflow/check
+    MAPS_STAFF_LOCK — lock string for place/move/unplace/pin/reflow/check/exits
         operations (default "cmd:perm(Builder)").
     MAPS_ROOM_VISIBILITY — dotted path to a callable(room[, viewer]) -> bool for
         games whose room-hiding rules differ from the default. Without an

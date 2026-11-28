@@ -23,7 +23,7 @@ list. First match wins:
 1. declared: the exit's key or an alias is a direction name;
 2. map: the exit's two rooms are neighbours on the map (one cell apart on
    one plane, or the same x/y one floor apart in one stack), the exit has
-   the default view lock, its destination is not hidden from the web map,
+   the default view lock, its destination is not a staff or secret room,
    and no other exit in the room fits or declares that direction;
 3. alias: the exit's shortest alias, upper-cased, if it is no longer than
    MAPS_EXIT_TAG_MAX_LENGTH;
@@ -410,23 +410,30 @@ def is_public_lock_storage(lock_storage):
 
 def destination_hidden(exit_obj):
     """
-    Return True if an exit leads to a room the web map hides from everyone.
+    Return True if an exit leads to a room hidden from every player.
 
-    A map tag on such an exit would tell players that a hidden room has a
-    tile, and where (D31). Static, with no viewer, so triggers stay the same
-    for everyone. Fails closed: a visibility check that raises hides.
+    A map tag on such an exit would tell players where a staff or secret
+    room lies (D31). "Hidden" here is the map's built-in rule only
+    (``room_type == "staff"`` or ``allow_teleport == "secret"``), never a
+    game's ``MAPS_ROOM_VISIBILITY`` override: those rules can hide rooms per
+    viewer (Building's private floor plans), and a home's own doors should
+    still take their directions from the map (D34). Static and with no
+    viewer, so triggers stay the same for everyone; once a room's
+    attributes are cached it costs no queries. Fails closed: a check that
+    raises hides.
 
     Args:
         exit_obj: An Evennia exit with a destination.
 
     Returns:
-        bool: True when is_room_web_visible(destination, None) is False.
+        bool: True when the destination is missing or is a staff or secret
+            room.
     """
-    from evennia_maps.permissions import is_room_web_visible
+    from evennia_maps.permissions import _default_room_visible
 
     try:
         destination = exit_obj.destination
-        return destination is None or not is_room_web_visible(destination, None)
+        return destination is None or not _default_room_visible(destination)
     except Exception:
         return True
 

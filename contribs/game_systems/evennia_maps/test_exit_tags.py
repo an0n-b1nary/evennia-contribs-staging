@@ -41,6 +41,14 @@ def built_triggers(exit_obj):
 
 CANONICAL_LABELS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW", "UP", "DOWN", "IN", "OUT"]
 
+VISIBILITY_HOOK_CALLS = []
+
+
+def hide_every_room(room, viewer=None):
+    """A MAPS_ROOM_VISIBILITY hook that hides everything and records each call."""
+    VISIBILITY_HOOK_CALLS.append(getattr(room, "pk", room))
+    return False
+
 
 class TestDirectionTable(MapsTestCase):
     """The direction table, its layout filter and its synonym groups."""
@@ -380,6 +388,24 @@ class TestExitTagOrder(ExitTagTestCase):
         study = self.placed_room("Study", 0, 1)
         study.db.allow_teleport = "secret"
         self.assertEqual(self.tag_of(self.make_exit("north", destination=study)).label, "N")
+
+    def test_a_room_hidden_only_by_the_game_hook_keeps_its_map_tag(self):
+        # D34: MAPS_ROOM_VISIBILITY can hide rooms per viewer (private homes);
+        # only the built-in staff and secret rules keep a room from map tags,
+        # and the hook is never consulted for them.
+        study = self.placed_room("Study", 0, 1)
+        archway = self.make_exit("Archway", destination=study)
+        VISIBILITY_HOOK_CALLS.clear()
+        with self.settings(MAPS_ROOM_VISIBILITY=f"{__name__}.hide_every_room"):
+            self.assertEqual(self.tag_of(archway).label, "N")
+            self.assertFalse(direction.destination_hidden(archway))
+        self.assertEqual(VISIBILITY_HOOK_CALLS, [])
+
+    def test_a_staff_room_gets_no_map_tag(self):
+        study = self.placed_room("Study", 0, 1)
+        study.db.room_type = "staff"
+        archway = self.make_exit("Archway", destination=study)
+        self.assertIsNone(self.tag_of(archway))
 
     def test_exit_into_a_hidden_room_still_claims_its_direction(self):
         # D31 + D10. One room per cell means a sibling that fits the same
@@ -1219,6 +1245,17 @@ class TestCmdMapExits(ExitCommandTestCase):
             lines[-1], "The tag is shown beside the exit's name; it is not part of the name."
         )
 
+    def test_says_why_an_exit_into_a_secret_room_has_no_tag(self):
+        study = self.placed_room("Study", 0, 1)
+        study.db.allow_teleport = "secret"
+        self.make_exit("Archway", destination=study)
+        result = self.call(CmdMap(), "/exits", caller=self.char1)
+        self.assertIn(
+            "  Archway — no tag (leads into a staff or secret room, so never from the map)"
+            " — triggers: archway",
+            result,
+        )
+
     def test_names_a_room(self):
         hall = self.placed_room("Hall", 5, 5)
         self.make_exit("north", location=hall, destination=_make_room("Far"))
@@ -1364,9 +1401,13 @@ class TestCmdMapCheckExitReports(ExitCommandTestCase):
 
     def test_name_beginning_with_a_tag(self):
         self.make_exit("<N> Salt Flats", destination=_make_room("Flats"))
+        self.make_exit("<S>Dunes", destination=_make_room("Dunes"))
+        self.make_exit("<E>", destination=_make_room("Somewhere East"))
         result = self.check()
-        self.assertIn("Exit names that begin with a tag: 1", result)
+        self.assertIn("Exit names that begin with a tag: 3", result)
         self.assertIn(f"  {self.room1.key}: <N> Salt Flats", result)
+        self.assertIn(f"  {self.room1.key}: <S>Dunes", result)
+        self.assertIn(f"  {self.room1.key}: <E>", result)
 
     def test_bracketless_tag_format_does_not_flood_the_name_report(self):
         for key in ("Salt Flats", "East Road", "Inn", "n", "Nook"):

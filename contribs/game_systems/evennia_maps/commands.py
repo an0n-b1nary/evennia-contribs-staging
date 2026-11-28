@@ -540,7 +540,12 @@ class CmdMap(StrictSwitchMixin, MuxCommand):
                 # printed is what the command handler will match.
                 exit_obj.at_cmdset_get()
             name = exit_obj.get_tagged_name(self.caller, tag=tag)
-            source = f"tag {tag.label} ({tag.source})" if tag is not None else "no tag"
+            if tag is not None:
+                source = f"tag {tag.label} ({tag.source})"
+            elif direction.destination_hidden(exit_obj) and exit_obj.destination is not None:
+                source = "no tag (leads into a staff or secret room, so never from the map)"
+            else:
+                source = "no tag"
             lines.append(
                 f"  {name}{hidden} — {source} — triggers: {', '.join(_built_triggers(exit_obj))}"
             )
@@ -590,10 +595,16 @@ class CmdMap(StrictSwitchMixin, MuxCommand):
                     continue
                 key = exit_obj.key.casefold()
                 for prefix in direction.tag_prefixes(exit_obj):
-                    # The tag, then a space, then more name: with a tag format
-                    # that has no brackets, "East Road" or "Inn" must not match
-                    # E or IN, and an exit keyed just "n" names no tag.
-                    if re.match(re.escape(prefix.casefold()) + r"\s+\S", key):
+                    # A tag that ends in a letter or digit (a format with no
+                    # brackets) must be followed by a space and more name, so
+                    # "East Road" or "Inn" don't match E or IN and an exit keyed
+                    # just "n" names no tag. A bracketed tag matches on its own:
+                    # "<N>Salt Flats" and "<N>" are the copy-from-the-display
+                    # mistake too.
+                    pattern = re.escape(prefix.casefold())
+                    if prefix[-1:].isalnum():
+                        pattern += r"\s+\S"
+                    if re.match(pattern, key):
                         prefixed.append(f"  {room.key}: {exit_obj.key}")
                         break
 
