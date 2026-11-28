@@ -550,16 +550,23 @@ class PlotThread(models.Model):
         plot_signals.plot_thread_activated.send(sender=type(self), thread=self)
 
     def conclude(self, concluded_by=None, *, authorize=None):
-        """Conclude the plot and return the computed XP award."""
-        bonus, _ = self.conclude_with_checklist(concluded_by, authorize=authorize)
+        """Conclude the plot or return its XP award if already concluded."""
+        bonus, _ = self._conclude(concluded_by, authorize, allow_repeat=True)
         return bonus
 
     def conclude_with_checklist(self, concluded_by=None, *, authorize=None):
-        """Return the committed XP award and the criteria that earned it."""
+        """Transition the plot and return the committed XP award and its criteria."""
+        return self._conclude(concluded_by, authorize)
 
+    def _conclude(self, concluded_by, authorize, *, allow_repeat=False):
         def write(plot):
             if authorize is not None and not authorize(plot):
                 raise PermissionDenied("Only the plot's owners (or staff) can conclude it.")
+            if allow_repeat and plot.status == self.Status.CONCLUDED:
+                self.status = plot.status
+                self.concluded_at = plot.concluded_at
+                self.bonus_xp_computed = plot.bonus_xp_computed
+                return plot.bonus_xp_computed, []
             return self._conclude_locked(plot, concluded_by)
 
         try:

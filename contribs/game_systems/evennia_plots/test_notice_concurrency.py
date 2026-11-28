@@ -340,8 +340,23 @@ class PlotNoticeConcurrencyTests(TransactionTestCase):
         plot.activate()
         thread = threads.add_thread(plot, self.requester, "Different scope")
         change_follow(plot, self.owner, thread)
-        order = self._observe_account_writer_order(plot.conclude)
+        stale = PlotThread.objects.get(pk=plot.pk)
+        concluded = signals.plot_thread_concluded
+        with (
+            patch.object(
+                PlotThread, "_bonus_xp_checklist", return_value=[(3, "advance notice")]
+            ) as checklist,
+            patch.object(concluded, "send", wraps=concluded.send) as send,
+        ):
+            order = self._observe_account_writer_order(
+                lambda: self.assertEqual(self.overlap(plot.conclude, stale.conclude), (3, 3))
+            )
         self.assertEqual(order, sorted([self.account.pk, self.requester_account.pk]))
+        checklist.assert_called_once_with()
+        send.assert_called_once()
+        self.assertEqual(stale.status, PlotThread.Status.CONCLUDED)
+        self.assertEqual(stale.bonus_xp_computed, 3)
+        self.assertEqual(stale.concluded_at, plot.concluded_at)
         relevant = PlotNoticeReceipt.objects.filter(
             plot=plot, activity__kind__in=(PlotActivity.Kind.CONCLUDED, PlotActivity.Kind.CLOSED)
         )
@@ -353,8 +368,8 @@ class PlotNoticeConcurrencyTests(TransactionTestCase):
                 (PlotActivity.Kind.CLOSED, self.owner.pk),
             },
         )
-        with self.assertRaises(ValueError):
-            plot.conclude()
+        with self.assertRaisesMessage(ValueError, "is already Concluded."):
+            stale.conclude_with_checklist()
         self.assertEqual(relevant.count(), 3)
 
     def test_stale_conclusion_and_archive_emit_only_actual_transitions(self):
