@@ -76,6 +76,19 @@
 </div>
 {% endif %}
 
+{% if follow_viewer %}
+<p>
+  {% if auto_following %}You follow this plot while you own it.{% endif %}
+  {% if plot_follow %}
+  You explicitly follow this plot.{% if plot_follow.detail %} {{ plot_follow.detail }}{% endif %}
+  {% if not auto_following %} In game, use <code>+plot/unfollow #{{ thread.plot_number }}</code> to stop.{% endif %}
+  {% elif not auto_following %}
+  In game, use <code>+plot/follow #{{ thread.plot_number }}</code> to follow this plot privately.
+  {% endif %}
+  Use <code>+plot/mine</code> to see your follows.
+</p>
+{% endif %}
+
 <!-- Threads -->
 <section id="threads" aria-labelledby="evennia-plots-threads-heading">
 <h2 id="evennia-plots-threads-heading">Threads</h2>
@@ -93,6 +106,13 @@
     <strong>{{ st.ref }}</strong> {{ st.title }}
     {% if st.is_held %}<span class="badge badge-warning text-dark">Held</span>{% endif %}
     {% if st.status == "requested" %}<span class="badge badge-info">Requested by {{ st.created_by_name|default:"Unattributed" }}</span>{% endif %}
+    {% if follow_viewer %}
+      {% if st.my_follow %}
+        <div class="small">You follow this thread.{% if st.my_follow.detail %} {{ st.my_follow.detail }}{% endif %} Use <code>+plot/unfollow {{ st.ref }}</code> in game to stop.</div>
+      {% else %}
+        <div class="small">In game, use <code>+plot/follow {{ st.ref }}</code> to follow this thread privately.</div>
+      {% endif %}
+    {% endif %}
     {% if st.detail %}<div class="small text-muted">{{ st.detail }}</div>{% endif %}
     {% if st.leads %}<div class="small">Led by {{ st.leads|join:", " }}</div>{% endif %}
     {% if st.interested_count %}<div class="small text-muted">{{ st.interested_count }} interested</div>{% endif %}
@@ -114,7 +134,7 @@
     {% if st.is_held %}<span class="badge badge-warning text-dark">Held</span>{% endif %}
     {% if st.status == "resolved" and st.resolution %}<div class="small evennia-plots-pre-wrap">{{ st.resolution }}</div>{% endif %}
     {% if st.status == "declined" and st.decline_reason %}<div class="small text-muted">{{ st.decline_reason }}</div>{% endif %}
-    {% if st.status == "carried" and st.carried_to %}<div class="small">Carried to <a href="{% url 'evennia_plots:plot-detail' st.carried_to.plot.pk %}#threads">{{ st.carried_to.ref }}</a></div>{% endif %}
+    {% if st.carry_destination %}<div class="small">Carried to {% if st.carry_destination.plot.privacy != "private" %}<a href="{% url 'evennia_plots:plot-detail' st.carry_destination.plot.pk %}#threads">{{ st.carry_destination.ref }}</a>{% else %}{{ st.carry_destination.ref }}{% endif %}</div>{% endif %}
     {% if st.sealed_answer_revealed and st.has_sealed_answer %}
     <div class="small evennia-plots-pre-wrap"><strong>The planned answer:</strong> {{ st.sealed_answer }}</div>
     {% endif %}
@@ -174,6 +194,7 @@
       <li>
         {% url 'scene-detail' link.scene.pk as scene_url %}{% if scene_url %}<a href="{{ scene_url }}">{% endif %}{{ link.scene.title|default:"Untitled Scene" }}{% if scene_url %}</a>{% endif %}
         <small class="text-muted">({{ link.scene.ended_at|date:"Y-m-d"|default:"open" }})</small>
+        {% if link.scope %}<small>{{ link.scope.ref }}</small>{% endif %}
       </li>
       {% empty %}<li class="text-muted">Not recorded</li>
       {% endfor %}
@@ -186,6 +207,7 @@
       <li>
         {% url 'calendar-event-detail' link.event.pk as event_url %}{% if event_url %}<a href="{{ event_url }}">{% endif %}{{ link.event.title }}{% if event_url %}</a>{% endif %}
         <small class="text-muted">({{ link.event.scheduled_time|date:"Y-m-d" }})</small>
+        {% if link.scope %}<small>{{ link.scope.ref }}</small>{% endif %}
         {% if link.advance_notice_met %}<span class="badge badge-success">notice met</span>{% endif %}
       </li>
       {% empty %}<li class="text-muted">No calendar events linked.</li>
@@ -199,6 +221,7 @@
       <li>
         {% url 'board-detail' link.post.board.pk as board_url %}{% if board_url %}<a href="{{ board_url }}">{% endif %}{{ link.post.board.name }} #{{ link.post.post_number }}{% if board_url %}</a>{% endif %}:
         {{ link.post.title }}
+        {% if link.scope %}<small>{{ link.scope.ref }}</small>{% endif %}
         {% if link.is_ic_post %}<span class="badge badge-warning text-dark">IC</span>{% endif %}
       </li>
       {% empty %}<li class="text-muted">No board posts linked.</li>
@@ -225,10 +248,10 @@
 <h2>Connected Plots</h2>
 <h3 class="h6">Sequels</h3>
 <ul>
-  {% for link in sequels %}
-  <li><a href="{% url 'evennia_plots:plot-detail' link.to_thread.pk %}">
-    #{{ link.to_thread.plot_number }} {{ link.to_thread.name }}
-  </a></li>
+  {% for predecessor in sequels %}
+  <li>{% if predecessor.privacy != "private" %}<a href="{% url 'evennia_plots:plot-detail' predecessor.pk %}">{% endif %}
+    {{ predecessor }}
+  {% if predecessor.privacy != "private" %}</a>{% endif %}</li>
   {% empty %}<li class="text-muted">No sequels linked.</li>
   {% endfor %}
 </ul>

@@ -2,6 +2,7 @@
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
 """Profile fixtures import neither Inbox nor Social until their presence is known."""
 
+import os
 from importlib import import_module, metadata
 from importlib.util import find_spec
 from unittest.mock import Mock
@@ -20,6 +21,9 @@ from evennia_links.notices import (
     RouteResult,
     notify,
 )
+
+if os.environ.get("ECS_PLOT_MIXED_PARTNER"):
+    from ci_plot_follow_mixed_tests import PlotFollowMixedReaderTests  # noqa: F401
 
 
 class FixtureSource:

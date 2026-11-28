@@ -158,6 +158,7 @@ class SelectJobsTests(unittest.TestCase):
                 "sandbox",
                 "rp-sandbox",
                 "live-playtest",
+                "live-playtest-nightly",
             },
         )
         self.assertIn(
@@ -178,6 +179,7 @@ class SelectJobsTests(unittest.TestCase):
                 "notices-sources",
                 "sandbox",
                 "live-playtest",
+                "live-playtest-nightly",
                 "moderation-partners",
                 "boards-partners",
             ],
@@ -284,6 +286,17 @@ class WorkflowAgreementTests(unittest.TestCase):
                 continue
             with self.subTest(job=name):
                 self.assertRegex(block, r"(?m)^    needs: scope$")
+
+    def test_nightly_rp_repeat_runs_in_its_own_job(self):
+        jobs = workflow_jobs()
+        rp_command = "python scripts/playtest.py run --suite rp"
+        primary = jobs["live-playtest"]
+        nightly = jobs["live-playtest-nightly"]
+        self.assertEqual(primary.count(rp_command), 1)
+        self.assertNotIn("github.event_name", primary)
+        self.assertEqual(nightly.count(rp_command), 1)
+        self.assertIn("github.event_name == 'schedule' && contains(", nightly)
+        self.assertIn("name: live-playtest-nightly-evidence", nightly)
 
     def test_contribs_a_job_installs_are_its_subjects(self):
         # A contrib named after --absent in a job that never installs it is

@@ -19,7 +19,14 @@ class PlotsConfig(AppConfig):
 
         from evennia_links import connect_on_ready, connect_soft_ref_cleanup
         from evennia_plots import notices, signals
-        from evennia_plots.models import PlotBoardLink, PlotCalendarLink, ScenePlotLink
+        from evennia_plots.models import (
+            PlotBoardLink,
+            PlotCalendarLink,
+            ScenePlotLink,
+            StoryBoardLink,
+            StoryCalendarLink,
+            StorySceneLink,
+        )
 
         notices.register()
 
@@ -37,6 +44,7 @@ class PlotsConfig(AppConfig):
 
                 Scene = apps.get_model(scenes_label, "Scene")
                 connect_soft_ref_cleanup(Scene, ScenePlotLink, "scene_id")
+                connect_soft_ref_cleanup(Scene, StorySceneLink, "scene_id")
                 connect_on_ready(signals.scene_linked_to_thread, on_scene_linked_to_thread)
             except Exception:
                 pass
@@ -47,6 +55,7 @@ class PlotsConfig(AppConfig):
             try:
                 Post = apps.get_model(boards_label, "Post")
                 connect_soft_ref_cleanup(Post, PlotBoardLink, "post_id")
+                connect_soft_ref_cleanup(Post, StoryBoardLink, "post_id")
             except Exception:
                 pass
 
@@ -56,6 +65,7 @@ class PlotsConfig(AppConfig):
             try:
                 CalendarEvent = apps.get_model(calendar_label, "CalendarEvent")
                 connect_soft_ref_cleanup(CalendarEvent, PlotCalendarLink, "event_id")
+                connect_soft_ref_cleanup(CalendarEvent, StoryCalendarLink, "event_id")
             except Exception:
                 pass
 

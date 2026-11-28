@@ -91,8 +91,9 @@ def _actor_policy(account, actors):
 def _advisory_text(payload):
     """Refresh advisory constituents without turning the review workflow into Inbox."""
     from django.apps import apps
+    from evennia.objects.models import ObjectDB
 
-    from evennia_lore.models import LoreEntry
+    from evennia_lore.plot_links import sealed_linked_entries
 
     label = getattr(settings, "LORE_PLOTS_APP_LABEL", "evennia_plots")
     try:
@@ -108,11 +109,8 @@ def _advisory_text(payload):
         return None
     if payload.get("origin") == "creator" and thread.creator_id != payload["recipient"]:
         return None
-    entries = list(
-        LoreEntry.objects.filter(pk__in=payload["entries"], plot_links__thread_id=thread.pk)
-        .exclude(sealed_notes="")
-        .order_by("entry_number")
-    )
+    recipient = ObjectDB.objects.filter(pk=payload["recipient"]).first()
+    entries = sealed_linked_entries(thread, recipient, payload["entries"])
     if not entries:
         return None
     numbers = ", ".join(f"#{entry.entry_number}" for entry in entries)

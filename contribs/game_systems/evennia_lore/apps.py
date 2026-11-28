@@ -26,6 +26,7 @@ class LoreConfig(AppConfig):
             LoreRegionLink,
             LoreSceneLink,
             PlotLoreLink,
+            StoryLoreLink,
         )
 
         def _app_present(label):
@@ -73,6 +74,9 @@ class LoreConfig(AppConfig):
             try:
                 PlotThread = apps.get_model(plots_label, "PlotThread")
                 connect_soft_ref_cleanup(PlotThread, PlotLoreLink, "thread_id")
+                connect_soft_ref_cleanup(PlotThread, StoryLoreLink, "plot_id")
+                StoryThread = apps.get_model(plots_label, "StoryThread")
+                connect_soft_ref_cleanup(StoryThread, StoryLoreLink, "story_thread_id")
             except Exception:
                 pass
             # Remind whoever concludes a thread that its linked lore is still sealed.

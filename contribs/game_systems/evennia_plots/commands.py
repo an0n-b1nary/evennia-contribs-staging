@@ -31,6 +31,7 @@ absolute URLs for MXP telnet clients.
 import difflib
 from decimal import Decimal, InvalidOperation
 
+from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -60,8 +61,6 @@ except ImportError:
 # ---------------------------------------------------------------------------
 # Web URL helper
 # ---------------------------------------------------------------------------
-
-_MAX_PLOT_FOLLOWS = 20
 
 
 def _plot_web_path(pk):
@@ -133,12 +132,16 @@ def _update_save(caller, buffer):
             caller.msg("|rError: the plot or arc no longer exists.|n")
             return False
         update_type = ctx.get("update_type", PlotUpdate.UpdateType.IC)
-        block = PlotUpdate.create_update(
-            parent=parent,
-            author=caller,
-            content=content,
-            update_type=update_type,
-        )
+        try:
+            block = PlotUpdate.create_update(
+                parent=parent,
+                author=caller,
+                content=content,
+                update_type=update_type,
+            )
+        except PermissionDenied as exc:
+            caller.msg(str(exc))
+            return False
         label = "OOC note" if update_type == PlotUpdate.UpdateType.OOC else "IC update"
         caller.msg(f"|gAdded {label} (block {block.block_number}).|n")
         # Auto-register poster as participant on thread updates
@@ -371,7 +374,16 @@ def _resolve_story_thread(arg, caller):
     return thread, None
 
 
-def _thread_line(thread, screenreader=False):
+def _resolve_plot_scope(arg, caller):
+    """Resolve a plot or a scoped #N.M destination."""
+    if arg.startswith("#") and "." in arg:
+        scope, error = _resolve_story_thread(arg, caller)
+        return (scope.plot, scope, None) if scope else (None, None, error)
+    plot, error = _resolve_thread(arg, caller)
+    return plot, None, error
+
+
+def _thread_line(thread, screenreader=False, *, viewer=None):
     """One line describing a thread for +plot <#N>."""
     from evennia_plots.models import StoryThread
 
@@ -388,8 +400,12 @@ def _thread_line(thread, screenreader=False):
         extras.append(f"requested by {thread.created_by_name}")
     if status == StoryThread.Status.DECLINED and thread.decline_reason:
         extras.append(f"declined: {thread.decline_reason}")
-    if status == StoryThread.Status.CARRIED and thread.carried_to_id:
-        extras.append(f"carried to {thread.carried_to.ref}")
+    if status == StoryThread.Status.CARRIED:
+        from evennia_plots.relationships import visible_carry
+
+        destination = visible_carry(thread, viewer)
+        if destination:
+            extras.append(f"carried to {destination.ref}")
     tail = f" ({'; '.join(extras)})" if extras else ""
     if screenreader:
         held = ", held" if thread.is_held else ""
@@ -421,11 +437,11 @@ def _thread_section(plot, caller, screenreader=False):
     policy = plot.get_thread_policy_display().lower()
     lines = [f"Threads ({policy}):" if screenreader else f"\n|w--- Threads ({policy}) ---|n"]
     for thread in current:
-        lines.append(_thread_line(thread, screenreader))
+        lines.append(_thread_line(thread, screenreader, viewer=caller))
         if thread.detail:
             lines.append(f"      {thread.detail}")
     for thread in finished:
-        lines.append(_thread_line(thread, screenreader))
+        lines.append(_thread_line(thread, screenreader, viewer=caller))
         if thread.status == StoryThread.Status.RESOLVED and thread.resolution:
             lines.append(f"      Resolved: {thread.resolution}")
         if thread.sealed_answer_revealed and thread.has_sealed_answer:
@@ -435,6 +451,9 @@ def _thread_section(plot, caller, screenreader=False):
 
 def _display_thread(thread, caller):
     """Return full plot detail text for +plot <#N>."""
+    from evennia_plots.linked_subjects import Kind, project_links
+    from evennia_plots.relationships import visible_sequels, visible_staff_log
+
     is_participant = thread.is_participant(caller)
     show_ooc = is_participant or is_plot_staff(caller)
     updates = thread.updates.all()
@@ -470,9 +489,9 @@ def _display_thread(thread, caller):
         else:
             lines.append("  No updates yet. Use +plot/update to add IC narrative.")
 
-        scene_count = thread.scene_links.count()
-        event_count = thread.calendar_links.count()
-        post_count = thread.board_links.count()
+        scene_count = len(project_links(thread, Kind.SCENE, caller))
+        event_count = len(project_links(thread, Kind.EVENT, caller))
+        post_count = len(project_links(thread, Kind.POST, caller))
         lines.append(
             f"Linked: {scene_count} scene(s), {event_count} event(s), {post_count} post(s)"
         )
@@ -482,11 +501,11 @@ def _display_thread(thread, caller):
             names = ", ".join(p.character_name for p in participants)
             lines.append(f"Participants: {names}")
 
-        sequels = thread.outgoing_links.filter(link_type="sequel", is_accepted=True)
+        sequels = visible_sequels(thread, caller)
         related = thread.outgoing_links.filter(link_type="related", is_accepted=True)
         incoming_related = thread.incoming_links.filter(link_type="related", is_accepted=True)
-        if sequels.exists():
-            names = ", ".join(f"#{lk.to_thread.plot_number} {lk.to_thread.name}" for lk in sequels)
+        if sequels:
+            names = ", ".join(str(plot) for plot in sequels)
             lines.append(f"Sequels to: {names}")
         if related.exists() or incoming_related.exists():
             rel_set = set()
@@ -521,9 +540,9 @@ def _display_thread(thread, caller):
     else:
         lines.append("\n|x(No updates yet. Use +plot/update to add IC narrative.)|n")
 
-    scene_count = thread.scene_links.count()
-    event_count = thread.calendar_links.count()
-    post_count = thread.board_links.count()
+    scene_count = len(project_links(thread, Kind.SCENE, caller))
+    event_count = len(project_links(thread, Kind.EVENT, caller))
+    post_count = len(project_links(thread, Kind.POST, caller))
     lines.append(
         f"\n|wLinked:|n {scene_count} scene(s), {event_count} event(s), {post_count} post(s)"
     )
@@ -533,12 +552,12 @@ def _display_thread(thread, caller):
         names = ", ".join(p.character_name for p in participants)
         lines.append(f"|wParticipants:|n {names}")
 
-    sequels = thread.outgoing_links.filter(link_type="sequel", is_accepted=True)
+    sequels = visible_sequels(thread, caller)
     related = thread.outgoing_links.filter(link_type="related", is_accepted=True)
     incoming_related = thread.incoming_links.filter(link_type="related", is_accepted=True)
     pending_related = thread.incoming_links.filter(link_type="related", is_accepted=False)
-    if sequels.exists():
-        names = ", ".join(f"#{lk.to_thread.plot_number} {lk.to_thread.name}" for lk in sequels)
+    if sequels:
+        names = ", ".join(str(plot) for plot in sequels)
         lines.append(f"|wSequels to:|n {names}")
     if related.exists() or incoming_related.exists():
         rel_set = set()
@@ -560,7 +579,7 @@ def _display_thread(thread, caller):
 
     if thread.staff_log and _can_edit_thread(thread, caller):
         lines.append("\n|w[Staff actions]|n")
-        for entry in thread.staff_log[-5:]:
+        for entry in visible_staff_log(thread, caller, limit=5):
             detail = f": {entry['detail']}" if entry.get("detail") else ""
             lines.append(f"  {entry['at'][:10]}: {entry['staff']} {entry['action']}{detail}")
 
@@ -596,12 +615,12 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         +plot/owner <#N>=<character>       Add an owner
         +plot/unowner <#N>=<character>  Remove an owner
         +plot/threads <#N>=<policy>        Set owners, request or open thread policy
-        +plot/follow <#N>[=<detail>]       Follow for updates
-        +plot/unfollow <#N>               Stop following
-        +plot/public <#N>                 Toggle follow visibility
-        +plot/scene <#N>=<scene#>     Link a scene to this plot
-        +plot/post <#N>=<board>/<post>  Link a board post
-        +plot/event <#N>=<event#>     Link a calendar event
+        +plot/follow <#N|#N.M>[=<detail>]  Follow privately for updates
+        +plot/unfollow <#N|#N.M>          Stop following
+        +plot/mine                       Show your follows, ownership, leads and interests
+        +plot/scene <#N|#N.M>=<scene#>     Link a scene to this plot
+        +plot/post <#N|#N.M>=<board>/<post>  Link a board post
+        +plot/event <#N|#N.M>=<event#>     Link a calendar event
         +plot/sequel <#N>=<#M>            Declare #N as sequel to #M
         +plot/relate <#N>=<#M>            Propose a related link (requires acceptance)
         +plot/accept <#N>=<#M>     Accept a pending related link from #M
@@ -643,7 +662,7 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         "unowner",
         "follow",
         "unfollow",
-        "public",
+        "mine",
         "scene",
         "post",
         "event",
@@ -776,21 +795,18 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
 
         if "follow" in sw and "unfollow" not in sw:
             if not lhs and not args:
-                caller.msg("Usage: |w+plot/follow <#N>[=<detail>]|n")
+                caller.msg("Usage: |w+plot/follow <#N|#N.M>[=<detail>]|n")
                 return
             return self._do_follow(lhs or args, rhs)
 
         if "unfollow" in sw:
             if not lhs and not args:
-                caller.msg("Usage: |w+plot/unfollow <#N>|n")
+                caller.msg("Usage: |w+plot/unfollow <#N|#N.M>|n")
                 return
             return self._do_unfollow(lhs or args)
 
-        if "public" in sw:
-            if not lhs and not args:
-                caller.msg("Usage: |w+plot/public <#N>|n")
-                return
-            return self._do_public(lhs or args)
+        if "mine" in sw:
+            return self._do_mine()
 
         if sw[0] in ("scene", "post", "event"):
             if not lhs or not rhs:
@@ -840,6 +856,7 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
     # ------------------------------------------------------------------
 
     def _do_list(self, status_filter=None, tag_filter=None):
+        from evennia_plots.linked_subjects import Kind, project_links
         from evennia_plots.models import PlotThread
 
         caller = self.caller
@@ -880,7 +897,7 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             for t in threads:
                 tags_str = ", ".join(tag.name for tag in t.tags.all()) or "none"
                 arc_str = f", Arc #{t.arc.arc_number} {t.arc.name}" if t.arc else ""
-                scene_count = t.scene_links.count()
+                scene_count = len(project_links(t, Kind.SCENE, caller))
                 lines.append(
                     f"  #{t.plot_number} {t.name}"
                     f" |lu{_plot_web_path(t.pk)}|lt[↗]|le"
@@ -903,7 +920,7 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
                 "archived": "|x",
             }.get(t.status, "")
             arc_str = f" [Arc #{t.arc.arc_number}]" if t.arc else ""
-            scene_count = t.scene_links.count()
+            scene_count = len(project_links(t, Kind.SCENE, caller))
             lines.append(
                 f"  |w#{t.plot_number}|n {t.name}"
                 f" |lu{_plot_web_path(t.pk)}|lt[↗]|le {tags_str}\n"
@@ -936,12 +953,16 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             return
 
         if inline_text:
-            block = PlotUpdate.create_update(
-                parent=thread,
-                author=caller,
-                content=inline_text,
-                update_type=update_type,
-            )
+            try:
+                block = PlotUpdate.create_update(
+                    parent=thread,
+                    author=caller,
+                    content=inline_text,
+                    update_type=update_type,
+                )
+            except PermissionDenied as exc:
+                caller.msg(str(exc))
+                return
             label = "OOC note" if update_type == "ooc" else "IC update"
             caller.msg(f"|gAdded {label} (block {block.block_number}) to #{thread.plot_number}.|n")
             from evennia_plots.models import PlotParticipant
@@ -1090,7 +1111,8 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         if not _can_edit_thread(thread, caller):
             caller.msg("Only the plot's owners (or staff) can change privacy.")
             return
-        from evennia_plots.models import PlotThread
+        from evennia_plots.follows import reconcile
+        from evennia_plots.models import PlotThread, with_plot_writer
 
         mapping = {
             "public": PlotThread.Privacy.PUBLIC,
@@ -1102,9 +1124,21 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         if not choice:
             caller.msg("Privacy must be |wpublic|n, |wprivate|n, or |winvite|n.")
             return
-        thread.privacy = choice
-        thread.save(update_fields=["privacy"])
-        caller.msg(f"Plot #{thread.plot_number} privacy set to {thread.get_privacy_display()}.")
+
+        def write(current):
+            if not current.can_manage(caller):
+                raise PermissionDenied
+            current.privacy = choice
+            current.save(update_fields=["privacy"])
+            reconcile(current)
+            return current.get_privacy_display()
+
+        try:
+            privacy = with_plot_writer(thread.pk, write)
+        except PermissionDenied:
+            caller.msg("Only the plot's owners (or staff) can change privacy.")
+            return
+        caller.msg(f"Plot #{thread.plot_number} privacy set to {privacy}.")
 
     def _do_invite(self, thread_arg, char_name):
         caller = self.caller
@@ -1125,132 +1159,155 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             f"|w{thread.name}|n (#{thread.plot_number})"
         )
 
-    def _do_follow(self, thread_arg, detail):
-        caller = self.caller
-        thread, err = _resolve_thread(thread_arg, caller)
-        if err:
-            caller.msg(err)
+    def _do_follow(self, reference, detail):
+        self._change_follow(reference, follow=True, detail=detail)
+
+    def _do_unfollow(self, reference):
+        self._change_follow(reference, follow=False)
+
+    def _change_follow(self, reference, *, follow, detail=""):
+        from evennia_plots.follows import MAX_PLOT_FOLLOWS, change_follow
+
+        plot, scope, error = _resolve_plot_scope(reference, self.caller)
+        if error:
+            self.caller.msg(error)
             return
-        follows = caller.db.plot_follows or {}
-        if thread.plot_number not in follows and len(follows) >= _MAX_PLOT_FOLLOWS:
-            caller.msg(f"You can follow at most {_MAX_PLOT_FOLLOWS} plots.")
+        try:
+            result = change_follow(plot, self.caller, scope, follow=follow, detail=detail)
+        except PermissionDenied as exc:
+            self.caller.msg(str(exc))
             return
-        existing = follows.get(thread.plot_number, {})
-        follows[thread.plot_number] = {
-            "public": existing.get("public", False),
-            "detail": detail if detail else existing.get("detail", ""),
-            "name": thread.name,
+        label = f"{scope.ref}: {scope.title}" if scope else str(plot)
+        messages = {
+            "following": f"Now following {label} privately.",
+            "removed": f"Unfollowed {label}.",
+            "missing": f"You are not following {label}.",
+            "owner": "You follow this plot automatically while you own it.",
+            "limit": f"You can explicitly follow at most {MAX_PLOT_FOLLOWS} plots.",
         }
-        caller.db.plot_follows = follows
-        caller.msg(f"|gNow following #{thread.plot_number}: {thread.name}|n")
+        self.caller.msg(messages[result])
 
-    def _do_unfollow(self, thread_arg):
-        caller = self.caller
-        thread, err = _resolve_thread(thread_arg, caller)
-        if err:
-            caller.msg(err)
-            return
-        follows = caller.db.plot_follows or {}
-        if thread.plot_number not in follows:
-            caller.msg(f"You are not following #{thread.plot_number}.")
-            return
-        del follows[thread.plot_number]
-        caller.db.plot_follows = follows if follows else None
-        caller.msg(f"Unfollowed #{thread.plot_number}: {thread.name}")
+    def _do_mine(self):
+        from evennia_plots.follows import interests, subscriptions
+        from evennia_plots.models import PlotThread
 
-    def _do_public(self, thread_arg):
-        caller = self.caller
-        thread, err = _resolve_thread(thread_arg, caller)
-        if err:
-            caller.msg(err)
-            return
-        follows = caller.db.plot_follows or {}
-        if thread.plot_number not in follows:
-            caller.msg(f"You are not following #{thread.plot_number}. Use |w+plot/follow|n first.")
-            return
-        follows[thread.plot_number]["public"] = not follows[thread.plot_number].get("public", False)
-        now_public = follows[thread.plot_number]["public"]
-        caller.db.plot_follows = follows
-        caller.msg(
-            f"Follow of #{thread.plot_number} is now |w{'public' if now_public else 'private'}|n."
-        )
+        character = self.caller
+        groups = {
+            "Explicit follows": [],
+            "Owned plots": [],
+            "Thread leads": [],
+            "Thread interests": [],
+        }
+        for row in subscriptions(character):
+            scope = row.story_thread
+            label = f"{scope.ref}: {scope.title}" if scope else str(row.plot)
+            groups["Explicit follows"].append(f"{label} — {row.detail}" if row.detail else label)
+        groups["Owned plots"] = [
+            str(plot)
+            for plot in PlotThread.objects.filter(owners__character=character).order_by(
+                "plot_number"
+            )
+        ]
+        for role in interests(character):
+            title = "Thread leads" if role.is_lead else "Thread interests"
+            groups[title].append(f"{role.thread.ref}: {role.thread.title}")
+        lines = ["Your plots and threads"]
+        for title, items in groups.items():
+            lines.extend((title, *(items or ["None."])))
+        lines.append("Use +plot/unfollow #N or +plot/unfollow #N.M to remove an explicit follow.")
+        lines.append("You follow owned plots automatically while you own them.")
+        character.msg("\n".join(lines))
 
     def _do_link_scene(self, thread_arg, scene_arg):
         caller = self.caller
-        thread, err = _resolve_thread(thread_arg, caller)
+        thread, scope, err = _resolve_plot_scope(thread_arg, caller)
         if err:
             caller.msg(err)
             return
+        destination = scope.ref if scope else f"#{thread.plot_number}"
         if not thread.can_link(caller):
-            caller.msg(f"You don't have permission to link content to #{thread.plot_number}.")
+            caller.msg(f"You don't have permission to link content to {destination}.")
             return
         try:
             from evennia_scenes.models import Scene
         except ImportError:
             caller.msg("Scene linking requires the evennia_scenes app to be installed.")
             return
-        if not scene_arg.isdigit():
+        if not scene_arg.isdecimal():
             caller.msg("Scene ID must be an integer.")
             return
         try:
             scene = Scene.objects.get(pk=int(scene_arg))
         except Scene.DoesNotExist:
-            caller.msg(f"No scene #{scene_arg} found.")
+            caller.msg("No accessible scene found.")
             return
         from evennia_plots.models import ScenePlotLink
 
-        _, created = ScenePlotLink.create_link(scene=scene, thread=thread, linked_by=caller)
+        try:
+            _, created = ScenePlotLink.create_link(
+                scene=scene, thread=thread, linked_by=caller, story_thread=scope
+            )
+        except (ObjectDoesNotExist, PermissionDenied):
+            caller.msg("No accessible scene found.")
+            return
         if created:
-            caller.msg(f"|gLinked scene #{scene_arg} to plot #{thread.plot_number}.|n")
+            caller.msg(f"|gLinked scene #{scene_arg} to plot {destination}.|n")
         else:
-            caller.msg(f"Scene #{scene_arg} is already linked to #{thread.plot_number}.")
+            caller.msg(f"Scene #{scene_arg} is already linked to {destination}.")
 
     def _do_link_post(self, thread_arg, post_arg):
         caller = self.caller
-        thread, err = _resolve_thread(thread_arg, caller)
+        thread, scope, err = _resolve_plot_scope(thread_arg, caller)
         if err:
             caller.msg(err)
             return
+        destination = scope.ref if scope else f"#{thread.plot_number}"
         if not thread.can_link(caller):
-            caller.msg(f"You don't have permission to link content to #{thread.plot_number}.")
+            caller.msg(f"You don't have permission to link content to {destination}.")
             return
         if _lookup_board is None:
             caller.msg("Board post linking requires the evennia_boards app to be installed.")
             return
         if "/" not in post_arg:
-            caller.msg("Usage: |w+plot/post <#N>=<board#>/<post#>|n")
+            caller.msg("Usage: |w+plot/post <#N|#N.M>=<board#>/<post#>|n")
             return
         board_str, _, post_str = post_arg.partition("/")
+        if not post_str.strip().isdecimal():
+            caller.msg("Post number must be an integer.")
+            return
         board, err = _lookup_board(board_str.strip())
         if err:
-            caller.msg(err)
+            caller.msg("No accessible board post found.")
             return
         post, err = _lookup_post(board, post_str.strip())
         if err:
-            caller.msg(err)
+            caller.msg("No accessible board post found.")
             return
         from evennia_plots.models import PlotBoardLink
-        from evennia_plots.signals import post_linked_to_thread
 
-        _, created = PlotBoardLink.create_link(thread, post, linked_by=caller)
-        if created:
-            post_linked_to_thread.send(
-                sender=PlotBoardLink, thread=thread, post=post, linked_by=caller
+        try:
+            _, created = PlotBoardLink.create_link(
+                thread, post, linked_by=caller, story_thread=scope
             )
-            caller.msg(f"|gLinked post {board.name}/{post.post_number} to #{thread.plot_number}.|n")
+        except (ObjectDoesNotExist, PermissionDenied):
+            caller.msg("No accessible board post found.")
+            return
+        if created:
+            caller.msg(f"|gLinked post {board.name}/{post.post_number} to {destination}.|n")
         else:
-            caller.msg(f"That post is already linked to #{thread.plot_number}.")
+            caller.msg(f"That post is already linked to {destination}.")
 
     def _do_link_event(self, thread_arg, event_arg):
         caller = self.caller
-        thread, err = _resolve_thread(thread_arg, caller)
+        thread, scope, err = _resolve_plot_scope(thread_arg, caller)
         if err:
             caller.msg(err)
             return
+        destination = scope.ref if scope else f"#{thread.plot_number}"
         if not thread.can_link(caller):
-            caller.msg(f"You don't have permission to link content to #{thread.plot_number}.")
+            caller.msg(f"You don't have permission to link content to {destination}.")
             return
-        if not event_arg.isdigit():
+        if not event_arg.isdecimal():
             caller.msg("Event ID must be an integer.")
             return
         try:
@@ -1261,22 +1318,22 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         try:
             event = CalendarEvent.objects.get(pk=int(event_arg))
         except CalendarEvent.DoesNotExist:
-            caller.msg(f"No calendar event #{event_arg} found.")
+            caller.msg("No accessible calendar event found.")
             return
         from evennia_plots.models import PlotCalendarLink
-        from evennia_plots.signals import event_linked_to_thread
 
-        link, created = PlotCalendarLink.create_link(thread=thread, event=event, linked_by=caller)
+        try:
+            link, created = PlotCalendarLink.create_link(
+                thread=thread, event=event, linked_by=caller, story_thread=scope
+            )
+        except (ObjectDoesNotExist, PermissionDenied):
+            caller.msg("No accessible calendar event found.")
+            return
         if created:
-            event_linked_to_thread.send(
-                sender=PlotCalendarLink, thread=thread, event=event, linked_by=caller
-            )
             notice = " |g(advance notice bonus met!)|n" if link.advance_notice_met else ""
-            caller.msg(
-                f"|gLinked event #{event_arg} ({event.title}) to #{thread.plot_number}.{notice}|n"
-            )
+            caller.msg(f"|gLinked event #{event_arg} ({event.title}) to {destination}.{notice}|n")
         else:
-            caller.msg(f"Event #{event_arg} is already linked to #{thread.plot_number}.")
+            caller.msg(f"Event #{event_arg} is already linked to {destination}.")
 
     def _do_sequel(self, thread_arg, target_arg):
         caller = self.caller
@@ -1296,16 +1353,11 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             return
         from evennia_plots.models import ThreadLink
 
-        _, created = ThreadLink.objects.get_or_create(
-            from_thread=thread,
-            to_thread=target,
-            defaults={
-                "link_type": ThreadLink.LinkType.SEQUEL,
-                "created_by": caller,
-                "created_by_name": caller.key,
-                "is_accepted": True,
-            },
-        )
+        try:
+            _, created = ThreadLink.create_sequel(thread, target, caller)
+        except PermissionDenied as exc:
+            caller.msg(str(exc))
+            return
         if created:
             caller.msg(
                 f"|gMarked #{thread.plot_number} '{thread.name}' as a sequel to "
@@ -1409,18 +1461,15 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             caller.msg(f"Plot #{thread.plot_number} is already {thread.get_status_display()}.")
             return
         try:
-            bonus = thread.conclude(concluded_by=caller)
-        except ValueError as exc:
+            bonus, criteria = thread.conclude_with_checklist(
+                concluded_by=caller, authorize=lambda current: _can_edit_thread(current, caller)
+            )
+        except (PermissionDenied, ValueError) as exc:
             caller.msg(str(exc))
             return
-        bonus_desc = []
-        if thread.calendar_links.filter(advance_notice_met=True).exists():
-            bonus_desc.append("+3 XP: calendar event with 1+ week advance notice")
-        if thread.scene_links.count() >= 2:
-            bonus_desc.append("+1 XP: multiple linked scenes")
-        if thread.board_links.filter(is_ic_post=True).exists():
-            bonus_desc.append("+1 XP: linked cutscene post")
-        checklist = "\n  ".join(bonus_desc) if bonus_desc else "(none)"
+        checklist = (
+            "\n  ".join(f"+{points} XP: {reason}" for points, reason in criteria) or "(none)"
+        )
         caller.msg(
             f"|gPlot #{thread.plot_number} '{thread.name}' concluded.|n\n"
             f"Bonus XP computed: |w{bonus}/5|n\n"
@@ -1465,7 +1514,11 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         if thread.status == "archived":
             caller.msg(f"Plot #{thread.plot_number} is already archived.")
             return
-        thread.archive()
+        try:
+            thread.archive(archived_by=caller, authorize=lambda _current: is_plot_staff(caller))
+        except (PermissionDenied, ValueError) as exc:
+            caller.msg(str(exc))
+            return
         caller.msg(
             f"|yPlot #{thread.plot_number} '{thread.name}' archived.|n{_loose_end_note(thread)}"
         )
@@ -1582,7 +1635,7 @@ class CmdThread(StrictSwitchMixin, MuxCommand):
             if err:
                 caller.msg(err)
                 return
-            lines = [_thread_line(thread, uses_screenreader(caller))]
+            lines = [_thread_line(thread, uses_screenreader(caller), viewer=caller)]
             if thread.detail:
                 lines.append(thread.detail)
             if thread.resolution:

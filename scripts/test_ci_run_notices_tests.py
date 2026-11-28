@@ -329,3 +329,81 @@ class XPNoticeRunnerTests(unittest.TestCase):
                 set(namespace["XP_ABSENT_PARTNERS"]),
                 {"evennia_links", "evennia_notices", "evennia_accessibility"},
             )
+
+
+class PlotFollowProfileTests(unittest.TestCase):
+    def game(self, root):
+        game = Path(root) / "game"
+        (game / "server/conf").mkdir(parents=True)
+        (game / "server/conf/settings.py").write_text("")
+        return game
+
+    def test_no_plots_render_label_is_added_only_for_the_absent_profile(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            game = self.game(temporary)
+            with (
+                patch.object(
+                    runner,
+                    "find_spec",
+                    side_effect=lambda name: None if name == "evennia_plots" else object(),
+                ),
+                patch.object(
+                    runner.importlib.metadata,
+                    "distribution",
+                    side_effect=runner.importlib.metadata.PackageNotFoundError,
+                ),
+                patch.object(runner, "run_suite", return_value=0) as suite,
+            ):
+                self.assertEqual(
+                    runner.main(
+                        [
+                            str(game),
+                            "--coverage",
+                            "focused",
+                            "--absent",
+                            "evennia_plots",
+                            "--plot-backlink-render",
+                        ]
+                    ),
+                    0,
+                )
+                self.assertIn(runner.ABSENT_PLOTS_RENDER_LABEL, suite.call_args.args[1])
+                self.assertIn("evennia_lore.test_notice_adapter", suite.call_args.args[1])
+            with self.assertRaises(SystemExit):
+                runner.main([str(game), "--plot-backlink-render"])
+
+    def test_mixed_cli_replaces_only_inside_the_disposable_profile(self):
+        with tempfile.TemporaryDirectory(prefix="ci-profile-") as temporary:
+            game = self.game(temporary)
+            with (
+                patch.object(runner, "find_spec", return_value=object()),
+                patch.object(runner, "run_mixed", return_value=0) as mixed,
+                patch.object(runner.sys, "prefix", str(game.parent / "venv")),
+            ):
+                for partner in runner.MIXED_VERSIONS:
+                    self.assertEqual(runner.main([str(game), "--legacy-plot-partner", partner]), 0)
+                    mixed.assert_called_with(game, partner)
+
+    def test_reader_seed_and_verify_use_distinct_processes_and_versions(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            game = self.game(temporary)
+            calls = Mock()
+            calls.install.return_value = None
+            calls.run.return_value = Mock(returncode=0, stdout="Ran 1 test\nOK")
+            with (
+                patch.object(runner, "_install_base_partner", calls.install),
+                patch.object(runner.subprocess, "run", calls.run),
+            ):
+                self.assertEqual(runner.run_mixed(game, "scenes"), 0)
+            seed, install, verify = calls.mock_calls
+            self.assertEqual([seed[0], install[0], verify[0]], ["run", "install", "run"])
+            self.assertEqual(seed.kwargs["env"]["ECS_PLOT_MIXED_VERSION"], "0.8.5")
+            self.assertEqual(verify.kwargs["env"]["ECS_PLOT_MIXED_VERSION"], "0.8.4")
+            self.assertEqual(seed.kwargs["env"]["ECS_PLOT_MIXED_MIGRATE"], "1")
+            self.assertEqual(verify.kwargs["env"]["ECS_PLOT_MIXED_MIGRATE"], "0")
+            self.assertTrue(seed.args[0][-1].endswith(".test_seed_scenes"))
+            self.assertTrue(
+                verify.args[0][-1].endswith(".test_base_scenes_omits_restricted_backlink")
+            )
+            self.assertEqual(seed.kwargs["cwd"], game)
+            self.assertEqual(verify.kwargs["cwd"], game)

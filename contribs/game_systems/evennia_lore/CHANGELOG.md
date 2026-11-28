@@ -9,6 +9,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## 0.10.6 — 2026-11-26
+
+- Link entries to eligible story threads with Plots 0.8.3 and filter plot relationships by the receiving character's access.
+
 ## 0.10.5 — 2026-11-25
 
 ### Fixed

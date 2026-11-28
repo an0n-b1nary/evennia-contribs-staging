@@ -1,0 +1,249 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
+
+from unittest.mock import patch
+
+from django.core.exceptions import PermissionDenied
+from evennia.utils.test_resources import EvenniaTest
+
+from evennia_plots import follows, threads
+from evennia_plots.commands import CmdPlot
+from evennia_plots.models import PlotFollow, PlotThread, StoryThread
+
+
+class PlotFollowTests(EvenniaTest):
+    def setUp(self):
+        super().setUp()
+        self.plot = PlotThread.create_thread("The Flood", self.char1)
+        self.plot.activate()
+        self.thread = threads.add_thread(self.plot, self.char1, "The Bells")
+        self.cmd = CmdPlot()
+        self.cmd.caller = self.char2
+
+    def test_plot_and_thread_details_and_roles_are_character_owned(self):
+        self.cmd._do_follow(f"#{self.plot.plot_number}", "parent detail")
+        self.cmd._do_follow(self.thread.ref, "thread detail")
+        self.cmd._do_follow(self.thread.ref, "")
+        threads.toggle_interest(self.thread, self.char2)
+        with patch.object(self.char2, "msg") as msg:
+            self.cmd._do_mine()
+        result = msg.call_args.args[0]
+        for expected in ("Explicit follows", "parent detail", "thread detail", "Thread interests"):
+            self.assertIn(expected, result)
+        self.assertFalse(follows.subscriptions(self.char1))
+        self.assertEqual(len(follows.subscriptions(self.char2)), 2)
+
+    def test_explicit_and_owner_follow_end_independently(self):
+        follows.change_follow(self.plot, self.char2, detail="retain")
+        threads.add_owner(self.plot, self.char1, self.char2)
+        self.assertEqual(follows.change_follow(self.plot, self.char2, follow=False), "owner")
+        self.assertEqual(PlotFollow.objects.get(character=self.char2).detail, "retain")
+        follows.change_follow(self.plot, self.char2, self.thread)
+        self.assertEqual(
+            follows.change_follow(self.plot, self.char2, self.thread, follow=False), "removed"
+        )
+        threads.remove_owner(self.plot, self.char1, self.char2)
+        self.assertEqual(PlotFollow.objects.get(character=self.char2).detail, "retain")
+        self.assertFalse(self.plot.is_owner(self.char2))
+
+    def test_loss_is_pruned_before_privacy_is_restored(self):
+        follows.change_follow(self.plot, self.char2)
+        self.plot.edit(self.char1, privacy=PlotThread.Privacy.INVITE_ONLY)
+        self.assertTrue(PlotFollow.objects.filter(character=self.char2).exists())
+        self.plot.edit(self.char1, privacy=PlotThread.Privacy.PRIVATE)
+        self.plot.edit(self.char1, privacy=PlotThread.Privacy.PUBLIC)
+        self.assertFalse(PlotFollow.objects.filter(character=self.char2).exists())
+
+    def test_cover_private_owner_loss_and_thread_scope_denials(self):
+        threads.add_owner(self.plot, self.char1, self.char2)
+        self.plot.edit(self.char1, privacy=PlotThread.Privacy.PRIVATE)
+        follows.change_follow(self.plot, self.char2)
+        follows.change_follow(self.plot, self.char2, self.thread)
+        threads.remove_owner(self.plot, self.char1, self.char2)
+        self.assertFalse(PlotFollow.objects.filter(character=self.char2).exists())
+        self.plot.edit(self.char1, privacy=PlotThread.Privacy.PUBLIC)
+        self.thread.status = StoryThread.Status.REQUESTED
+        self.thread.save(update_fields=["status"])
+        with self.assertRaises(PermissionDenied):
+            follows.change_follow(self.plot, self.char2, self.thread)
+
+    def test_whole_plot_limit_excludes_thread_follows(self):
+        plots = [
+            PlotThread.create_thread(f"Public plot {i}", self.char1)
+            for i in range(follows.MAX_PLOT_FOLLOWS + 1)
+        ]
+        for plot in plots[:-1]:
+            self.assertEqual(follows.change_follow(plot, self.char2), "following")
+        self.assertEqual(follows.change_follow(plots[-1], self.char2), "limit")
+        self.assertEqual(follows.change_follow(self.plot, self.char2, self.thread), "following")
+
+    def test_story_scene_link_does_not_grant_parent_participation(self):
+        from django.apps import apps
+
+        if not apps.is_installed("evennia_scenes"):
+            self.skipTest("optional Scenes partner is absent")
+        from evennia_plots.linked_subjects import Kind, project_links, scoped_scene_plot_ids
+        from evennia_plots.models import ScenePlotLink
+        from evennia_scenes.models import Scene, SceneParticipant
+
+        self.thread.status = StoryThread.Status.DECLINED
+        self.thread.save(update_fields=["status"])
+        scene = Scene.objects.create(title="Hidden scene relation", creator=self.char1)
+        SceneParticipant.objects.create(scene=scene, character=self.char2, is_active=True)
+        _, created = ScenePlotLink.create_link(
+            scene,
+            self.plot,
+            self.char1,
+            story_thread=self.thread,
+        )
+        self.assertTrue(created)
+        self.assertFalse(self.plot.participants.filter(character=self.char2).exists())
+        self.assertFalse(self.plot.can_update(self.char2))
+        self.assertFalse(project_links(self.plot, Kind.SCENE, self.char2))
+        self.assertEqual(scoped_scene_plot_ids(scene.pk, self.char2), set())
+        self.assertEqual(scoped_scene_plot_ids(scene.pk, self.char1), {self.plot.pk})
+        ScenePlotLink.create_link(scene, self.plot, self.char1)
+        ScenePlotLink.create_link(scene, self.plot, self.char1)
+        self.assertEqual(self.plot.participants.filter(character=self.char2).count(), 1)
+        self.assertEqual(len(project_links(self.plot, Kind.SCENE, self.char1)), 1)
+
+    def test_stale_lifecycle_commands_recheck_under_writer(self):
+        from evennia_plots import models, signals
+
+        threads.add_owner(self.plot, self.char1, self.char2)
+        ref = f"#{self.plot.plot_number}"
+        before = models.PlotActivity.objects.count(), models.PlotNoticeReceipt.objects.count()
+        writer = models.with_plot_writer
+
+        def lose_owner(plot_id, operation):
+            threads.remove_owner(self.plot, self.char1, self.char2)
+            return writer(plot_id, operation)
+
+        with (
+            patch.object(models, "with_plot_writer", side_effect=lose_owner),
+            patch.object(signals.plot_thread_concluded, "send") as receiver,
+            patch.object(self.char2, "msg") as msg,
+        ):
+            self.cmd._do_conclude(ref)
+            self.assertIn("Only the plot's owners", msg.call_args.args[0])
+        receiver.assert_not_called()
+
+        def lose_staff(plot_id, operation):
+            with patch("evennia_plots.commands.is_plot_staff", return_value=False):
+                return writer(plot_id, operation)
+
+        with (
+            patch.object(models, "with_plot_writer", side_effect=lose_staff),
+            patch.object(signals.plot_thread_archived, "send") as receiver,
+            patch.object(self.char1, "msg") as msg,
+        ):
+            self.cmd.caller = self.char1
+            self.cmd._do_archive(ref)
+            self.assertEqual(msg.call_args.args[0], "Only staff can archive plots.")
+        receiver.assert_not_called()
+        self.plot.refresh_from_db()
+        self.thread.refresh_from_db()
+        self.assertEqual(self.plot.status, PlotThread.Status.ACTIVE)
+        self.assertEqual(self.thread.status, StoryThread.Status.OPEN)
+        self.assertEqual(
+            before, (models.PlotActivity.objects.count(), models.PlotNoticeReceipt.objects.count())
+        )
+
+    def test_original_thread_creator_cannot_resolve_after_losing_plot_access(self):
+        story = threads.add_thread(self.plot, self.char2, "Originally public")
+        self.assertTrue(threads.can_resolve(story, self.char2))
+        self.plot.edit(self.char1, privacy=PlotThread.Privacy.PRIVATE)
+        with self.assertRaises(threads.ThreadError):
+            threads.resolve(story, self.char2, "Resolution")
+        story.refresh_from_db()
+        self.assertEqual(story.status, StoryThread.Status.OPEN)
+
+    def test_link_commands_treat_unreadable_and_missing_endpoints_alike(self):
+        from django.apps import apps
+        from django.utils import timezone
+
+        for app in ("evennia_boards", "evennia_calendar", "evennia_lore", "evennia_scenes"):
+            if not apps.is_installed(app):
+                self.skipTest(f"optional {app} partner is absent")
+        from evennia_boards.models import Board, Post
+        from evennia_calendar.models import CalendarEvent
+        from evennia_lore.commands import CmdLore
+        from evennia_lore.models import LoreEntry, PlotLoreLink, StoryLoreLink
+        from evennia_plots.models import (
+            PlotActivity,
+            PlotBoardLink,
+            PlotCalendarLink,
+            PlotNoticeReceipt,
+            ScenePlotLink,
+        )
+        from evennia_scenes.models import Scene
+
+        scene = Scene.objects.create(title="Hidden scene", privacy=Scene.Privacy.VIEW_PRIVATE)
+        event = CalendarEvent.objects.create(
+            title="Cancelled event",
+            scheduled_time=timezone.now(),
+            is_cancelled=True,
+        )
+        board = Board.objects.create(name="Public board")
+        post = Post.create_post(board, self.char1, "Hidden post", "Content")
+        private = PlotThread.create_thread("Private target", self.char1, privacy="private")
+        private.activate()
+        entry = LoreEntry.objects.create(entry_number=19, title="Edited lore", author=self.char2)
+        lore_cmd = CmdLore()
+        lore_cmd.caller = self.char2
+        target = f"#{self.plot.plot_number}"
+        models = (
+            PlotActivity,
+            PlotNoticeReceipt,
+            PlotBoardLink,
+            PlotCalendarLink,
+            ScenePlotLink,
+            PlotLoreLink,
+            StoryLoreLink,
+        )
+        before = [model.objects.count() for model in models]
+        with (
+            patch("evennia_boards.presentation.PolicyContext.mode_for", return_value="hide"),
+            patch.object(self.char2, "msg") as message,
+        ):
+            cases = (
+                (self.cmd._do_link_scene, target, str(scene.pk), "999999"),
+                (self.cmd._do_link_event, target, str(event.pk), "999999"),
+                (
+                    self.cmd._do_link_post,
+                    target,
+                    f"{board.name}/{post.post_number}",
+                    f"{board.name}/999999",
+                ),
+                (
+                    lore_cmd._do_link_plot,
+                    f"#{entry.entry_number}",
+                    f"#{private.plot_number}",
+                    "#999999",
+                ),
+                (
+                    lore_cmd._do_link_plot,
+                    f"#{entry.entry_number}",
+                    f"#{private.plot_number}.1",
+                    "#999999.1",
+                ),
+            )
+            for command, arg, denied, missing in cases:
+                with self.subTest(command=command.__name__, denied=denied):
+                    command(arg, denied)
+                    refusal = message.call_args.args[0]
+                    self.assertIn("No accessible", refusal)
+                    command(arg, missing)
+                    self.assertEqual(message.call_args.args[0], refusal)
+        self.assertEqual([model.objects.count() for model in models], before)
+
+    def test_staff_audit_resolves_only_entries_in_the_requested_slice(self):
+        from evennia_plots.relationships import visible_staff_log
+
+        discarded = {"action": "carried thread", "detail": f"{self.thread.ref} → #99.1"}
+        recent = [{"action": "added owner", "detail": str(index)} for index in range(12)]
+        self.plot.staff_log = [discarded, *recent]
+        with self.assertNumQueries(0):
+            self.assertEqual(visible_staff_log(self.plot, self.char1, limit=5), recent[-5:])
+            self.assertEqual(visible_staff_log(self.plot, self.char1, limit=10), recent[-10:])
+        self.assertEqual(self.plot.staff_log, [discarded, *recent])

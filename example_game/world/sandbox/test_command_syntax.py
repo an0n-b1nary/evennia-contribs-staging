@@ -309,6 +309,7 @@ class CommandSyntaxSeams(EvenniaCommandTest):
 
         scene = Scene.objects.create(title="Syntax scene", room=self.room1, creator=self.char2)
         plot = PlotThread.create_thread("Syntax plot", self.char2)
+        plot.activate()
         command = self.command("+lore")
         with override_settings(LORE_REQUIRE_APPROVAL=True):
             with patch("evennia_links.editing.EvEditor") as editor:

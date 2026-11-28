@@ -159,6 +159,11 @@ class LoreDetailView(DetailView):
             return LoreEntry.objects.all()
         return LoreEntry.objects.filter(status=LoreEntry.Status.PUBLISHED, is_archived=False)
 
+    def render_to_response(self, context, **response_kwargs):
+        response = super().render_to_response(context, **response_kwargs)
+        response["Cache-Control"] = "private, no-store"
+        return response
+
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         entry = self.object
@@ -194,18 +199,17 @@ class LoreDetailView(DetailView):
             pass
         context["linked_scenes"] = linked_scenes
 
-        thread_ids = list(
-            entry.plot_links.order_by("created_at").values_list("thread_id", flat=True)
+        from evennia_links.characters import web_character, web_roster
+        from evennia_lore.plot_links import visible_parents
+
+        viewer = web_character(self.request.user)
+        if viewer not in web_roster(self.request.user):
+            viewer = None
+        context["linked_plots"] = (
+            visible_parents(entry, viewer)
+            if context["is_staff"] or entry.is_accessible_to(viewer)
+            else []
         )
-        linked_plots = []
-        try:
-            plots_label = getattr(settings, "LORE_PLOTS_APP_LABEL", "evennia_plots")
-            PlotThread = django_apps.get_model(plots_label, "PlotThread")
-            threads_by_id = {t.pk: t for t in PlotThread.objects.filter(pk__in=thread_ids)}
-            linked_plots = [threads_by_id[tid] for tid in thread_ids if tid in threads_by_id]
-        except Exception:
-            pass
-        context["linked_plots"] = linked_plots
 
         region_ids = LoreRegionLink.objects.filter(entry=entry).values_list("region_id", flat=True)
         region_list = []

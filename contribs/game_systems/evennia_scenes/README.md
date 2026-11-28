@@ -302,3 +302,7 @@ one for your game, add a page with the same key to `GUIDES_DIRS`.
 ## License
 
 BSD-3-Clause. See `LICENSE`.
+
+## Plot backlinks
+
+With Plots 0.8.3, a scene page includes story-scoped plot relationships when the selected playable character can read the scope. Public scopes can be shown to anonymous readers. Older Plots continues to supply whole-plot relationships.

@@ -106,3 +106,37 @@ class WriterTests(TransactionTestCase):
             self.assertEqual(results[0].status, "retained")
             self.assertEqual(Notice.objects.filter(retired_at__isnull=True).count(), 1)
         self.assertEqual(DeliveryReceipt.objects.count(), 6)
+
+    def test_group_append_serializes_with_acknowledgement_and_maintenance(self):
+        from evennia_notices.models import RoutineGroupWindow
+        from evennia_notices.services import maintain, project
+
+        from .test_services import ROUTINE_SOURCES
+
+        def emit(key):
+            return route(
+                self.account,
+                source="test",
+                event=NoticeEvent(key, self.now, payload={"group": "same-plot"}),
+            )
+
+        with override_settings(LINKS_NOTICE_SOURCES=ROUTINE_SOURCES):
+            self.assertEqual(emit("first").status, "retained")
+            window = RoutineGroupWindow.objects.get()
+            context = NoticeContext(self.account)
+            ref = window.envelope.public_ref
+            for verb in ("read", "clear"):
+                result, _, _ = self.parallel(
+                    [
+                        lambda verb=verb: emit(f"appended-{verb}"),
+                        lambda verb=verb: mutate(context, ref, verb),
+                        maintain,
+                    ]
+                )
+                self.assertEqual(result.status, "retained")
+            self.assertEqual(Notice.objects.count(), 1)
+            self.assertEqual(DeliveryReceipt.objects.count(), 3)
+            self.assertEqual(Stored.objects.get(event_id="first").notice_id, window.envelope_id)
+            self.assertIsNotNone(Stored.objects.get(event_id="first").cleared_at)
+            [all_items] = project(context, status="all")
+            self.assertEqual(len(all_items.events), 3)

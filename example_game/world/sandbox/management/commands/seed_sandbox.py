@@ -208,13 +208,14 @@ class Command(BaseCommand):
             if not dry_run:
                 challenges.delete()
         from evennia_plots.models import PlotThread
-        from world.sandbox.notices_seed import plot_demo_ids
+        from world.sandbox.notices_seed import plot_demo_ids, prune_follow_demo
 
         # Find opt-in example plots while their tagged requester still exists.
         # Deleting a plot cascades to its owners, threads and notice receipts.
         demo_plots = PlotThread.objects.filter(pk__in=plot_demo_ids())
         counts["plot_notice_examples"] = demo_plots.count()
         if not dry_run:
+            prune_follow_demo(demo_plots)
             demo_plots.delete()
         counts["evennia_objects"] = len(objs)
         if not dry_run:
@@ -374,8 +375,11 @@ class Command(BaseCommand):
             counts.update(seed_building(rooms[content.IC_ENTRY_SLUG]))
         scenes = self._create_scenes(rooms, authors)
         counts["scenes"] = len(scenes)
-        counts["overlay_links"] = self._link_overlays(regions, entries, events, scenes)
-        counts["plots"], counts["story_threads"] = self._create_plot_threads(authors)
+        from evennia_plots.activity import suppress_fixture_activity
+
+        with suppress_fixture_activity():
+            counts["overlay_links"] = self._link_overlays(regions, entries, events, scenes)
+            counts["plots"], counts["story_threads"] = self._create_plot_threads(authors)
         counts.update(self._create_rp_playground(rooms, authors))
         from django.apps import apps
 

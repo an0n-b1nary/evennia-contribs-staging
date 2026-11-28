@@ -2168,3 +2168,7 @@ character's first puppet adds a starting-stipend notice. The golden builder
 pays a synthetic income week to its verified admin character through the
 regular batch service. Generic sandbox seeding does not issue notice demo
 payments.
+
+### Private plot follows
+
+Use `+plot/follow #N`, `+plot/follow #N.M`, and `+plot/mine` on your playable character. Plot detail pages show your own follow status. In the synthetic golden game, the Example Plot Follow fixture demonstrates group delivery in `+notices` alongside the separate request example. The ordinary `seed_sandbox` path keeps the existing story content and leaves follow activity empty.

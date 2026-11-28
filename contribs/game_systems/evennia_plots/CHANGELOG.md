@@ -9,6 +9,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## 0.8.3 — 2026-11-26
+
+- Store private character follows for plots and story threads. Migrate legacy notes and route eligible lifecycle and link activity to the optional Inbox.
+
 ## 0.8.2 — 2026-11-18
 
 - Add optional character-scoped Inbox notices for thread requests, explicit

@@ -417,3 +417,9 @@ exact numbers, and link only to pages this contrib or its required dependencies
 ship. With evennia-guides installed they appear on its web guide; without it
 they're ignored. To restate one for your game, add a page with the same key to
 `GUIDES_DIRS`.
+
+## Plot follows and story links
+
+Characters can follow a whole plot with `+plot/follow #N[=<detail>]` or one story thread with `+plot/follow #N.M`. Use `+plot/mine` to see your explicit follows, ownership, leads and interests. Plot owners receive plot-wide activity automatically. Follow details and lists are private to the character. Scenes, board posts and calendar events can also link to `#N.M`.
+
+Install the optional `evennia-plots[inbox]` extra and register the Plots source to group routine activity for each recipient and plot in fixed five-minute windows. The Plots preference controls hints and new alerts. A host with Inbox absent or cleanly disabled uses connected-only delivery. Story-scoped partner display requires Scenes 0.8.5 or Lore 0.10.6 where applicable.

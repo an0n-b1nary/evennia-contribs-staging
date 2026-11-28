@@ -39,34 +39,15 @@ from evennia.objects.models import ObjectDB
 
 from evennia_scenes.authoring import ScenesAuthoringMixin
 from evennia_scenes.forms import LogEntryEditForm
-from evennia_scenes.models import LogEntry, LogEntryVersion, Scene, SceneParticipant
-from evennia_scenes.permissions import get_character_id, is_staff_user
+from evennia_scenes.models import LogEntry, LogEntryVersion, Scene
+from evennia_scenes.permissions import can_view_scene, get_character_id, is_staff_user
 
 ENTRIES_PER_PAGE = 25
 VERSIONS_PER_PAGE = 20
 
 
 def _can_view_scene(scene, request):
-    """Return True if the request may view this scene.
-
-    Web-readable tiers are world-readable; every other tier is visible only
-    to staff and invited participants.
-
-    Asks Scene.is_web_readable() rather than testing != VIEW_PRIVATE. The two
-    agree only while there are exactly three tiers, and this predicate gates
-    SceneDetailView plus the log history/diff drill-downs — of the two ways
-    to be wrong about a tier added later, serving it is the bad one.
-    """
-    if Scene.is_web_readable(scene.privacy):
-        return True
-    if is_staff_user(request):
-        return True
-    character_id = get_character_id(request.user)
-    if character_id is None:
-        return False
-    return SceneParticipant.objects.filter(
-        scene=scene, character_id=character_id, is_invited=True
-    ).exists()
+    return can_view_scene(scene, get_character_id(request.user), staff=is_staff_user(request))
 
 
 class SceneListView(ListView):
@@ -172,7 +153,7 @@ class SceneDetailView(DetailView):
                 except (AttributeError, NoReverseMatch):
                     pass
         context["participants"] = participants
-        context.update(_related_scene_links(scene))
+        context.update(_related_scene_links(scene, self.request))
         context["room_label"] = scene.room_name or "Not recorded"
         if _room_is_visible(scene.room, self.request):
             context["room_url"] = _room_url(scene.room)
@@ -208,7 +189,7 @@ def _room_url(room):
         return ""
 
 
-def _related_scene_links(scene):
+def _related_scene_links(scene, request=None):
     """Resolve optional lore, plot, and calendar bridges without hard imports."""
     context = {"linked_lore": [], "linked_plots": [], "linked_events": []}
     try:
@@ -234,7 +215,26 @@ def _related_scene_links(scene):
         plot_label = getattr(settings, "SCENES_PLOTS_APP_LABEL", "evennia_plots")
         plot_link = apps.get_model(plot_label, "ScenePlotLink")
         plot_thread = apps.get_model(plot_label, "PlotThread")
-        thread_ids = plot_link.objects.filter(scene_id=scene.pk).values_list("thread_id", flat=True)
+        from importlib import import_module
+
+        from evennia_links.characters import web_character, web_roster
+
+        thread_ids = set(
+            plot_link.objects.filter(scene_id=scene.pk).values_list("thread_id", flat=True)
+        )
+        module = apps.get_app_config(plot_label).name
+        try:
+            scoped = getattr(
+                import_module(f"{module}.linked_subjects"), "scoped_scene_plot_ids", None
+            )
+        except ImportError:
+            scoped = None
+        if scoped is not None:
+            user = request.user if request is not None else None
+            viewer = web_character(user)
+            if viewer not in web_roster(user):
+                viewer = None
+            thread_ids.update(scoped(scene.pk, viewer))
         threads = plot_thread.objects.filter(pk__in=thread_ids).exclude(
             privacy=plot_thread.Privacy.PRIVATE
         )

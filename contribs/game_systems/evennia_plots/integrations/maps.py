@@ -31,7 +31,7 @@ from django.apps import apps
 from django.conf import settings
 from django.urls import NoReverseMatch, reverse
 
-from evennia_plots.models import PlotThread, ScenePlotLink
+from evennia_plots.models import PlotThread, ScenePlotLink, StorySceneLink
 
 MAX_THREADS = 10
 
@@ -67,8 +67,15 @@ def provide_detail(sender, room_id, room, staff, **kwargs):
         .values_list("thread_id", flat=True)
         .distinct()
     )
+    scoped_ids = (
+        StorySceneLink.objects.filter(
+            scene_id__in=scene_ids, story_thread__plot__privacy__in=("public", "invite_only")
+        )
+        .exclude(story_thread__status__in=("requested", "declined"))
+        .values_list("story_thread__plot_id", flat=True)
+    )
     threads = PlotThread.objects.filter(
-        pk__in=thread_ids,
+        pk__in=set(thread_ids) | set(scoped_ids),
         status__in=[PlotThread.Status.ACTIVE, PlotThread.Status.CONCLUDED],
     ).select_related("arc")
     if not staff:

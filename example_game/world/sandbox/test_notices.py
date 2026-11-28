@@ -32,6 +32,24 @@ class NoticeSeams(EvenniaTest):
         self.account.characters.add(self.char1)
         self.account2.characters.add(self.char2)
 
+    def test_opt_in_plot_follow_fixture_stages_demo_activity(self):
+        from evennia_links.notices import NoticeContext
+        from evennia_plots.models import PlotActivity, PlotNoticeReceipt
+        from world.sandbox.notices_seed import emit_plot_follow_demo
+
+        self.assertFalse(PlotActivity.objects.exists())
+        with self.captureOnCommitCallbacks(execute=True):
+            plot = emit_plot_follow_demo(self.account, self.char1)
+            repeated = emit_plot_follow_demo(self.account, self.char1)
+        self.assertEqual(plot.pk, repeated.pk)
+        rows = PlotNoticeReceipt.objects.filter(plot=plot, character=self.char1, kind="follow")
+        self.assertEqual(rows.count(), 3)
+        items = project(NoticeContext(self.account, self.char1), source="plots")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(len(items[0].events), 3)
+        self.assertIn("1 new IC update", items[0].text)
+        self.assertIn("1 new link", items[0].text)
+
     def test_seed_without_recipient_creates_no_account_or_notice(self):
         before = AccountDB.objects.count()
         seed_subject_templates()

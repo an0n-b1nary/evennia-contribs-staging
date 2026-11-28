@@ -67,6 +67,8 @@ SHARED_NOTICE_UPGRADE_PATHS = (
     "contribs/game_systems/evennia_social/integrations/ignoring.py",
 )
 
+LIVE_PLAYTEST_PATHS = ("example_game/", "scripts/playtest.py", "scripts/playtesting/")
+
 # Job name in ci.yml -> (contribs it installs and exercises, other paths it
 # reads). EVERY_CONTRIB marks jobs that install every contrib. Partners
 # a job only verifies as absent aren't listed: their changes can't reach it.
@@ -74,7 +76,11 @@ JOBS = {
     "notices-partners": (
         EVERY_CONTRIB,
         # The runner copies the fixture module into each host game.
-        ("scripts/ci_run_notices_tests.py", "scripts/ci_notices_partner_tests.py"),
+        (
+            "scripts/ci_run_notices_tests.py",
+            "scripts/ci_notices_partner_tests.py",
+            "scripts/ci_plot_follow_mixed_tests.py",
+        ),
     ),
     # Reads every upgrade input outside contribs/, so a change that selects a
     # populated upgrade also selects the job that runs it.
@@ -83,6 +89,7 @@ JOBS = {
         (
             "scripts/ci_run_notices_tests.py",
             "scripts/ci_notices_partner_tests.py",
+            "scripts/ci_plot_follow_mixed_tests.py",
             "scripts/ci_run_resources_tests.py",
             "scripts/ci_resources_partner_tests.py",
             # The upgrades copy the base commit's example game but run the
@@ -208,14 +215,9 @@ JOBS = {
     ),
     "live-playtest": (
         EVERY_CONTRIB,
-        (
-            "example_game/",
-            "scripts/playtest.py",
-            "scripts/playtesting/",
-            "scripts/test_playtest.py",
-            "scripts/test_playtest_interactive.py",
-        ),
+        (*LIVE_PLAYTEST_PATHS, "scripts/test_playtest.py", "scripts/test_playtest_interactive.py"),
     ),
+    "live-playtest-nightly": (EVERY_CONTRIB, LIVE_PLAYTEST_PATHS),
     "moderation-partners": (
         {
             "evennia_jobs",

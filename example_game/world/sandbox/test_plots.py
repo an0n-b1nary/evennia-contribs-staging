@@ -115,3 +115,94 @@ class TestSeededPlotThreads(SeededSandboxMixin, EvenniaTest):
         statuses = set(self.storm.story_threads.values_list("status", flat=True))
         self.assertEqual(statuses, {StoryThread.Status.LOOSE_END, StoryThread.Status.DECLINED})
         self.assertTrue(LoreNotice.objects.filter(character=self.owner).exists())
+
+    def test_plot_detail_follow_note_uses_the_selected_playable_character(self):
+        from evennia_plots.follows import change_follow
+        from evennia_plots.views import PlotDetailView
+
+        self.account.characters.add(self.char1)
+        self.account.characters.add(self.char2)
+        change_follow(self.storm, self.char1, detail="First character's follow note")
+        change_follow(self.storm, self.char2, detail="Second character's follow note")
+        for puppet, own, other in (
+            (self.char1, "First", "Second"),
+            (self.char2, "Second", "First"),
+        ):
+            html = self._render(PlotDetailView, user=self.account, puppet=puppet, pk=self.storm.pk)
+            self.assertIn(f"{own} character", html)
+            self.assertNotIn(f"{other} character", html)
+        for kwargs in ({}, {"user": self.account, "puppet": self.owner}):
+            html = self._render(PlotDetailView, pk=self.storm.pk, **kwargs)
+            self.assertNotIn("follow note", html)
+            self.assertNotIn("+plot/mine", html)
+
+    def test_ordinary_plot_seed_and_reset_preserve_legacy_effects_without_follow_activity(self):
+        from django.core.management import call_command
+
+        from evennia_notices.models import NoticeEvent
+        from evennia_plots.models import PlotActivity, PlotNoticeReceipt, PlotThread
+
+        self.assertFalse(PlotActivity.objects.exists())
+        self.assertFalse(PlotNoticeReceipt.objects.filter(kind="follow").exists())
+        call_command("seed_sandbox", verbosity=0)
+        self.assertFalse(PlotActivity.objects.exists())
+        self.assertFalse(PlotNoticeReceipt.objects.filter(kind="follow").exists())
+        self.assertFalse(NoticeEvent.objects.filter(routine_grouped=True).exists())
+        storm = PlotThread.objects.get(name=content.PLOT_THREAD["name"])
+        self.assertTrue(storm.scene_links.exists())
+        self.assertTrue(storm.story_threads.filter(status="requested").exists())
+        self.assertTrue(storm.story_threads.filter(carried_from__status="carried").exists())
+
+    def test_carry_and_sequel_relationships_hide_unreadable_endpoint(self):
+        from evennia_plots import threads
+        from evennia_plots.commands import _display_thread, _thread_line
+        from evennia_plots.models import PlotThread, ThreadLink
+        from evennia_plots.views import PlotDetailView
+
+        source = PlotThread.create_thread("Public beginning", self.owner)
+        source.activate()
+        old = threads.add_thread(source, self.owner, "Loose end")
+        source.conclude(self.owner)
+        old.refresh_from_db()
+        private = PlotThread.create_thread("Private continuation", self.owner, privacy="private")
+        private.activate()
+        ThreadLink.create_sequel(private, source, self.owner)
+        destination, _ = threads.carry(old, self.owner, private)
+        threads.add_owner(source, self.owner, self.char2)
+        recorded = f"{old.ref} → {destination.ref}"
+        source.log_staff_action(self.owner, "carried thread", recorded)
+        source.log_staff_action(self.owner, "added owner", "Unrelated audit detail")
+        self.account.characters.add(self.char2)
+        public = PlotThread.create_thread("Public continuation", self.owner)
+        public.activate()
+        ThreadLink.create_sequel(public, private, self.owner)
+
+        for screenreader in (False, True):
+            with mock.patch("evennia_plots.commands.uses_screenreader", return_value=screenreader):
+                self.assertNotIn(str(private), _display_thread(public, self.char2))
+            self.assertNotIn(destination.ref, _thread_line(old, screenreader, viewer=self.char2))
+            self.assertIn(destination.ref, _thread_line(old, screenreader, viewer=self.owner))
+        self.assertNotIn(destination.ref, self._render(PlotDetailView, pk=source.pk))
+        self.assertNotIn("Private continuation", self._render(PlotDetailView, pk=public.pk))
+
+        restricted = self._render(
+            PlotDetailView, user=self.account, puppet=self.char2, pk=source.pk
+        )
+        self.assertIn("carried thread", restricted)
+        self.assertIn(old.ref, restricted)
+        self.assertNotIn(destination.ref, restricted)
+        self.assertIn("Unrelated audit detail", restricted)
+        command = _display_thread(source, self.char2)
+        self.assertIn(f"carried thread: {old.ref}", command)
+        self.assertNotIn(destination.ref, command)
+        self.assertIn(recorded, _display_thread(source, self.owner))
+        source.refresh_from_db()
+        self.assertEqual(source.staff_log[-2]["detail"], recorded)
+
+        self.account2.characters.add(self.owner)
+        html = self._render(PlotDetailView, user=self.account2, puppet=self.owner, pk=source.pk)
+        self.assertIn(recorded, html)
+        self.assertNotIn(f"/plots/{private.pk}/", html)
+        html = self._render(PlotDetailView, user=self.account2, puppet=self.owner, pk=public.pk)
+        self.assertIn("Private continuation", html)
+        self.assertNotIn(f"/plots/{private.pk}/", html)

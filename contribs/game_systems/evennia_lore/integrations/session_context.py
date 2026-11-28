@@ -91,3 +91,14 @@ def get_session_context(session):
             getattr(session, "pk", None),
         )
     return {"room_id": room_id, "region_id": region_id, "thread_ids": thread_ids}
+
+
+def visible_session_scopes(session, character):
+    """Resolve scoped candidates for the receiving character."""
+    from evennia_lore.plot_links import _capability
+
+    visible = _capability("visible_scene_scopes")
+    scenes = getattr(session, "scene_links", None)
+    if visible is None or scenes is None:
+        return []
+    return visible(scenes.values_list("scene_id", flat=True), character)
