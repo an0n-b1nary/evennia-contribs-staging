@@ -69,8 +69,13 @@ class LoreSyntaxTests(EvenniaCommandTest):
         number = entry.entry_number
         scene, plot = MagicMock(), MagicMock()
         scene.objects.get.return_value = SimpleNamespace(pk=55)
-        plot.objects.get.return_value = SimpleNamespace(pk=66, plot_number=9002)
-        with patch("evennia_lore.commands._get_model", side_effect=[scene, plot]):
+        plot.objects.get.return_value = SimpleNamespace(
+            pk=66, plot_number=9002, can_link=lambda actor: True
+        )
+        with (
+            patch("evennia_lore.commands._get_model", side_effect=[scene, plot]),
+            patch("evennia_lore.plot_links._capability", return_value=None),
+        ):
             self.expect(CmdLore(), f"/scene #{number}=9001", "Linked scene", caller=self.char2)
             self.expect(CmdLore(), f"/plot #{number}=#9002", "Linked entry", caller=self.char2)
         self.expect(CmdLore(), f"/major #{number}=History", "Only staff", caller=self.char2)

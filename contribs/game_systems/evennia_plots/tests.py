@@ -21,6 +21,7 @@ from decimal import Decimal
 from importlib import import_module
 from importlib.metadata import version
 from importlib.util import find_spec
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from django.apps import apps
@@ -1114,6 +1115,20 @@ class TestCmdPlot(EvenniaCommandTest):
         result = self.call(CmdPlot(), f"/conclude #{thread.plot_number}", caller=self.char1)
         self.assertIn("Bonus XP", result)
 
+    def test_conclude_checklist_uses_scoped_sources_and_distinct_scene_ids(self):
+        from evennia_plots import threads
+        from evennia_plots.models import StoryCalendarLink, StorySceneLink
+
+        plot = _make_thread("Scoped bonus", creator=self.char1, status="active")
+        story = threads.add_thread(plot, self.char1, "Scoped awards")
+        StoryCalendarLink.objects.create(story_thread=story, event_id=55, advance_notice_met=True)
+        StorySceneLink.objects.create(story_thread=story, scene_id=66)
+        ScenePlotLink.objects.create(thread=plot, scene_id=66)
+        result = self.call(CmdPlot(), f"/conclude #{plot.plot_number}", caller=self.char1)
+        self.assertIn("3/5", result)
+        self.assertIn("calendar event with 1+ week advance notice", result)
+        self.assertNotIn("multiple linked scenes", result)
+
     def test_invite_adds_character_to_invite_list(self):
         thread = _make_thread("InviteTest", creator=self.char1, status="active")
         self.call(CmdPlot(), f"/invite #{thread.plot_number}={self.char2.key}", caller=self.char1)
@@ -1264,7 +1279,7 @@ class TestWebPagesRender(EvenniaTest):
             parent=self.thread, author=self.char1, content="The caravan set out."
         )
 
-    def _render(self, view, *, path_="/plots/", user=None, puppet=None, **kwargs):
+    def _render_response(self, view, *, path_="/plots/", user=None, puppet=None, **kwargs):
         request = self.factory.get(path_)
         request.user = AnonymousUser() if user is None else user
         # Evennia's general_context processor reads request.session["puppet"]
@@ -1275,8 +1290,10 @@ class TestWebPagesRender(EvenniaTest):
         else:
             with patch.object(user, "get_all_puppets", return_value=[puppet]):
                 response = view.as_view()(request, **kwargs)
-        response.render()
-        html = response.content.decode()
+        return response.render()
+
+    def _render(self, view, **kwargs):
+        html = self._render_response(view, **kwargs).content.decode()
         self.assertIn("evennia_plots/css/evennia_plots.css", html)
         return html
 
@@ -1296,6 +1313,130 @@ class TestWebPagesRender(EvenniaTest):
             r'<input[^>]*id="id_tag_filter"[^>]*class="form-control form-control-sm evennia-plots-filter-control"',
         )
         self.assertNotRegex(html, r'<input[^>]*class="[^"]*"[^>]*class=')
+
+    def test_plot_tables_count_only_distinct_scenes_for_the_selected_viewer(self):
+        if not apps.is_installed("evennia_scenes"):
+            self.skipTest("optional Scenes package is absent")
+        from evennia_plots import threads
+        from evennia_plots.models import StorySceneLink
+        from evennia_scenes.models import Scene, SceneParticipant
+
+        self.thread.arc = self.arc
+        self.thread.save(update_fields=["arc"])
+        public = threads.add_thread(self.thread, self.char1, "Visible scope")
+        restricted = threads.add_thread(self.thread, self.char1, "Restricted scope")
+        restricted.status = "requested"
+        restricted.save(update_fields=["status"])
+        private = Scene.objects.create(title="Private scene", privacy=Scene.Privacy.VIEW_PRIVATE)
+        SceneParticipant.objects.create(scene=private, character=self.char2, is_invited=True)
+        visible = Scene.objects.create(title="Scoped-only scene")
+        hidden = Scene.objects.create(title="Public scene in a restricted scope")
+        shared = Scene.objects.create(title="Scene in both scopes")
+        ScenePlotLink.objects.create(thread=self.thread, scene_id=private.pk)
+        ScenePlotLink.objects.create(thread=self.thread, scene_id=shared.pk)
+        StorySceneLink.objects.create(story_thread=public, scene_id=visible.pk)
+        StorySceneLink.objects.create(story_thread=restricted, scene_id=hidden.pk)
+        StorySceneLink.objects.create(story_thread=public, scene_id=shared.pk)
+        from evennia.utils.create import create_object
+
+        alt = create_object("evennia.DefaultCharacter", key="Scene-count alt", nohome=True)
+        self.account.characters.add(self.char1)
+        self.account2.characters.add(self.char2)
+        self.account2.characters.add(alt)
+
+        for view, kwargs in ((PlotListView, {}), (PlotArcDetailView, {"pk": self.arc.pk})):
+            for user, puppet, expected in (
+                (None, None, 2),
+                (self.account2, self.char2, 3),
+                (self.account2, alt, 2),
+                (self.account, self.char1, 4),
+            ):
+                with self.subTest(view=view.__name__, puppet=puppet):
+                    response = self._render_response(view, user=user, puppet=puppet, **kwargs)
+                    self.assertIn(f">Scenes</span>{expected}</td>", response.content.decode())
+                    self.assertEqual(response["Cache-Control"], "private, no-store")
+
+    @override_settings(PLOTS_SCENES_APP_LABEL="missing_scenes")
+    def test_plot_tables_count_zero_when_scenes_is_unavailable(self):
+        self.thread.arc = self.arc
+        self.thread.save(update_fields=["arc"])
+        ScenePlotLink.objects.create(thread=self.thread, scene_id=500)
+        for view, kwargs in ((PlotListView, {}), (PlotArcDetailView, {"pk": self.arc.pk})):
+            response = self._render_response(view, **kwargs)
+            self.assertIn(">Scenes</span>0</td>", response.content.decode())
+
+    @override_settings(PLOTS_SCENES_APP_LABEL="custom_scenes")
+    def test_plot_tables_use_custom_scene_visibility_without_stock_scenes(self):
+        from evennia.utils.create import create_object
+
+        from evennia_plots import threads
+        from evennia_plots.models import StorySceneLink
+
+        class CustomScene:
+            _meta = SimpleNamespace(app_config=SimpleNamespace(name="custom_game.scenes"))
+            Privacy = SimpleNamespace(VIEW_PRIVATE="invited")
+            WEB_READABLE_PRIVACY = ("published",)
+
+            def __init__(self, privacy, *, archived=False, invited=None):
+                self.privacy = privacy
+                self.is_archived = archived
+                self.participants = SimpleNamespace(
+                    filter=lambda character_id, is_invited: SimpleNamespace(
+                        exists=lambda: is_invited and invited == character_id
+                    )
+                )
+
+        scenes = {
+            501: CustomScene("published"),
+            502: CustomScene("invited", invited=self.char2.pk),
+            503: CustomScene("published", archived=True),
+            504: CustomScene("unknown", invited=self.char2.pk),
+            505: CustomScene("published"),
+            507: CustomScene("invited"),
+            508: CustomScene("invited"),
+            509: CustomScene("invited"),
+        }
+        scenes[507].participants = [self.char2.pk]
+        scenes[508].participants = SimpleNamespace(filter=lambda **_: [self.char2.pk])
+        scenes[509].participants = SimpleNamespace(filter=lambda predicate: predicate)
+        CustomScene.objects = SimpleNamespace(
+            in_bulk=lambda ids: {pk: scenes[pk] for pk in ids if pk in scenes}
+        )
+        self.thread.arc = self.arc
+        self.thread.save(update_fields=["arc"])
+        open_story = threads.add_thread(self.thread, self.char1, "Open scope")
+        restricted_story = threads.add_thread(self.thread, self.char1, "Restricted scope")
+        restricted_story.status = "requested"
+        restricted_story.save(update_fields=["status"])
+        for scene_id in (501, 502, 503, 504, 506, 507, 508, 509):
+            ScenePlotLink.objects.create(thread=self.thread, scene_id=scene_id)
+        StorySceneLink.objects.create(story_thread=open_story, scene_id=501)
+        StorySceneLink.objects.create(story_thread=restricted_story, scene_id=505)
+
+        alt = create_object("evennia.DefaultCharacter", key="Uninvited scene viewer", nohome=True)
+        self.account2.characters.add(self.char2)
+        self.account2.characters.add(alt)
+        modules = {
+            "evennia_scenes": None,
+            "evennia_scenes.permissions": None,
+            "evennia_scenes.commands": None,
+        }
+        with (
+            patch("evennia_plots.linked_subjects.apps") as registry,
+            patch.dict("sys.modules", modules),
+        ):
+            registry.get_model.return_value = CustomScene
+            for view, kwargs in ((PlotListView, {}), (PlotArcDetailView, {"pk": self.arc.pk})):
+                for user, puppet, expected in (
+                    (None, None, 1),
+                    (self.account2, self.char2, 2),
+                    (self.account2, alt, 1),
+                ):
+                    with self.subTest(view=view.__name__, puppet=puppet):
+                        response = self._render_response(view, user=user, puppet=puppet, **kwargs)
+                        self.assertIn(f">Scenes</span>{expected}</td>", response.content.decode())
+                        self.assertEqual(response["Cache-Control"], "private, no-store")
+            registry.get_model.assert_called_with("custom_scenes", "Scene")
 
     def test_thread_list_renders_its_empty_state(self):
         PlotThread.objects.all().delete()
@@ -1377,6 +1518,56 @@ class TestWebPagesRender(EvenniaTest):
         self.assertIn("Start a New Plot", html)
         self.assertIn("id_name", html)
         self.assertIn('name="csrfmiddlewaretoken"', html)
+
+    def _post_plot(self, view, **kwargs):
+        request = self.factory.post(
+            "/plots/",
+            {
+                "name": "Posted plot",
+                "description": "Edited",
+                "privacy": "private",
+                "thread_policy": "open",
+            },
+        )
+        request.user = self.account2
+        self.account2.characters.add(self.char2)
+        return view.as_view()(request, **kwargs)
+
+    def test_plot_create_then_edit_posts_succeed_for_owner(self):
+        response = self._post_plot(PlotCreateView)
+        self.assertEqual(response.status_code, 302)
+        plot = PlotThread.objects.get(name="Posted plot")
+        self.assertTrue(plot.is_owner(self.char2))
+        PlotThread.objects.filter(pk=plot.pk).update(name="First name", privacy="public")
+        response = self._post_plot(PlotEditView, pk=plot.pk)
+        self.assertEqual(response.status_code, 302)
+        plot.refresh_from_db()
+        self.assertEqual((plot.name, plot.privacy), ("Posted plot", "private"))
+
+    def test_stale_web_editor_cannot_change_privacy_or_prune_follows(self):
+        from django.core.exceptions import PermissionDenied
+
+        from evennia_plots import threads
+        from evennia_plots.follows import change_follow
+        from evennia_plots.models import PlotFollow
+
+        threads.add_owner(self.thread, self.char1, self.char2)
+        change_follow(self.thread, self.char2)
+        original = PlotEditView.check_permission
+
+        def lose_owner_after_preflight(view, character_id, target):
+            original(view, character_id, target)
+            threads.remove_owner(self.thread, self.char1, self.char2)
+
+        with (
+            patch.object(PlotEditView, "check_permission", lose_owner_after_preflight),
+            self.assertRaises(PermissionDenied),
+        ):
+            self._post_plot(PlotEditView, pk=self.thread.pk)
+        self.thread.refresh_from_db()
+        self.assertEqual(self.thread.privacy, "public")
+        self.assertFalse(self.thread.is_owner(self.char2))
+        self.assertTrue(PlotFollow.objects.filter(plot=self.thread, character=self.char2).exists())
 
     def test_thread_edit_form_renders_with_the_existing_thread(self):
         html = self._as_owner(

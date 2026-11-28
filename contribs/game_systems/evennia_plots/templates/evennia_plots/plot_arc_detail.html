@@ -150,7 +150,7 @@
       </td>
       <td role="cell"><span class="evennia-plots-cell-label" aria-hidden="true">Status</span><span class="badge badge-secondary">{{ thread.get_status_display }}</span></td>
       <td role="cell"><span class="evennia-plots-cell-label" aria-hidden="true">Creator</span>{% if not thread.creator_id and thread.creator_name == "Unknown" %}Unattributed{% else %}{{ thread.creator_name|default:"Unattributed" }}{% endif %}</td>
-      <td role="cell"><span class="evennia-plots-cell-label" aria-hidden="true">Scenes</span>{{ thread.scene_links.count }}</td>
+      <td role="cell"><span class="evennia-plots-cell-label" aria-hidden="true">Scenes</span>{{ thread.visible_scene_count }}</td>
     </tr>
     {% endfor %}
   </tbody>

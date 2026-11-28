@@ -262,7 +262,7 @@
     return items;
   }
 
-  function tooltipContent(tile) {
+  function tooltipContent(tile, isPortal) {
     // Everything here is escaped: room and region names are player- or
     // staff-authored, and bindTooltip renders HTML.
     var html = "<strong>" + escapeHtml(tile.room_name) + "</strong>";
@@ -732,7 +732,7 @@
     box.appendChild(details);
   }
 
-  function renderRoomList(listEl, tiles, map, onSelect) {
+  function renderRoomList(listEl, tiles, onSelect) {
     // The keyboard and screen-reader route to every tile: rooms grouped by
     // region, each a button that centres the map on the room and opens its
     // panel, returning focus to the button when the panel closes.
@@ -762,7 +762,6 @@
             button.className = "btn btn-link btn-sm p-0";
             button.textContent = tile.room_name + (isPortal(tile) ? " (portal)" : "");
             button.addEventListener("click", function () {
-              map.setView(cellCenter(tile), Math.max(map.getZoom(), 1));
               onSelect(tile, button);
             });
             item.appendChild(button);
@@ -842,14 +841,17 @@
       return function (tile, from) {
         if (panel) {
           panel.open(tile, planeId, from);
-          return;
         }
-        // A game template from before the room panel has no <aside> for it:
-        // name the room in a plain popup rather than doing nothing.
-        L.popup()
-          .setLatLng(cellCenter(tile))
-          .setContent("<strong>" + escapeHtml(tile.room_name) + "</strong>")
-          .openOn(map);
+        if (from) {
+          // The room panel can resize the map. Centre once its width is set.
+          map.setView(cellCenter(tile), Math.max(map.getZoom(), 1), { animate: false });
+        }
+        if (!panel) {
+          L.popup()
+            .setLatLng(cellCenter(tile))
+            .setContent("<strong>" + escapeHtml(tile.room_name) + "</strong>")
+            .openOn(map);
+        }
       };
     }
 
@@ -892,7 +894,7 @@
           );
           renderLegend(legend.getContainer(), tiles);
           if (listToggle && listEl) {
-            renderRoomList(listEl, tiles, map, onSelect);
+            renderRoomList(listEl, tiles, onSelect);
             listToggle.hidden = !tiles.length;
           }
           var bounds = fit ? boundsFor(tiles) : null;

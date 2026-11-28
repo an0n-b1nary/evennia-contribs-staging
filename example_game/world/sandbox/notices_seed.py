@@ -445,7 +445,91 @@ def plot_demo_ids():
         db_tags__db_key=PLOT_DEMO_REQUESTER_TAG, db_tags__db_category=CATEGORY
     )
     return list(
-        PlotThread.objects.filter(name=PLOT_DEMO_NAME, story_threads__created_by__in=requesters)
+        PlotThread.objects.filter(
+            name__in=(PLOT_DEMO_NAME, FOLLOW_DEMO_NAME), story_threads__created_by__in=requesters
+        )
         .values_list("pk", flat=True)
         .distinct()
     )
+
+
+FOLLOW_DEMO_NAME = "Example Plot Follow"
+
+
+def emit_plot_follow_demo(account, character):
+    """Opt-in fixture for the synthetic golden builder and sandbox render tests."""
+    from django.apps import apps
+    from django.db.models import F
+
+    from evennia_links.notices import authorize_context
+    from evennia_plots import threads
+    from evennia_plots.follows import change_follow
+    from evennia_plots.models import PlotThread, PlotUpdate, ScenePlotLink
+
+    if not authorize_context(NoticeContext(account, character)) or is_guest(character):
+        raise ValueError("The example requires the fixture's playable character")
+    with transaction.atomic():
+        ObjectDB.objects.filter(pk=character.pk).update(db_key=F("db_key"))
+        generation = seed_subject_templates()
+        marker = f"sandbox_plot_follow_{generation}_{character.pk}"
+        existing = ServerConfig.objects.conf(marker, default=None)
+        if existing is not None:
+            return PlotThread.objects.get(pk=existing, name=FOLLOW_DEMO_NAME)
+        sender = create_object(
+            "evennia.objects.objects.DefaultCharacter",
+            key="Example Plot Follow Owner",
+            nohome=True,
+        )
+        sender.tags.add([PLOT_DEMO_REQUESTER_TAG, "sandbox_default"], category=CATEGORY)
+        plot = PlotThread.create_thread(FOLLOW_DEMO_NAME, sender)
+        plot.activate()
+        change_follow(plot, character, detail="Example private follow note")
+        story = threads.add_thread(plot, sender, "Example followed thread")
+        change_follow(plot, character, story)
+        PlotUpdate.create_update(plot, sender, "Example plot update")
+        if apps.is_installed("evennia_scenes"):
+            from evennia_scenes.models import Scene
+
+            # Use the synthetic owner's identity as both linker and scene creator.
+            scene = Scene.objects.create(title="Example scoped scene", creator=sender)
+            ScenePlotLink.create_link(scene, plot, linked_by=sender, story_thread=story)
+        ServerConfig.objects.conf(marker, plot.pk)
+        return plot
+
+
+def prune_follow_demo(plots):
+    """Remove only the Inbox envelopes and subjects that this opt-in fixture made."""
+    from django.apps import apps
+
+    from evennia_plots.models import PlotActivity, PlotNoticeReceipt
+
+    demos = plots.filter(name=FOLLOW_DEMO_NAME)
+    if not demos.exists():
+        return
+    signals = PlotNoticeReceipt.objects.filter(plot__in=demos, kind=PlotNoticeReceipt.Kind.FOLLOW)
+    if apps.is_installed("evennia_notices"):
+        from evennia_notices.models import DeliveryReceipt, Notice, RoutineGroupWindow
+
+        receipts = DeliveryReceipt.objects.filter(
+            source="plots", event_id__in=signals.values("event_key")
+        )
+        windows = RoutineGroupWindow.objects.filter(
+            source="plots", key__in=[str(p.pk) for p in demos]
+        )
+        notice_ids = list(receipts.values_list("stored_event__notice_id", flat=True))
+        # A read/clear compaction can have merged fixture events into another
+        # envelope. Remove exactly this fixture's constituents and receipts.
+        event_ids = list(receipts.values_list("stored_event_id", flat=True))
+        receipts.delete()
+        from evennia_notices.models import NoticeEvent
+
+        NoticeEvent.objects.filter(pk__in=[pk for pk in event_ids if pk]).delete()
+        Notice.objects.filter(pk__in=[pk for pk in notice_ids if pk], events__isnull=True).delete()
+        windows.delete()
+    if apps.is_installed("evennia_scenes"):
+        from evennia_scenes.models import Scene
+
+        Scene.objects.filter(
+            title="Example scoped scene", creator_id__in=demos.values("creator_id")
+        ).delete()
+    PlotActivity.objects.filter(plot__in=demos).delete()

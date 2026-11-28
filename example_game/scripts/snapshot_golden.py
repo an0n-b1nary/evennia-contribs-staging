@@ -76,6 +76,7 @@ def build(scratch):
         emit_lore_demo_notices,
         emit_moderation_demo_notices,
         emit_plot_demo_notice,
+        emit_plot_follow_demo,
         emit_social_demo_notice,
     )
 
@@ -94,6 +95,7 @@ def build(scratch):
     emit_lore_demo_notices(admin, character)
     emit_moderation_demo_notices(admin, character)
     emit_plot_demo_notice(admin, character, golden=True)
+    emit_plot_follow_demo(admin, character)
     emit_social_demo_notice(admin, character, golden=True)
     from evennia_xp.awards import record_xp
     from evennia_xp.models import XPLog, XPNoticeReceipt

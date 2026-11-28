@@ -874,6 +874,18 @@ class PlotLoreLink(AbstractAuthoredLink):
         return f"PlotThread #{self.thread_id} ↔ LoreEntry #{self.entry_id}"
 
 
+class StoryLoreLink(AbstractAuthoredLink):
+    """A lore relationship whose plot and story thread are optional soft references."""
+
+    plot_id = models.PositiveBigIntegerField(db_index=True)
+    story_thread_id = models.PositiveBigIntegerField(db_index=True)
+    entry = models.ForeignKey(LoreEntry, on_delete=models.CASCADE, related_name="story_links")
+    link_fields = ("story_thread_id", "entry")
+
+    class Meta(AbstractAuthoredLink.Meta):
+        unique_together = [("story_thread_id", "entry")]  # noqa: RUF012
+
+
 class LoreSceneLink(AbstractAuthoredLink):
     """
     Links a LoreEntry to a Scene (integer soft-reference).

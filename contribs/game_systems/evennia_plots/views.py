@@ -34,7 +34,6 @@ Authoring views:
 """
 
 import difflib
-from dataclasses import dataclass
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
@@ -78,14 +77,6 @@ from evennia_plots.permissions import can_manage_arc, get_character_id, is_staff
 from evennia_plots.signals import arc_currency_changed, arc_type_changed
 
 
-@dataclass(frozen=True)
-class _BoardPostLink:
-    """Only safe post display values cross the optional Boards view boundary."""
-
-    post: object
-    is_ic_post: bool
-
-
 def _character(character_id):
     return ObjectDB.objects.filter(pk=character_id).first() if character_id else None
 
@@ -114,12 +105,37 @@ def _with_open_thread_counts(queryset):
     )
 
 
+def _projection_character(account):
+    from evennia_links.characters import web_character, web_roster
+
+    character = web_character(account)
+    return character if character in web_roster(account) else None
+
+
+class _PlotTableView:
+    """Apply viewer-specific display counts after the table's plot selection."""
+
+    def _with_visible_scene_counts(self, threads, *, staff):
+        from evennia_plots.linked_subjects import Kind, project_links
+
+        viewer = _projection_character(self.request.user)
+        threads = list(threads)
+        for thread in threads:
+            thread.visible_scene_count = len(project_links(thread, Kind.SCENE, viewer, staff=staff))
+        return threads
+
+    def render_to_response(self, context, **response_kwargs):
+        response = super().render_to_response(context, **response_kwargs)
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+
 # ---------------------------------------------------------------------------
 # Read-only views
 # ---------------------------------------------------------------------------
 
 
-class PlotListView(ListView):
+class PlotListView(_PlotTableView, ListView):
     """Paginated list of active public plot threads, with optional tag filter."""
 
     model = PlotThread
@@ -146,6 +162,9 @@ class PlotListView(ListView):
         context["page_title"] = "Plots"
         context["tag_filter"] = self.request.GET.get("tag", "")
         context["all_major_tags"] = PlotTag.objects.filter(is_major=True).order_by("name")
+        context["threads"] = self._with_visible_scene_counts(
+            context["threads"], staff=is_staff_user(self.request)
+        )
         return context
 
 
@@ -182,69 +201,51 @@ class PlotDetailView(DetailView):
 
         context["updates"] = thread.updates.filter(update_type="ic").order_by("created_at")
 
-        # Soft-ref partner resolution — each partner is optional.
-        # Scene/Post use all_objects when available (follows through archived rows).
+        from types import SimpleNamespace
+
+        from evennia_plots.linked_subjects import Kind, project_links
+        from evennia_plots.relationships import visible_carry, visible_sequels, visible_staff_log
+
+        staff = is_staff_user(self.request)
+        account = self.request.user
+        viewer = _projection_character(account)
         try:
-            from evennia_scenes.models import Scene
-
-            scene_links_qs = list(thread.scene_links.order_by("created_at"))
-            scene_manager = getattr(Scene, "all_objects", Scene.objects)
-            scenes_by_id = scene_manager.in_bulk(lk.scene_id for lk in scene_links_qs)
-            scene_link_list = []
-            for lk in scene_links_qs:
-                scene = scenes_by_id.get(lk.scene_id)
-                if scene:
-                    lk.scene = scene
-                    scene_link_list.append(lk)
-            context["scene_links"] = scene_link_list
+            from evennia_boards.presentation import web_viewer
         except ImportError:
-            context["scene_links"] = []
-
-        try:
-            from evennia_calendar.models import CalendarEvent
-
-            event_links_qs = list(thread.calendar_links.order_by("created_at"))
-            events_by_id = CalendarEvent.objects.in_bulk(lk.event_id for lk in event_links_qs)
-            event_link_list = []
-            for lk in event_links_qs:
-                event = events_by_id.get(lk.event_id)
-                if event:
-                    lk.event = event
-                    event_link_list.append(lk)
-            context["event_links"] = event_link_list
-        except ImportError:
-            context["event_links"] = []
-
-        try:
-            from evennia_boards.models import Post
-            from evennia_boards.permissions import is_staff_user
-            from evennia_boards.presentation import PolicyContext, web_viewer
-        except ImportError:
-            context["board_links"] = []
+            board_viewer = None
         else:
-            board_links_qs = list(thread.board_links.order_by("created_at"))
-            posts_by_id = Post.all_objects.select_related(
-                "board", "author", "parent_post", "parent_post__author"
-            ).in_bulk(lk.post_id for lk in board_links_qs)
-            policy = PolicyContext(web_viewer(self.request), staff=is_staff_user(self.request))
-            projected = policy.project_many(list(posts_by_id.values()))
-            board_link_list = []
-            for link in board_links_qs:
-                safe = projected.get(link.post_id)
-                if safe is not None:
-                    board_link_list.append(_BoardPostLink(post=safe, is_ic_post=link.is_ic_post))
-            context["board_links"] = board_link_list
-            self._board_placeholder_ids = tuple(
-                link.post.pk for link in board_link_list if link.post.is_placeholder
-            )
+            board_viewer = web_viewer(self.request)
+        for name, kind, field in (
+            ("scene_links", Kind.SCENE, "scene"),
+            ("event_links", Kind.EVENT, "event"),
+            ("board_links", Kind.POST, "post"),
+        ):
+            context[name] = [
+                SimpleNamespace(
+                    **{field: subject},
+                    scope=getattr(link, "story_thread", None),
+                    advance_notice_met=getattr(link, "advance_notice_met", False),
+                    is_ic_post=getattr(link, "is_ic_post", False),
+                )
+                for link, subject in project_links(
+                    thread,
+                    kind,
+                    viewer,
+                    account=account,
+                    staff=staff,
+                    placeholders=True,
+                    board_viewer=board_viewer,
+                )
+            ]
+        self._board_placeholder_ids = tuple(
+            link.post.pk for link in context["board_links"] if link.post.is_placeholder
+        )
 
         context["participants"] = thread.participants.filter(is_active=True).order_by(
             "character_name"
         )
 
-        context["sequels"] = thread.outgoing_links.filter(
-            link_type="sequel", is_accepted=True
-        ).select_related("to_thread")
+        context["sequels"] = visible_sequels(thread, viewer)
         context["related_threads"] = list(
             thread.outgoing_links.filter(link_type="related", is_accepted=True).select_related(
                 "to_thread"
@@ -255,12 +256,12 @@ class PlotDetailView(DetailView):
             )
         )
 
-        staff = is_staff_user(self.request)
         character_id = get_character_id(self.request.user)
         character = _character(character_id)
         manages = staff or thread.is_owner(character)
         story_threads = thread_services.visible_threads(thread, character)
         for story_thread in story_threads:
+            story_thread.carry_destination = visible_carry(story_thread, viewer)
             story_thread.actions = thread_services.available_actions(story_thread, character)
             story_thread.leads = [
                 i.character_name for i in story_thread.interests.all() if i.is_lead
@@ -283,14 +284,31 @@ class PlotDetailView(DetailView):
         context["owners"] = thread.owners.all()
         context["is_owner_led"] = thread.is_owner_led
         context["can_manage"] = manages
-        context["staff_log"] = list(reversed(thread.staff_log or []))[:10] if manages else []
+        context["staff_log"] = (
+            list(reversed(visible_staff_log(thread, character, limit=10))) if manages else []
+        )
+
+        from evennia_plots.follows import subscriptions
+
+        if viewer is not None:
+            own_follows = subscriptions(viewer, plot=thread)
+            context["follow_viewer"] = viewer
+            context["auto_following"] = thread.is_owner(viewer)
+            context["plot_follow"] = next(
+                (row for row in own_follows if not row.story_thread_id), None
+            )
+            detail_by_thread = {
+                row.story_thread_id: row for row in own_follows if row.story_thread_id
+            }
+            for story_thread in story_threads:
+                story_thread.my_follow = detail_by_thread.get(story_thread.pk)
 
         context["is_staff"] = staff
         context["character_id"] = character_id
         return context
 
 
-class PlotArcDetailView(DetailView):
+class PlotArcDetailView(_PlotTableView, DetailView):
     """Detail view for a plot arc showing IC updates and member threads."""
 
     model = PlotArc
@@ -314,7 +332,7 @@ class PlotArcDetailView(DetailView):
             threads_qs = threads_qs.filter(
                 privacy__in=[PlotThread.Privacy.PUBLIC, PlotThread.Privacy.INVITE_ONLY],
             )
-        context["threads"] = threads_qs
+        context["threads"] = self._with_visible_scene_counts(threads_qs, staff=staff)
 
         context["is_staff"] = staff
         context["pauses_xp"] = arc.pauses_xp
@@ -481,6 +499,7 @@ class PlotEditView(AuthoringMixin, FormView):
             description=form.cleaned_data.get("description", ""),
             privacy=form.cleaned_data["privacy"],
             thread_policy=form.cleaned_data.get("thread_policy") or None,
+            authorize=lambda current: _require_manager(self.request, current, character_id),
         )
         return HttpResponseRedirect(reverse("evennia_plots:plot-detail", kwargs={"pk": thread.pk}))
 

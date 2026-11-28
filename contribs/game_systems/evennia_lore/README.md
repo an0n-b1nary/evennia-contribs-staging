@@ -552,3 +552,7 @@ with the same key to `GUIDES_DIRS`.
 ## Version history
 
 See [CHANGELOG.md](CHANGELOG.md).
+
+## Story-thread links
+
+Use `+lore/plot <entry>=#N.M` with Plots 0.8.3 to link a published or editable draft entry to a visible story thread. The relationship remains scoped on plot backlinks and lore weighting. Migrate Lore to 0007. The whole-plot form remains available with older Plots.

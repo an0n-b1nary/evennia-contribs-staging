@@ -98,6 +98,26 @@ class LoreRoutingTests(EvenniaTest):
         self.entry = LoreEntry.create_entry("Routing", author=self.char2, body="Content")
         self.context = NoticeContext(self.account2, self.char2)
 
+    def test_lore_command_and_relationship_lookup_start_without_plots(self):
+        from django.apps import apps
+
+        if apps.is_installed("evennia_plots"):
+            self.skipTest("this case verifies a physically absent Plots partner")
+        from evennia_lore.commands import CmdLore
+        from evennia_lore.models import PlotLoreLink
+        from evennia_lore.plot_links import visible_parents
+
+        PlotLoreLink.objects.create(entry=self.entry, thread_id=17)
+        self.assertEqual(visible_parents(self.entry, self.char2), [])
+        command = CmdLore()
+        command.caller = self.char2
+        with patch.object(self.char2, "msg") as message:
+            command._do_link_plot(f"#{self.entry.entry_number}", "#17.2")
+        self.assertEqual(
+            message.call_args.args[0], "Plot linking requires an installed Plots partner."
+        )
+        self.assertEqual(PlotLoreLink.objects.filter(entry=self.entry).count(), 1)
+
     def _decision(self):
         self.entry.decline(declined_by=self.char1, note="Historical reason")
         return LoreNotice.objects.latest("pk")

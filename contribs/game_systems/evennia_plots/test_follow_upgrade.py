@@ -1,0 +1,241 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
+"""Upgrade real plot follow Attributes without creating delivery work."""
+
+from unittest.mock import patch
+
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+from django.test import TransactionTestCase, override_settings
+from evennia.utils.test_resources import EvenniaTestMixin
+
+from evennia_plots.commands import CmdPlot
+from evennia_plots.models import PlotFollow, PlotNoticeReceipt, PlotThread
+
+
+class PlotFollowUpgradeTests(EvenniaTestMixin, TransactionTestCase):
+    @override_settings(PLOTS_STAFF_LOCK="cmd:attr(plot_auditor) AND dbref(1) OR perm(Builder)")
+    def test_follow_legacy_attribute_migration_and_live_command(self):
+        old_target = [("evennia_plots", "0004_plotnoticereceipt")]
+        executor = MigrationExecutor(connection)
+        target = executor.loader.graph.leaf_nodes("evennia_plots")
+        executor.migrate(old_target)
+        try:
+            old = executor.loader.project_state(old_target).apps
+            Plot = old.get_model("evennia_plots", "PlotThread")
+            Owner = old.get_model("evennia_plots", "PlotOwner")
+            Receipt = old.get_model("evennia_plots", "PlotNoticeReceipt")
+            public = Plot.objects.create(plot_number=400, name="Public plot", status="active")
+            private = Plot.objects.create(plot_number=401, name="Private plot", privacy="private")
+            denied = Plot.objects.create(plot_number=402, name="Denied plot", privacy="private")
+            Owner.objects.create(plot=private, character_id=self.char2.pk)
+            Owner.objects.create(plot=public, character_id=self.char1.pk)
+            prior = Receipt.objects.create(
+                plot=public,
+                actor_id=self.char1.pk,
+                character_id=self.char2.pk,
+                kind="grant",
+                event_key="historic-grant",
+                state="standalone_offline",
+            )
+            self.char1.db.plot_follows = {
+                401: {"detail": "Staff detail", "public": False},
+                400: {"detail": "Owned and explicit", "public": True},
+                403: {"detail": "Missing plot"},
+            }
+            self.char2.db.plot_follows = {
+                400: {"detail": "Shared plot detail", "name": "Stale cached name", "public": True},
+                401: {"detail": "Owner detail", "public": False},
+                402: {"detail": "Never import"},
+                403: "malformed entry",
+                "400": {"detail": "Wrong key type"},
+            }
+        finally:
+            MigrationExecutor(connection).migrate(target)
+
+        PlotThread.objects.filter(pk=denied.pk).update(privacy="public")
+        self.assertEqual(
+            set(PlotFollow.objects.values_list("character_id", "plot_id", "detail")),
+            {
+                (self.char1.pk, public.pk, "Owned and explicit"),
+                (self.char1.pk, private.pk, "Staff detail"),
+                (self.char2.pk, public.pk, "Shared plot detail"),
+                (self.char2.pk, private.pk, "Owner detail"),
+            },
+        )
+        self.assertEqual(
+            list(PlotNoticeReceipt.objects.values_list("pk", "event_key", "state")),
+            [(prior.pk, "historic-grant", "standalone_offline")],
+        )
+        with patch.object(self.char2, "msg") as message:
+            command = CmdPlot()
+            command.caller = self.char2
+            command._do_mine()
+            output = message.call_args.args[0]
+            self.assertIn("Shared plot detail", output)
+            self.assertIn("Owner detail", output)
+            self.assertNotIn("Staff detail", output)
+            command._do_unfollow("#400")
+        self.assertFalse(
+            PlotFollow.objects.filter(character=self.char2, plot_id=public.pk).exists()
+        )
+        self.assertIn(400, self.char2.db.plot_follows)
+
+    def test_non_default_alias_supplies_staff_identity_and_lock_attributes(self):
+        import sqlite3
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from django.db import connections
+        from evennia.utils.dbserialize import to_pickle
+
+        if connection.vendor != "sqlite":
+            self.skipTest("file-backed SQLite is required for the cloned legacy fixture")
+        self.char1.db.plot_auditor = True
+        alias = "plot_follow_upgrade"
+        with TemporaryDirectory() as scratch:
+            file = Path(scratch) / "alternate.db3"
+            with sqlite3.connect(file) as copy:
+                connection.connection.backup(copy)
+            alternate = connection.copy(alias=alias)
+            alternate.settings_dict["NAME"] = str(file)
+            alternate.ensure_connection()
+            connections.databases[alias] = alternate.settings_dict
+            connections[alias] = alternate
+            try:
+                # Divergent default privileges must not decide either alias row.
+                self.char1.permissions.clear()
+                self.account.permissions.clear()
+                self.char1.db.plot_auditor = False
+                self.char2.permissions.add("Builder")
+                self.account2.permissions.add("Builder")
+                self.char2.db.plot_auditor = True
+                old_target = [("evennia_plots", "0004_plotnoticereceipt")]
+                executor = MigrationExecutor(alternate)
+                target = executor.loader.graph.leaf_nodes("evennia_plots")
+                executor.migrate(old_target)
+                old = executor.loader.project_state(old_target).apps
+                Plot = old.get_model("evennia_plots", "PlotThread")
+                Attribute = old.get_model("typeclasses", "Attribute")
+                Objects = old.get_model("objects", "ObjectDB")
+                plot = Plot.objects.using(alias).create(
+                    plot_number=9050,
+                    name="Alias private",
+                    privacy="private",
+                )
+                for pk in (self.char1.pk, self.char2.pk):
+                    attribute = Attribute.objects.using(alias).create(
+                        db_key="plot_follows",
+                        db_model="objectdb",
+                        db_value=to_pickle({9050: {"detail": "from the alternate database"}}),
+                    )
+                    Objects.objects.using(alias).get(pk=pk).db_attributes.add(attribute)
+                with override_settings(PLOTS_STAFF_LOCK="cmd:perm(Builder) AND attr(plot_auditor)"):
+                    MigrationExecutor(alternate).migrate(target)
+                self.assertEqual(
+                    list(
+                        PlotFollow.objects.using(alias)
+                        .filter(plot_id=plot.pk)
+                        .values_list(
+                            "character_id",
+                            "detail",
+                        )
+                    ),
+                    [(self.char1.pk, "from the alternate database")],
+                )
+                self.assertFalse(PlotFollow.objects.exists())
+            finally:
+                alternate.close()
+                del connections[alias]
+                del connections.databases[alias]
+
+    def test_populated_inbox_and_pending_transaction_identity_survive_upgrade(self):
+        from dataclasses import asdict
+
+        from django.apps import apps
+
+        if not apps.is_installed("evennia_notices"):
+            self.skipTest("optional Inbox partner is absent")
+        from evennia_links.notices import NoticeContext
+        from evennia_notices.models import DeliveryReceipt, Notice, NoticeEvent, Recipient
+        from evennia_notices.services import _fingerprint
+        from evennia_plots import notices
+        from evennia_plots.integrations.notices import event_for
+
+        self.account.characters.add(self.char1)
+        old_target = [("evennia_plots", "0004_plotnoticereceipt")]
+        executor = MigrationExecutor(connection)
+        target = executor.loader.graph.leaf_nodes("evennia_plots")
+        executor.migrate(old_target)
+        try:
+            old = executor.loader.project_state(old_target).apps
+            Plot = old.get_model("evennia_plots", "PlotThread")
+            Owner = old.get_model("evennia_plots", "PlotOwner")
+            Thread = old.get_model("evennia_plots", "StoryThread")
+            SceneLink = old.get_model("evennia_plots", "ScenePlotLink")
+            OldReceipt = old.get_model("evennia_plots", "PlotNoticeReceipt")
+            plot = Plot.objects.create(plot_number=963, name="Existing plot", status="active")
+            owner = Owner.objects.create(plot=plot, character_id=self.char1.pk)
+            thread = Thread.objects.create(
+                plot=plot,
+                number=1,
+                title="Pending before upgrade",
+                status="requested",
+                created_by_id=self.char2.pk,
+            )
+            scene_link = SceneLink.objects.create(thread=plot, scene_id=76)
+            source = OldReceipt.objects.create(
+                plot=plot,
+                thread=thread,
+                owner=owner,
+                kind="request",
+                actor_id=self.char2.pk,
+                character_id=self.char1.pk,
+                event_key=f"plot-request-{thread.pk}-{owner.pk}",
+            )
+            # The old Inbox acknowledged this event while the source missed
+            # its final state write. Upgrade must preserve both identities.
+            event = event_for(
+                PlotNoticeReceipt(
+                    plot_id=plot.pk,
+                    thread_id=thread.pk,
+                    owner_id=owner.pk,
+                    kind="request",
+                    actor_id=self.char2.pk,
+                    character_id=self.char1.pk,
+                    occurred_at=source.occurred_at,
+                )
+            )
+            recipient = Recipient.objects.create(character=self.char1)
+            envelope = Notice.objects.create(recipient=recipient, source="plots")
+            constituent = NoticeEvent.objects.create(notice=envelope, **asdict(event))
+            delivery = DeliveryReceipt.objects.create(
+                recipient=recipient,
+                source="plots",
+                event_id=event.event_id,
+                stored_event=constituent,
+                fingerprint=_fingerprint(event),
+                disposition="retained",
+            )
+        finally:
+            MigrationExecutor(connection).migrate(target)
+
+        from evennia_plots.models import PlotActivity, ScenePlotLink
+
+        row = PlotNoticeReceipt.objects.get(pk=source.pk)
+        self.assertEqual(row.event_key, delivery.event_id)
+        self.assertEqual(row.state, PlotNoticeReceipt.State.PENDING)
+        self.assertEqual(ScenePlotLink.objects.get(pk=scene_link.pk).scene_id, 76)
+        self.assertFalse(PlotActivity.objects.exists())
+        with override_settings(
+            LINKS_NOTICE_SOURCES={"plots": "evennia_plots.integrations.notices.PlotNoticeSource"},
+            NOTICES_ENABLED=True,
+        ):
+            notices.prepare(NoticeContext(self.account, self.char1))
+        row.refresh_from_db()
+        delivery.refresh_from_db()
+        self.assertEqual(row.state, PlotNoticeReceipt.State.INBOX)
+        self.assertEqual(delivery.fingerprint, _fingerprint(event))
+        self.assertEqual(delivery.transfer_id, row.event_key)
+        self.assertEqual(delivery.stored_event_id, constituent.pk)
+        self.assertEqual(DeliveryReceipt.objects.count(), 1)

@@ -57,19 +57,14 @@ def _on_plot_thread_concluded(sender, thread, concluded_by=None, **kwargs):
             contrib sends one.
     """
     try:
-        from evennia_lore.models import LoreEntry
         from evennia_lore.notices import file_staff_review, notify
+        from evennia_lore.plot_links import sealed_linked_entries
 
-        sealed = list(
-            LoreEntry.objects.filter(plot_links__thread_id=thread.pk)
-            .exclude(sealed_notes="")
-            .order_by("entry_number")
-            .distinct()
-        )
+        recipient = concluded_by or getattr(thread, "creator", None)
+        sealed = sealed_linked_entries(thread, recipient)
         if not sealed:
             return
         numbers = ", ".join(f"#{entry.entry_number}" for entry in sealed)
-        recipient = concluded_by or getattr(thread, "creator", None)
         if recipient is not None:
             notify(
                 recipient,

@@ -98,19 +98,47 @@ class PlotNoticeSeams(EvenniaCommandTest):
         self.assertContains(
             inbox.inbox(self.request(self.account2, self.char2)).render(), "was accepted"
         )
-        [item] = project(NoticeContext(self.account, self.char1), source="plots")
-        detail = inbox.detail(request, item.notice.public_ref).render()
+        kind = PlotNoticeReceipt.Kind
+        items = project(NoticeContext(self.account, self.char1), source="plots")
+        self.assertEqual(len(items), 2)
+        by_kind = {}
+        for item in items:
+            [event] = item.events
+            by_kind[event.payload["kind"]] = (item.notice.public_ref, event.routine_grouped)
+        self.assertEqual(set(by_kind), {kind.REQUEST, kind.FOLLOW})
+        request_ref, request_grouped = by_kind[kind.REQUEST]
+        follow_ref, follow_grouped = by_kind[kind.FOLLOW]
+        self.assertFalse(request_grouped)
+        self.assertTrue(follow_grouped)
+        detail = inbox.detail(request, request_ref).render()
         self.assertContains(detail, f"+thread {command.ref}")
+        follow_detail = inbox.detail(request, follow_ref).render()
+        self.assertContains(follow_detail, "Thread accepted")
+        self.assertContains(follow_detail, f"+thread {web.ref}")
+
         alt = create_object(Character, key="Alternate plot reader", nohome=True)
         self.account.characters.add(alt)
         for character in (None, alt):
             wrong = self.request(self.account, character)
             self.assertNotContains(inbox.inbox(wrong).render(), "ready for review")
-            with self.assertRaises(Http404):
-                inbox.detail(wrong, item.notice.public_ref)
-        threads = PlotNoticeReceipt.objects.filter(plot=plot)
-        self.assertEqual(threads.count(), 3)
-        self.assertEqual(DeliveryReceipt.objects.filter(source="plots").count(), 3)
+            for ref in (request_ref, follow_ref):
+                with self.assertRaises(Http404):
+                    inbox.detail(wrong, ref)
+
+        receipts = PlotNoticeReceipt.objects.filter(plot=plot)
+        self.assertCountEqual(
+            receipts.values_list("kind", "character_id", "thread_id"),
+            [
+                (kind.REQUEST, self.char1.pk, command.pk),
+                (kind.REQUEST, self.char1.pk, web.pk),
+                (kind.ACCEPT, self.char2.pk, web.pk),
+                (kind.FOLLOW, self.char1.pk, web.pk),
+            ],
+        )
+        self.assertCountEqual(
+            DeliveryReceipt.objects.filter(source="plots").values_list("event_id", flat=True),
+            receipts.values_list("event_key", flat=True),
+        )
 
     def test_demo_is_private_repeat_safe_and_visible_only_to_opted_in_character(self):
         session = Mock(logged_in=True)

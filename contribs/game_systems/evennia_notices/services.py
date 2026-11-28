@@ -12,7 +12,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db import IntegrityError, OperationalError, transaction
-from django.db.models import F, Q
+from django.db.models import Exists, F, OuterRef, Q
 from django.urls import NoReverseMatch, reverse
 from django.utils import timezone
 from evennia.accounts.models import AccountDB
@@ -24,6 +24,7 @@ from evennia_links.notices import (
     RouteResult,
     StoredEvent,
     SubjectRef,
+    authorize_context,
     connected_contexts,
     evaluate,
     normalize_rendered,
@@ -44,6 +45,8 @@ from .models import (
 )
 
 logger = logging.getLogger("evennia")
+SUPPORTS_ROUTINE_GROUPS = True
+_ROUTINE_GROUP_WINDOW = timedelta(minutes=5)
 
 
 class RetryRouting(Exception):
@@ -151,6 +154,28 @@ def effective_mode(account, source, outstanding=False):
     if outstanding:
         return "immediate" if choice is None or choice == "immediate" else "summary"
     return choice or "summary"
+
+
+def _group_envelope(owner, source, key, now):
+    window = owner.routine_groups.filter(source=source, key=key).first()
+    is_first = window is None or window.expires_at <= now
+    envelope = None if is_first else window.envelope
+    if envelope is None or envelope.retired_at is not None:
+        envelope = Notice.objects.create(recipient=owner, source=source)
+        if is_first:
+            owner.routine_groups.update_or_create(
+                source=source,
+                key=key,
+                defaults={
+                    "opened_at": now,
+                    "expires_at": now + _ROUTINE_GROUP_WINDOW,
+                    "envelope": envelope,
+                },
+            )
+        else:
+            window.envelope = envelope
+            window.save(update_fields=["envelope"])
+    return envelope, is_first
 
 
 def route(recipient, *, source, event, context=None, transfer_id=None):
@@ -277,18 +302,34 @@ def route(recipient, *, source, event, context=None, transfer_id=None):
                         retired_at__isnull=True,
                         is_compacted=False,
                     ).exclude(events__inactive_at__isnull=True).update(retired_at=timezone.now())
-                for collision_attempt in range(3):
-                    try:
-                        with transaction.atomic():
-                            envelope = Notice.objects.create(
-                                recipient=owner,
-                                source=source,
-                                replacement_key=event.replacement_key,
-                            )
-                        break
-                    except IntegrityError:
-                        if collision_attempt == 2:
-                            raise
+                key = None
+                group_key = getattr(adapter, "routine_group_key", None)
+                if not event.action_kind and not event.replacement_key and group_key:
+                    key = group_key(stored)
+                    if key is not None and (not isinstance(key, str) or not 0 < len(key) <= 128):
+                        raise RetryRouting
+                is_first = True
+                if key is not None:
+                    if not any(
+                        outcome.status == "visible"
+                        for aid, (outcome, _, _) in viewer_outcomes.items()
+                        if aid not in viewer_suppressed
+                    ):
+                        raise RetryRouting
+                    envelope, is_first = _group_envelope(owner, source, key, timezone.now())
+                else:
+                    for collision_attempt in range(3):
+                        try:
+                            with transaction.atomic():
+                                envelope = Notice.objects.create(
+                                    recipient=owner,
+                                    source=source,
+                                    replacement_key=event.replacement_key,
+                                )
+                            break
+                        except IntegrityError:
+                            if collision_attempt == 2:
+                                raise
                 row = NoticeEvent.objects.create(
                     notice=envelope,
                     event_id=event.event_id,
@@ -298,15 +339,25 @@ def route(recipient, *, source, event, context=None, transfer_id=None):
                     actors=[asdict(a) for a in event.actors],
                     payload=event.payload,
                     action_kind=event.action_kind,
+                    routine_grouped=key is not None,
                 )
-                if transfer_id is None and any(
-                    o.status == "visible" and mode == "immediate"
-                    for aid, (o, _, mode) in viewer_outcomes.items()
-                    if aid not in viewer_suppressed
+                if (
+                    is_first
+                    and transfer_id is None
+                    and any(
+                        o.status == "visible" and mode == "immediate"
+                        for aid, (o, _, mode) in viewer_outcomes.items()
+                        if aid not in viewer_suppressed
+                    )
                 ):
                     row.hint_attempted_at = timezone.now()
                     row.save(update_fields=["hint_attempted_at"])
-                    transaction.on_commit(lambda: _immediate(recipient, source, event.event_id))
+                    if key is None:
+                        transaction.on_commit(lambda: _immediate(recipient, source, event.event_id))
+                    else:
+                        transaction.on_commit(
+                            lambda: _grouped_immediate(recipient, source, row.pk), robust=True
+                        )
                 _compact_locked(owner)
                 Recipient.objects.filter(pk=owner.pk).update(revision=F("revision") + 1)
             receipt = DeliveryReceipt.objects.create(
@@ -391,15 +442,65 @@ def project(
         )
     elif status == "pending":
         envelopes = envelopes.filter(events__action_kind__isnull=False)
+    legacy_rows = NoticeEvent.objects.filter(notice_id=OuterRef("pk"), routine_grouped=False)
+    if status == "history":
+        legacy_rows = legacy_rows.filter(
+            Q(notice__retired_at__isnull=False)
+            | Q(read_at__isnull=False)
+            | Q(cleared_at__isnull=False)
+            | Q(inactive_at__isnull=False)
+        )
+    elif status not in {"all"}:
+        legacy_rows = legacy_rows.filter(inactive_at__isnull=True, cleared_at__isnull=True)
+        if status == "pending":
+            legacy_rows = legacy_rows.filter(action_kind__isnull=False)
+    envelopes = envelopes.annotate(legacy_cursor=Exists(legacy_rows)).distinct()
+
+    def after(query, row):
+        return query.filter(
+            Q(created_at__gt=row.created_at) | Q(created_at=row.created_at, pk__gt=row.pk)
+        )
+
     if cursor:
         previous = envelopes.filter(public_ref=cursor).first()
-        if previous is None:
-            return []
-        envelopes = envelopes.filter(
-            Q(created_at__gt=previous.created_at)
-            | Q(created_at=previous.created_at, pk__gt=previous.pk)
-        )
-    candidates = list(envelopes.distinct()[:page_size]) if page_size else list(envelopes.distinct())
+        if previous is None or (
+            not previous.legacy_cursor
+            and not _project_rows([previous], context, status, False, event_ids)
+        ):
+            return ProjectionPage()
+        envelopes = after(envelopes, previous)
+    if not page_size:
+        return _project_rows(list(envelopes), context, status, render, event_ids)
+
+    result = ProjectionPage()
+    counted = []
+    grouped_contributed = False
+    while True:
+        candidates = list(envelopes[:page_size])
+        if not candidates:
+            return result
+        projected = {
+            item.notice.pk: item
+            for item in _project_rows(candidates, context, status, render, event_ids)
+        }
+        for candidate in candidates:
+            item = projected.get(candidate.pk)
+            if not candidate.legacy_cursor and item is None:
+                continue
+            if len(counted) == page_size:
+                result.next_cursor = counted[-1].public_ref
+                return result
+            counted.append(candidate)
+            if item is not None:
+                result.append(item)
+                grouped_contributed |= any(row.routine_grouped for row in item.events)
+        if len(counted) == page_size and not grouped_contributed:
+            result.next_cursor = counted[-1].public_ref
+            return result
+        envelopes = after(envelopes, candidates[-1])
+
+
+def _project_rows(candidates, context, status, render, event_ids):
     ids = [row.pk for row in candidates]
     rows_query = NoticeEvent.objects.filter(notice_id__in=ids)
     if event_ids is not None:
@@ -437,10 +538,10 @@ def project(
             continue
         grouped.setdefault(row.notice_id, []).append(row)
     result = ProjectionPage()
-    result.next_cursor = (
-        candidates[-1].public_ref if page_size and len(candidates) == page_size else None
-    )
-    for batch in grouped.values():
+    for candidate in candidates:
+        batch = grouped.get(candidate.pk)
+        if not batch:
+            continue
         envelope = batch[0].notice
         adapter = registry[envelope.source]
         try:
@@ -529,7 +630,7 @@ def set_preference(context, source, mode):
     return _retry(change)
 
 
-def _compact_locked(owner):
+def _compact_locked(owner, now=None):
     limit = getattr(settings, "NOTICES_ROUTINE_LIMIT", 500)
     candidates = list(
         owner.notices.filter(
@@ -545,7 +646,14 @@ def _compact_locked(owner):
     if len(candidates) <= limit:
         return 0
     groups = {}
+    protected = set(
+        owner.routine_groups.filter(expires_at__gt=now or timezone.now())
+        .exclude(envelope=None)
+        .values_list("envelope_id", flat=True)
+    )
     for row in candidates:
+        if row.pk in protected:
+            continue
         # An envelope containing a potential obligation is never compacted.
         if row.events.filter(action_kind__isnull=False, inactive_at__isnull=True).exists():
             continue
@@ -595,6 +703,30 @@ def _immediate(recipient, source, event_id):
                     context.session.msg(f"{item.text}\nUse +notices to read or manage this alert.")
     except Exception:
         logger.warning("Notice immediate hint failed; durable inbox retained")
+
+
+def _grouped_immediate(recipient, source, row_id):
+    """Attempt each authorized exact-character session once, after reprojection."""
+    seen = set()
+    for context in connected_contexts(recipient):
+        session = context.session
+        if id(session) in seen:
+            continue
+        seen.add(id(session))
+        try:
+            items = project(context, event_ids=[row_id], source=source, page_size=None)
+            for item in items:
+                if (
+                    effective_mode(context.account, source) == "immediate"
+                    and authorize_context(context)
+                    and getattr(settings, "NOTICES_ENABLED", True)
+                    and session.logged_in
+                    and session.get_account() == context.account
+                    and session.get_puppet() == context.character
+                ):
+                    session.msg(f"{item.text}\nUse +notices to read or manage this alert.")
+        except Exception:
+            logger.warning("Grouped notice hint failed on one connection; durable inbox retained")
 
 
 def summarize(context):
@@ -669,7 +801,8 @@ def maintain(now=None):
                         row.delete()
                         removed += 1
             Notice.objects.filter(recipient=owner, events__isnull=True).delete()
-            compacted += _compact_locked(owner)
+            owner.routine_groups.filter(expires_at__lte=now).delete()
+            compacted += _compact_locked(owner, now)
     return {"removed": removed, "compacted": compacted}
 
 

@@ -52,6 +52,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A portal room's active scenes and upcoming events can be reached from the live map by
   mouse and keyboard (#225).
+- A room chosen from the room list is centred once its panel has opened (#226).
 - An unanchored standalone plane (a staff-built city) and a world stack now portal to any
   other world stack, so overworld → city → interior and back works by clicking. Floors of
   one stack still never count as portals.

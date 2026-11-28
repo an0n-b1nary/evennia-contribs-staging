@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
 from django.contrib import admin
+from django.contrib.admin.utils import unquote
 
+from evennia_plots.follows import reconcile
 from evennia_plots.models import (
     PlotArc,
     PlotBoardLink,
@@ -17,6 +19,7 @@ from evennia_plots.models import (
     StoryThreadAnswerVersion,
     StoryThreadInterest,
     ThreadLink,
+    with_plot_writer,
 )
 
 
@@ -90,8 +93,28 @@ class PlotTagAdmin(admin.ModelAdmin):
     readonly_fields = ["created_at"]  # noqa: RUF012
 
 
+class PlotWriterAdmin(admin.ModelAdmin):
+    """Reserve the parent before Django reads the model or any inline forms."""
+
+    def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
+        render = super().changeform_view
+        if request.method != "POST" or object_id is None:
+            return render(request, object_id, form_url, extra_context)
+        obj = self.get_object(request, unquote(object_id))
+        if obj is None:
+            return render(request, object_id, form_url, extra_context)
+        plot_id = obj.pk if isinstance(obj, PlotThread) else obj.plot_id
+
+        def write(plot):
+            response = render(request, object_id, form_url, extra_context)
+            reconcile(plot if isinstance(obj, StoryThread) else PlotThread.objects.get(pk=plot.pk))
+            return response
+
+        return with_plot_writer(plot_id, write)
+
+
 @admin.register(PlotThread)
-class PlotThreadAdmin(admin.ModelAdmin):
+class PlotThreadAdmin(PlotWriterAdmin):
     list_display = [  # noqa: RUF012
         "plot_number",
         "name",
@@ -197,7 +220,7 @@ class StoryThreadInterestInline(admin.TabularInline):
 
 
 @admin.register(StoryThread)
-class StoryThreadAdmin(admin.ModelAdmin):
+class StoryThreadAdmin(PlotWriterAdmin):
     """Threads. Staff may read sealed answers here, as in game and on the web."""
 
     list_display = ["__str__", "plot", "status", "is_held", "created_by_name", "updated_at"]  # noqa: RUF012

@@ -6,9 +6,11 @@ from datetime import timedelta
 from unittest.mock import Mock, patch
 
 from django.test import override_settings
+from django.utils import timezone
+from evennia.utils.test_resources import EvenniaTest
 
 from evennia_links.ignoring import ignore_mode_requested, notify_ignore_policy_changing
-from evennia_links.notices import ActorRef, Evaluation, NoticeContext, RenderedNotice
+from evennia_links.notices import ActorRef, Evaluation, NoticeContext, NoticeEvent, RenderedNotice
 from evennia_notices.models import DeliveryReceipt, Notice
 from evennia_notices.models import NoticeEvent as Stored
 from evennia_notices.services import maintain, mutate, project, route, set_preference
@@ -291,3 +293,40 @@ class ReviewRepairs(ServicesTests):
             with self.assertRaises(ValueError):
                 mutate(self.context, "", operation)
         self.assertIsNone(Stored.objects.get().read_at)
+
+
+def _runtime_visibility(self, events, context):
+    return {
+        event.event_id: Evaluation("hidden" if event.event_id.startswith("hidden") else "visible")
+        for event in events
+    }
+
+
+class GroupedCursorRepairs(EvenniaTest):
+    def test_denied_follow_groups_and_revoked_cursors_are_navigation_neutral(self):
+        from .test_services import ROUTINE_SOURCES, RoutineSource
+
+        context = NoticeContext(self.account, self.char1)
+        self.account.characters.add(self.char1)
+        with override_settings(LINKS_NOTICE_SOURCES=ROUTINE_SOURCES):
+            for i in range(4):
+                route(
+                    self.account,
+                    source="test",
+                    event=NoticeEvent(
+                        f"hidden-{i}", timezone.now(), payload={"group": f"group-{i}"}
+                    ),
+                )
+            route(
+                self.account,
+                source="test",
+                event=NoticeEvent("visible", timezone.now(), payload={"group": "visible-group"}),
+            )
+            original = project(context, page_size=1)
+            cursor = original.next_cursor
+            self.assertIsNotNone(cursor)
+            with patch.object(RoutineSource, "evaluate", _runtime_visibility):
+                page = project(context, page_size=1)
+                self.assertEqual([item.text for item in page], ["visible"])
+                self.assertIsNone(page.next_cursor)
+                self.assertFalse(project(context, cursor=cursor, page_size=1))

@@ -68,6 +68,26 @@ class Notice(models.Model):
         indexes: ClassVar = [models.Index(fields=("recipient", "retired_at", "source"))]
 
 
+class RoutineGroupWindow(models.Model):
+    """Fixed routing window whose lifetime is independent of the current envelope."""
+
+    recipient = models.ForeignKey(
+        Recipient, on_delete=models.CASCADE, related_name="routine_groups"
+    )
+    source = models.CharField(max_length=64)
+    key = models.CharField(max_length=128)
+    opened_at = models.DateTimeField()
+    expires_at = models.DateTimeField(db_index=True)
+    envelope = models.ForeignKey(Notice, null=True, on_delete=models.SET_NULL)
+
+    class Meta:
+        constraints: ClassVar = [
+            models.UniqueConstraint(
+                fields=("recipient", "source", "key"), name="notices_routine_group_key"
+            )
+        ]
+
+
 class NoticeEvent(models.Model):
     """Recheckable source data with independent acknowledgement and history clocks."""
 
@@ -84,6 +104,7 @@ class NoticeEvent(models.Model):
     inactive_at = models.DateTimeField(null=True, blank=True)
     inactive_reason = models.CharField(max_length=32, blank=True, default="")
     hint_attempted_at = models.DateTimeField(null=True, blank=True)
+    routine_grouped = models.BooleanField(default=False)
 
     class Meta:
         indexes: ClassVar = [models.Index(fields=("notice", "inactive_at", "read_at"))]

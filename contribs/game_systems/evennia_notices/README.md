@@ -68,3 +68,7 @@ subscribing account. The `social-pages` source alerts the exact character that
 received an offline page. Payout queues retain their own delivery.
 The reference game's `+sandbox/notices` is an explicit self opt-in to labelled
 synthetic examples; confirm/decline commands simulate an offer for that player.
+
+## Routine activity windows
+
+A source can opt routine events into fixed five-minute windows through `routine_group_key(event)`. Preserve distinct event identities and omit a replacement key. Each event keeps its own visibility and acknowledgement, and only the first retained event can trigger a connected hint. Apply migration 0002 when upgrading.

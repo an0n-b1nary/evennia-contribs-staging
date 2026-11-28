@@ -45,6 +45,7 @@ from datetime import timedelta
 from decimal import Decimal
 from time import sleep
 
+from django.core.exceptions import PermissionDenied
 from django.core.validators import MinValueValidator
 from django.db import OperationalError, connection, models, transaction
 from django.db.models import F, Max, Q
@@ -57,13 +58,22 @@ from evennia_plots.permissions import is_plot_staff
 
 def with_plot_writer(plot_id, write):
     """Run a source mutation under the same parent-first writer guard."""
+    return with_plot_writers((plot_id,), lambda plots: write(plots[plot_id]))
+
+
+def with_plot_writers(plot_ids, write):
+    """Reserve the SQLite writer, then acquire the full set of parents in PK order."""
+    plot_ids = sorted(set(plot_ids))
     for attempt in range(3):
         try:
             with transaction.atomic():
                 plots = PlotThread.objects
                 if connection.vendor == "sqlite":
-                    plots.filter(pk=plot_id).update(status=F("status"))
-                return write(plots.select_for_update().get(pk=plot_id))
+                    plots.filter(pk__in=plot_ids).update(status=F("status"))
+                locked = {
+                    plot_id: plots.select_for_update().get(pk=plot_id) for plot_id in plot_ids
+                }
+                return write(locked)
         except OperationalError as exc:
             if connection.vendor != "sqlite" or "locked" not in str(exc).lower() or attempt == 2:
                 raise
@@ -539,57 +549,94 @@ class PlotThread(models.Model):
         self.save(update_fields=["status"])
         plot_signals.plot_thread_activated.send(sender=type(self), thread=self)
 
-    def conclude(self, concluded_by=None):
-        """Transition to CONCLUDED, compute bonus XP, and fire the signal.
+    def conclude(self, concluded_by=None, *, authorize=None):
+        """Conclude the plot or return its XP award if already concluded."""
+        bonus, _ = self._conclude(concluded_by, authorize, allow_repeat=True)
+        return bonus
 
-        Args:
-            concluded_by: ObjectDB character who concluded the thread (optional).
+    def conclude_with_checklist(self, concluded_by=None, *, authorize=None):
+        """Transition the plot and return the committed XP award and its criteria."""
+        return self._conclude(concluded_by, authorize)
 
-        Returns:
-            int: The computed bonus XP (0–5).
-        """  # noqa: RUF002
+    def _conclude(self, concluded_by, authorize, *, allow_repeat=False):
+        def write(plot):
+            if authorize is not None and not authorize(plot):
+                raise PermissionDenied("Only the plot's owners (or staff) can conclude it.")
+            if allow_repeat and plot.status == self.Status.CONCLUDED:
+                self.status = plot.status
+                self.concluded_at = plot.concluded_at
+                self.bonus_xp_computed = plot.bonus_xp_computed
+                return plot.bonus_xp_computed, []
+            return self._conclude_locked(plot, concluded_by)
+
         try:
-            return with_plot_writer(self.pk, lambda plot: self._conclude_locked(plot, concluded_by))
+            return with_plot_writer(self.pk, write)
         except Exception:
             self.refresh_from_db()
             raise
 
     def _conclude_locked(self, plot, concluded_by):
-        bonus = plot._compute_bonus_xp()
-        self.bonus_xp_computed = bonus
-        self.status = self.Status.CONCLUDED
-        self.concluded_at = timezone.now()
+        from evennia_plots.activity import Kind, occurrence, stage
+
+        if plot.status not in (self.Status.ACTIVE, self.Status.PROPOSED):
+            raise ValueError(f"Plot #{plot.plot_number} is already {plot.get_status_display()}.")
+        checklist = plot._bonus_xp_checklist()
+        bonus = sum(points for points, _ in checklist)
+        self.bonus_xp_computed = plot.bonus_xp_computed = bonus
+        self.status = plot.status = self.Status.CONCLUDED
+        self.concluded_at = plot.concluded_at = timezone.now()
         self.save(update_fields=["status", "concluded_at", "bonus_xp_computed"])
-        plot._close_story_threads_locked()
+        _, closed = plot._close_story_threads_locked(concluded_by)
+        stage(occurrence(Kind.CONCLUDED, plot, concluded_by), *closed)
         plot_signals.plot_thread_concluded.send(
             sender=type(self), thread=self, bonus_xp=bonus, concluded_by=concluded_by
         )
-        return bonus
+        return bonus, checklist
 
-    def archive(self):
+    def archive(self, archived_by=None, *, authorize=None):
         """Transition to ARCHIVED (no bonus)."""
+
+        def write(plot):
+            if authorize is not None and not authorize(plot):
+                raise PermissionDenied("Only staff can archive plots.")
+            self._archive_locked(plot, archived_by)
+
         try:
-            with_plot_writer(self.pk, self._archive_locked)
+            with_plot_writer(self.pk, write)
         except Exception:
             self.refresh_from_db()
             raise
 
-    def _archive_locked(self, plot):
-        self.status = self.Status.ARCHIVED
-        self.archived_at = timezone.now()
+    def _archive_locked(self, plot, actor):
+        from evennia_plots.activity import Kind, occurrence, stage
+
+        if plot.status == self.Status.ARCHIVED:
+            raise ValueError(f"Plot #{plot.plot_number} is already archived.")
+        self.status = plot.status = self.Status.ARCHIVED
+        self.archived_at = plot.archived_at = timezone.now()
         self.save(update_fields=["status", "archived_at"])
-        plot._close_story_threads_locked()
+        _, closed = plot._close_story_threads_locked(actor)
+        stage(occurrence(Kind.ARCHIVED, plot, actor), *closed)
         plot_signals.plot_thread_archived.send(sender=type(self), thread=self)
 
     def close_story_threads(self):
         """Close open and requested threads, returning their respective counts."""
-        return with_plot_writer(self.pk, lambda plot: plot._close_story_threads_locked())
+        from evennia_plots.activity import stage
 
-    def _close_story_threads_locked(self):
+        def write(plot):
+            counts, closed = plot._close_story_threads_locked()
+            stage(*closed)
+            return counts
+
+        return with_plot_writer(self.pk, write)
+
+    def _close_story_threads_locked(self, actor=None):
+        from evennia_plots.activity import Kind, enabled, occurrence
+
         now = timezone.now()
-        loose = self.story_threads.filter(status=StoryThread.Status.OPEN).update(
-            status=StoryThread.Status.LOOSE_END, updated_at=now
-        )
+        open_threads = self.story_threads.filter(status=StoryThread.Status.OPEN)
+        threads = list(open_threads) if enabled() else []
+        loose = open_threads.update(status=StoryThread.Status.LOOSE_END, updated_at=now)
         declined = self.story_threads.filter(status=StoryThread.Status.REQUESTED).update(
             status=StoryThread.Status.DECLINED,
             decline_reason="The plot ended before this request was answered.",
@@ -597,14 +644,21 @@ class PlotThread(models.Model):
             decided_by_name="",
             updated_at=now,
         )
-        return loose, declined
+        for thread in threads:
+            thread.plot = self
+            thread.status = StoryThread.Status.LOOSE_END
+        return (loose, declined), [occurrence(Kind.CLOSED, self, actor, thread=t) for t in threads]
 
     # ------------------------------------------------------------------
     # Bonus XP
     # ------------------------------------------------------------------
 
     def _compute_bonus_xp(self):
-        """Evaluate the three-item bonus checklist and return the total (0–5).
+        """Return the sum of qualifying XP criteria."""
+        return sum(points for points, _ in self._bonus_xp_checklist())
+
+    def _bonus_xp_checklist(self):
+        """Return the three possible XP criteria that qualified.
 
         Checklist:
 
@@ -612,22 +666,35 @@ class PlotThread(models.Model):
         - +1  Thread has 2 or more linked scenes.
         - +1  Thread has at least one PlotBoardLink with is_ic_post=True.
 
-        Returns:
-            int: Total bonus XP (0–5).
-        """  # noqa: RUF002
-        total = 0
-        if self.calendar_links.filter(advance_notice_met=True).exists():
-            total += 3
-        if self.scene_links.count() >= 2:
-            total += 1
+        """
+        checklist = []
+        scopes = self.story_threads.exclude(status__in=("requested", "declined"))
+        if (
+            self.calendar_links.filter(advance_notice_met=True).exists()
+            or StoryCalendarLink.objects.filter(
+                story_thread__in=scopes, advance_notice_met=True
+            ).exists()
+        ):
+            checklist.append((3, "calendar event with 1+ week advance notice"))
+        scene_ids = self.scene_links.values_list("scene_id", flat=True).order_by()
+        scoped_scene_ids = (
+            StorySceneLink.objects.filter(story_thread__in=scopes)
+            .values_list("scene_id", flat=True)
+            .order_by()
+        )
+        if len(list(scene_ids.union(scoped_scene_ids)[:2])) >= 2:
+            checklist.append((1, "multiple linked scenes"))
         from evennia_links.collect import collect_dicts
 
         content = collect_dicts(plot_signals.collect_thread_content, sender=type(self), thread=self)
-        if self.board_links.filter(is_ic_post=True).exists() or any(
-            value is True for value in content.values()
+        if (
+            self.board_links.filter(is_ic_post=True).exists()
+            or StoryBoardLink.objects.filter(story_thread__in=scopes, is_ic_post=True).exists()
         ):
-            total += 1
-        return total
+            checklist.append((1, "linked cutscene post"))
+        elif any(value is True for value in content.values()):
+            checklist.append((1, "linked creative contribution"))
+        return checklist
 
     @property
     def bonus_xp_should_award(self):
@@ -735,7 +802,16 @@ class PlotThread(models.Model):
             return False
         return self.is_participant(character) or is_plot_staff(character)
 
-    def edit(self, editor, name=None, description=None, privacy=None, thread_policy=None):
+    def edit(
+        self,
+        editor,
+        name=None,
+        description=None,
+        privacy=None,
+        thread_policy=None,
+        *,
+        authorize=None,
+    ):
         """Update editable fields and fire plot_thread_edited.
 
         Args:
@@ -745,22 +821,34 @@ class PlotThread(models.Model):
             privacy: New privacy value, or None to leave unchanged.
             thread_policy: New thread policy, or None to leave unchanged.
         """
-        update_fields = []
-        if name is not None:
-            self.name = name
-            update_fields.append("name")
-        if description is not None:
-            self.description = description
-            update_fields.append("description")
-        if privacy is not None:
-            self.privacy = privacy
-            update_fields.append("privacy")
-        if thread_policy is not None:
-            self.thread_policy = thread_policy
-            update_fields.append("thread_policy")
-        if update_fields:
-            self.save(update_fields=update_fields)
-        plot_signals.plot_thread_edited.send(sender=type(self), thread=self, editor=editor)
+        from evennia_plots.follows import reconcile
+
+        changes = {
+            field: value
+            for field, value in {
+                "name": name,
+                "description": description,
+                "privacy": privacy,
+                "thread_policy": thread_policy,
+            }.items()
+            if value is not None
+        }
+
+        def write(current):
+            if authorize is not None:
+                authorize(current)
+            old_privacy = current.privacy
+            for field, value in changes.items():
+                setattr(current, field, value)
+            if changes:
+                current.save(update_fields=list(changes))
+            if old_privacy != current.privacy:
+                reconcile(current)
+            for field in changes:
+                setattr(self, field, getattr(current, field))
+            plot_signals.plot_thread_edited.send(sender=type(self), thread=self, editor=editor)
+
+        with_plot_writer(self.pk, write)
 
 
 # ---------------------------------------------------------------------------
@@ -1126,29 +1214,42 @@ class PlotUpdate(models.Model):
             The newly created PlotUpdate instance.
         """
         if isinstance(parent, PlotThread):
-            current_max = (
-                cls.objects.filter(thread=parent).aggregate(m=Max("block_number")).get("m") or 0
-            )
-            update = cls.objects.create(
-                thread=parent,
-                update_type=update_type,
-                content=content,
-                author=author,
-                author_name=author.key if author else "Unknown",
-                block_number=current_max + 1,
-            )
-        else:
-            current_max = (
-                cls.objects.filter(arc=parent).aggregate(m=Max("block_number")).get("m") or 0
-            )
-            update = cls.objects.create(
-                arc=parent,
-                update_type=update_type,
-                content=content,
-                author=author,
-                author_name=author.key if author else "Unknown",
-                block_number=current_max + 1,
-            )
+            from evennia_plots.activity import Kind, occurrence, stage
+
+            def write(plot):
+                if not plot.can_view(author) or not plot.can_update(author):
+                    if plot.status != plot.Status.ACTIVE:
+                        raise PermissionDenied(
+                            f"Plot #{plot.plot_number} is {plot.get_status_display()} and not accepting updates."
+                        )
+                    raise PermissionDenied("You must be a participant or an owner to post updates.")
+                current_max = (
+                    cls.objects.filter(thread=plot).aggregate(m=Max("block_number"))["m"] or 0
+                )
+                update = cls.objects.create(
+                    thread=plot,
+                    update_type=update_type,
+                    content=content,
+                    author=author,
+                    author_name=author.key,
+                    block_number=current_max + 1,
+                )
+                kind = Kind.OOC if update_type == cls.UpdateType.OOC else Kind.IC
+                stage(occurrence(kind, plot, author, subject_id=update.pk))
+                plot_signals.plot_update_created.send(sender=cls, update=update)
+                return update
+
+            return with_plot_writer(parent.pk, write)
+
+        current_max = cls.objects.filter(arc=parent).aggregate(m=Max("block_number"))["m"] or 0
+        update = cls.objects.create(
+            arc=parent,
+            update_type=update_type,
+            content=content,
+            author=author,
+            author_name=author.key if author else "Unknown",
+            block_number=current_max + 1,
+        )
         plot_signals.plot_update_created.send(sender=cls, update=update)
         return update
 
@@ -1232,6 +1333,35 @@ class ThreadLink(models.Model):
         status = "accepted" if self.is_accepted else "pending"
         return f"{self.from_thread} —[{self.link_type}/{status}]→ {self.to_thread}"
 
+    @classmethod
+    def create_sequel(cls, sequel, predecessor, actor):
+        from evennia_plots.activity import Kind, occurrence, stage
+
+        if sequel.pk == predecessor.pk:
+            raise PermissionDenied("A plot cannot be a sequel to itself.")
+
+        def write(plots):
+            new, old = plots[sequel.pk], plots[predecessor.pk]
+            if not new.can_manage(actor) or not old.can_view(actor):
+                raise PermissionDenied("You cannot link those plots.")
+            if any(plot.status == PlotThread.Status.ARCHIVED for plot in (new, old)):
+                raise PermissionDenied("Archived plots cannot gain sequel links.")
+            link, created = cls.objects.get_or_create(
+                from_thread=new,
+                to_thread=old,
+                defaults={
+                    "link_type": cls.LinkType.SEQUEL,
+                    "created_by": actor,
+                    "created_by_name": actor.key,
+                    "is_accepted": True,
+                },
+            )
+            if created:
+                stage(occurrence(Kind.SEQUEL, old, actor, subject_id=link.pk))
+            return link, created
+
+        return with_plot_writers((sequel.pk, predecessor.pk), write)
+
     def accept(self, accepted_by=None):
         """Accept a pending related link and create the mirrored reverse link.
 
@@ -1297,32 +1427,28 @@ class ScenePlotLink(AbstractAuthoredLink):
         return f"Scene #{self.scene_id} ↔ PlotThread #{self.thread_id}"
 
     @classmethod
-    def create_link(cls, scene, thread, linked_by=None):
-        """Create a ScenePlotLink and fire scene_linked_to_thread.
+    def create_link(cls, scene, thread, linked_by=None, *, story_thread=None):
+        """Create a whole-plot or story-scoped link through the parent writer."""
+        from evennia_plots.linked_subjects import Kind, create_link
 
-        Accepts a Scene instance (so the signal carries the object) but stores
-        only scene.pk as the integer soft-reference. Idempotent via get_or_create;
-        the signal fires only on actual creation.
-
-        Args:
-            scene: Scene instance.
-            thread: PlotThread instance.
-            linked_by: ObjectDB character creating the link (optional).
-
-        Returns:
-            tuple: (ScenePlotLink instance, created bool)
-        """
-        from evennia_plots.signals import scene_linked_to_thread
-
-        link, created = super().create_link(scene.pk, thread, linked_by=linked_by)
-        if created:
-            scene_linked_to_thread.send(
+        legacy = super().create_link
+        return create_link(
+            Kind.SCENE,
+            scene,
+            thread,
+            linked_by,
+            story_thread,
+            legacy_create=lambda current, value, flags: legacy(
+                value.pk, current, linked_by=linked_by, **flags
+            ),
+            flags=lambda obj: {},
+            signal=lambda current, value: plot_signals.scene_linked_to_thread.send(
                 sender=cls,
-                thread=thread,
-                scene=scene,
+                thread=current,
+                scene=value,
                 linked_by=linked_by,
-            )
-        return link, created
+            ),
+        )
 
 
 class PlotCalendarLink(AbstractAuthoredLink):
@@ -1362,23 +1488,29 @@ class PlotCalendarLink(AbstractAuthoredLink):
         return f"PlotThread #{self.thread_id} ↔ CalendarEvent #{self.event_id}{notice}"
 
     @classmethod
-    def create_link(cls, thread, event, linked_by=None):
-        """Create a PlotCalendarLink, computing advance_notice_met at creation time.
+    def create_link(cls, thread, event, linked_by=None, *, story_thread=None):
+        """Create a whole-plot or story-scoped link through the parent writer."""
+        from evennia_plots.linked_subjects import Kind, create_link
 
-        Accepts a CalendarEvent instance (to read scheduled_time) but stores
-        only event.pk as the integer soft-reference.
-
-        Args:
-            thread: PlotThread instance.
-            event: CalendarEvent instance.
-            linked_by: ObjectDB character creating the link (optional).
-
-        Returns:
-            tuple: (PlotCalendarLink instance, created bool)
-        """
-        advance_notice_met = (event.scheduled_time - timezone.now()) >= timedelta(days=7)
-        return super().create_link(
-            thread, event.pk, linked_by=linked_by, advance_notice_met=advance_notice_met
+        legacy = super().create_link
+        return create_link(
+            Kind.EVENT,
+            event,
+            thread,
+            linked_by,
+            story_thread,
+            legacy_create=lambda current, value, flags: legacy(
+                current, value.pk, linked_by=linked_by, **flags
+            ),
+            flags=lambda obj: {
+                "advance_notice_met": obj.scheduled_time - timezone.now() >= timedelta(days=7)
+            },
+            signal=lambda current, value: plot_signals.event_linked_to_thread.send(
+                sender=cls,
+                thread=current,
+                event=value,
+                linked_by=linked_by,
+            ),
         )
 
 
@@ -1419,22 +1551,69 @@ class PlotBoardLink(AbstractAuthoredLink):
         return f"PlotThread #{self.thread_id} ↔ Post #{self.post_id}"
 
     @classmethod
-    def create_link(cls, thread, post, linked_by=None):
-        """Create a PlotBoardLink, capturing is_ic_post at creation time.
+    def create_link(cls, thread, post, linked_by=None, *, story_thread=None):
+        """Create a whole-plot or story-scoped link through the parent writer."""
+        from evennia_plots.linked_subjects import Kind, create_link
 
-        Accepts a Post instance (to read board.board_type) but stores only
-        post.pk as the integer soft-reference. Idempotent via get_or_create.
+        legacy = super().create_link
+        return create_link(
+            Kind.POST,
+            post,
+            thread,
+            linked_by,
+            story_thread,
+            legacy_create=lambda current, value, flags: legacy(
+                current, value.pk, linked_by=linked_by, **flags
+            ),
+            flags=lambda obj: {"is_ic_post": obj.board.board_type == "ic"},
+            signal=lambda current, value: plot_signals.post_linked_to_thread.send(
+                sender=cls,
+                thread=current,
+                post=value,
+                linked_by=linked_by,
+            ),
+        )
 
-        Args:
-            thread: PlotThread instance.
-            post: Post instance.
-            linked_by: ObjectDB character creating the link (optional).
 
-        Returns:
-            tuple: (PlotBoardLink instance, created bool)
-        """
-        is_ic_post = post.board.board_type == "ic"
-        return super().create_link(thread, post.pk, linked_by=linked_by, is_ic_post=is_ic_post)
+class StorySceneLink(AbstractAuthoredLink):
+    """A linked scene whose visibility is bounded by a story thread."""
+
+    story_thread = models.ForeignKey(
+        StoryThread, on_delete=models.CASCADE, related_name="scene_links"
+    )
+    scene_id = models.PositiveBigIntegerField(db_index=True)
+    link_fields = ("story_thread", "scene_id")
+
+    class Meta(AbstractAuthoredLink.Meta):
+        unique_together = [("story_thread", "scene_id")]  # noqa: RUF012
+
+
+class StoryBoardLink(AbstractAuthoredLink):
+    """A linked board post whose visibility is bounded by a story thread."""
+
+    story_thread = models.ForeignKey(
+        StoryThread, on_delete=models.CASCADE, related_name="board_links"
+    )
+    post_id = models.PositiveBigIntegerField(db_index=True)
+    is_ic_post = models.BooleanField(default=False)
+    link_fields = ("story_thread", "post_id")
+
+    class Meta(AbstractAuthoredLink.Meta):
+        unique_together = [("story_thread", "post_id")]  # noqa: RUF012
+
+
+class StoryCalendarLink(AbstractAuthoredLink):
+    """A linked calendar event whose visibility is bounded by a story thread."""
+
+    story_thread = models.ForeignKey(
+        StoryThread, on_delete=models.CASCADE, related_name="calendar_links"
+    )
+    event_id = models.PositiveBigIntegerField(db_index=True)
+    advance_notice_met = models.BooleanField(default=False)
+    link_fields = ("story_thread", "event_id")
+
+    class Meta(AbstractAuthoredLink.Meta):
+        unique_together = [("story_thread", "event_id")]  # noqa: RUF012
 
 
 class PlotBonusCredit(models.Model):
@@ -1474,6 +1653,36 @@ class PlotBonusCredit(models.Model):
         return f"PlotBonusCredit: {self.character_name} ← PlotThread #{self.thread_id}"
 
 
+class PlotActivity(models.Model):
+    """Immutable routing evidence for one committed plot or thread occurrence."""
+
+    class Kind(models.TextChoices):
+        IC = "ic", "IC update"
+        OOC = "ooc", "OOC note"
+        OPENED = "opened", "Thread opened"
+        ACCEPTED = "accepted", "Thread accepted"
+        REOPENED = "reopened", "Thread reopened"
+        RESOLVED = "resolved", "Thread resolved"
+        DROPPED = "dropped", "Thread dropped"
+        CLOSED = "closed", "Thread became a loose end"
+        CARRIED = "carried", "Thread carried"
+        CONCLUDED = "concluded", "Plot concluded"
+        ARCHIVED = "archived", "Plot archived"
+        SEQUEL = "sequel", "New sequel"
+        SCENE = "scene", "Scene linked"
+        POST = "post", "Board post linked"
+        EVENT = "event", "Calendar event linked"
+        LORE = "lore", "Lore linked"
+
+    plot = models.ForeignKey(PlotThread, on_delete=models.CASCADE, related_name="+")
+    thread = models.ForeignKey(StoryThread, null=True, on_delete=models.CASCADE, related_name="+")
+    kind = models.CharField(max_length=12, choices=Kind.choices)
+    subject_id = models.PositiveBigIntegerField(null=True)
+    subject_app = models.CharField(max_length=100, blank=True)
+    actor_ids = models.JSONField(default=list)
+    occurred_at = models.DateTimeField(default=timezone.now)
+
+
 class PlotNoticeReceipt(models.Model):
     """Dispatch state for an explicit thread or ownership transition."""
 
@@ -1482,6 +1691,7 @@ class PlotNoticeReceipt(models.Model):
         ACCEPT = "accept", "Request accepted"
         DECLINE = "decline", "Request declined"
         GRANT = "grant", "Ownership granted"
+        FOLLOW = "follow", "Followed activity"
 
     class State(models.TextChoices):
         PENDING = "pending", "Pending"
@@ -1496,7 +1706,10 @@ class PlotNoticeReceipt(models.Model):
     plot = models.ForeignKey(PlotThread, on_delete=models.CASCADE, related_name="+")
     thread = models.ForeignKey(StoryThread, null=True, on_delete=models.CASCADE, related_name="+")
     owner = models.ForeignKey(PlotOwner, null=True, on_delete=models.CASCADE, related_name="+")
-    actor_id = models.PositiveBigIntegerField()
+    activity = models.ForeignKey(
+        PlotActivity, null=True, on_delete=models.CASCADE, related_name="+"
+    )
+    actor_id = models.PositiveBigIntegerField(null=True)
     kind = models.CharField(max_length=8, choices=Kind.choices)
     event_key = models.CharField(max_length=96)
     occurred_at = models.DateTimeField(default=timezone.now)
@@ -1509,11 +1722,45 @@ class PlotNoticeReceipt(models.Model):
         constraints = [  # noqa: RUF012
             models.UniqueConstraint(
                 fields=["character", "event_key"], name="plots_notice_character_event"
-            )
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(kind="follow", activity__isnull=False, actor_id__isnull=True)
+                    | (~Q(kind="follow") & Q(activity__isnull=True, actor_id__isnull=False))
+                ),
+                name="plots_notice_activity_shape",
+            ),
         ]
         indexes = [  # noqa: RUF012
             models.Index(
                 fields=["character", "state", "last_attempt", "id"],
                 name="plots_notice_pending",
             )
+        ]
+
+
+class PlotFollow(models.Model):
+    """A private explicit subscription of one character."""
+
+    character = models.ForeignKey("objects.ObjectDB", on_delete=models.CASCADE, related_name="+")
+    plot = models.ForeignKey(PlotThread, on_delete=models.CASCADE, related_name="follows")
+    story_thread = models.ForeignKey(
+        StoryThread, null=True, blank=True, on_delete=models.CASCADE, related_name="follows"
+    )
+    detail = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [  # noqa: RUF012
+            models.UniqueConstraint(
+                fields=("character", "plot"),
+                condition=Q(story_thread__isnull=True),
+                name="plots_unique_plot_follow",
+            ),
+            models.UniqueConstraint(
+                fields=("character", "plot", "story_thread"),
+                condition=Q(story_thread__isnull=False),
+                name="plots_unique_story_follow",
+            ),
         ]

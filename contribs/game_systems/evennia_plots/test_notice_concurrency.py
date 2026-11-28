@@ -301,3 +301,127 @@ class PlotNoticeConcurrencyTests(TransactionTestCase):
         self.assertLessEqual(puppet.msg.call_count, 1)
         row.refresh_from_db()
         self.assertEqual(row.state, State.INBOX)
+
+    def _observe_account_writer_order(self, operation):
+        order = []
+
+        def observe(execute, sql, params, many, context):
+            if sql.startswith('UPDATE "accounts_accountdb"') and '"id" = %s' in sql:
+                order.append(params[-1])
+            return execute(sql, params, many, context)
+
+        with connections["default"].execute_wrapper(observe):
+            operation()
+        return order
+
+    def test_accept_locks_union_of_owner_follow_and_legacy_requester_in_order(self):
+        plot = self.plot()
+        request = self.request(plot)
+        order = self._observe_account_writer_order(lambda: threads.accept(request, self.owner))
+        self.assertEqual(order, sorted([self.account.pk, self.requester_account.pk]))
+        self.assertEqual(
+            set(
+                PlotNoticeReceipt.objects.filter(thread=request).values_list("kind", "character_id")
+            ),
+            {
+                (Kind.REQUEST, self.owner.pk),
+                (Kind.ACCEPT, self.requester.pk),
+                (Kind.FOLLOW, self.owner.pk),
+            },
+        )
+        with self.assertRaises(threads.ThreadError):
+            threads.accept(request, self.owner)
+
+    def test_closure_locks_union_of_plot_and_thread_subscribers_in_order(self):
+        from evennia_plots.follows import change_follow
+        from evennia_plots.models import PlotActivity
+
+        plot = PlotThread.create_thread("Closure race", self.requester)
+        plot.activate()
+        thread = threads.add_thread(plot, self.requester, "Different scope")
+        change_follow(plot, self.owner, thread)
+        stale = PlotThread.objects.get(pk=plot.pk)
+        concluded = signals.plot_thread_concluded
+        with (
+            patch.object(
+                PlotThread, "_bonus_xp_checklist", return_value=[(3, "advance notice")]
+            ) as checklist,
+            patch.object(concluded, "send", wraps=concluded.send) as send,
+        ):
+            order = self._observe_account_writer_order(
+                lambda: self.assertEqual(self.overlap(plot.conclude, stale.conclude), (3, 3))
+            )
+        self.assertEqual(order, sorted([self.account.pk, self.requester_account.pk]))
+        checklist.assert_called_once_with()
+        send.assert_called_once()
+        self.assertEqual(stale.status, PlotThread.Status.CONCLUDED)
+        self.assertEqual(stale.bonus_xp_computed, 3)
+        self.assertEqual(stale.concluded_at, plot.concluded_at)
+        relevant = PlotNoticeReceipt.objects.filter(
+            plot=plot, activity__kind__in=(PlotActivity.Kind.CONCLUDED, PlotActivity.Kind.CLOSED)
+        )
+        self.assertEqual(
+            set(relevant.values_list("activity__kind", "character_id")),
+            {
+                (PlotActivity.Kind.CONCLUDED, self.requester.pk),
+                (PlotActivity.Kind.CLOSED, self.requester.pk),
+                (PlotActivity.Kind.CLOSED, self.owner.pk),
+            },
+        )
+        with self.assertRaisesMessage(ValueError, "is already Concluded."):
+            stale.conclude_with_checklist()
+        self.assertEqual(relevant.count(), 3)
+
+    def test_stale_conclusion_and_archive_emit_only_actual_transitions(self):
+        from evennia_plots.models import PlotActivity
+
+        for first in ("archive", "conclude"):
+            with self.subTest(first=first):
+                plot = self.plot()
+                staged = threads.add_thread(plot, self.owner, "Open during transition")
+                stale = PlotThread.objects.get(pk=plot.pk)
+
+                def later(first=first, stale=stale):
+                    try:
+                        return stale.conclude() if first == "archive" else stale.archive()
+                    except ValueError as exc:
+                        return exc
+
+                _, result = self.overlap(getattr(plot, first), later)
+                expected = {"opened", "closed", "archived"}
+                if first == "archive":
+                    self.assertIsInstance(result, ValueError)
+                else:
+                    self.assertIsNone(result)
+                    expected.add("concluded")
+                self.assertEqual(
+                    set(PlotActivity.objects.filter(plot=plot).values_list("kind", flat=True)),
+                    expected,
+                )
+                self.assertEqual(
+                    PlotActivity.objects.filter(thread=staged, kind="closed").count(), 1
+                )
+                with self.assertRaises(ValueError):
+                    plot.archive()
+                self.assertEqual(PlotActivity.objects.filter(plot=plot, kind="archived").count(), 1)
+
+    def test_same_sequel_and_carry_are_staged_once(self):
+        from evennia_plots.models import PlotActivity, ThreadLink
+
+        source, target = self.plot(), self.plot()
+        old_thread = threads.add_thread(source, self.owner, "Open before conclusion")
+        source.conclude()
+        old_thread.refresh_from_db()
+        first, second = self.overlap(
+            lambda: ThreadLink.create_sequel(target, source, self.owner),
+            lambda: ThreadLink.create_sequel(target, source, self.owner),
+        )
+        self.assertEqual((first[1], second[1]), (True, False))
+        self.assertEqual(PlotActivity.objects.filter(plot=source, kind="sequel").count(), 1)
+        (new_thread, _), loser = self.overlap(
+            lambda: threads.carry(old_thread, self.owner, target),
+            lambda: threads.carry(old_thread, self.owner, target),
+        )
+        self.assertIsInstance(loser, threads.ThreadError)
+        self.assertEqual(PlotActivity.objects.filter(thread=old_thread, kind="carried").count(), 1)
+        self.assertEqual(PlotActivity.objects.filter(thread=new_thread, kind="opened").count(), 1)

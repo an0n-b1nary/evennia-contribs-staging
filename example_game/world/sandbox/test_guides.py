@@ -383,8 +383,10 @@ class TestGuidesInTheSandbox(EvenniaTest):
                 response = self.client.get(f"/guide/{key}/")
                 self.assertEqual(response.status_code, 200)
                 self.assertContains(response, text)
-        # Following a plot records it but sends nothing, so the page mustn't promise updates.
-        self.assertNotContains(self.client.get("/guide/plots/"), "keeps you posted")
+        plots = self.client.get("/guide/plots/")
+        self.assertContains(plots, "+plot/follow #12.3")
+        self.assertContains(plots, "+plot/mine")
+        self.assertContains(plots, "You follow plots automatically while you own them.")
 
     def test_start_here_tours_the_wing_and_guest_visits(self):
         """The OOC wing's rooms and the guest wing, as the seeder builds them."""
