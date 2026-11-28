@@ -10,6 +10,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.
+- Show room activity badges in portal tooltips and center keyboard-selected rooms after the panel opens.
 
 ## [0.11.0] - 2026-10-21
 
