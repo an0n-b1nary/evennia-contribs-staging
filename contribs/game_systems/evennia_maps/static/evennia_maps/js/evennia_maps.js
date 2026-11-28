@@ -262,7 +262,7 @@
     return items;
   }
 
-  function tooltipContent(tile, isPortal) {
+  function tooltipContent(tile) {
     // Everything here is escaped: room and region names are player- or
     // staff-authored, and bindTooltip renders HTML.
     var html = "<strong>" + escapeHtml(tile.room_name) + "</strong>";
