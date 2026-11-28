@@ -7,12 +7,14 @@ HTTP staff checks use the shared ``evennia_links.is_staff_user`` policy;
 ``MAPS_STAFF_LOCK`` remains the lock for map commands and authoring policy.
 
 Settings:
-    MAPS_STAFF_LOCK — lock string for place/move/unplace/pin/reflow/check
+    MAPS_STAFF_LOCK — lock string for place/move/unplace/pin/reflow/check/exits
         operations (default "cmd:perm(Builder)").
     MAPS_ROOM_VISIBILITY — dotted path to a callable(room[, viewer]) -> bool for
         games whose room-hiding rules differ from the default. Without an
         override, a room is web-visible unless it is flagged ``room_type
-        == "staff"`` or ``allow_teleport == "secret"``.
+        == "staff"`` or ``allow_teleport == "secret"``. Exit tags never
+        consult it: only those two flags keep an exit's direction off the map
+        (see ``direction.destination_hidden``).
 
 ``is_room_web_visible`` is a privacy predicate, so every uncertain answer
 resolves to "hidden". See its docstring for why.

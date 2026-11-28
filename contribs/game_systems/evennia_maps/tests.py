@@ -54,7 +54,12 @@ from evennia_maps.overlays import (
     overlay_url_templates,
 )
 from evennia_maps.permissions import is_room_web_visible, is_staff
-from evennia_maps.signals import collect_tile_detail, collect_tile_overlays, tile_placed
+from evennia_maps.signals import (
+    collect_tile_detail,
+    collect_tile_overlays,
+    tile_placed,
+    tile_removed,
+)
 from evennia_maps.typeclasses import MapsRoomMixin
 from evennia_maps.views import (
     PlaneListView,
@@ -257,10 +262,11 @@ class TestDirectionResolve(MapsTestCase):
         self.assertIsNone(direction.resolve(exit_obj))
 
     def test_resolve_rejects_portal_directions(self):
-        # in/out are real Evennia @tunnel directions, but they are
-        # deliberately unmapped: portal-ness is inferred from geometry,
-        # never declared as a direction offset. EvenniaTest's fixture
-        # exit is keyed "out".
+        # in/out are real Evennia @tunnel directions and are in the table as
+        # no-offset kinds (they tag and trigger exits), but resolve() returns
+        # layout directions only: portal-ness is inferred from geometry,
+        # never from a direction offset. EvenniaTest's fixture exit is keyed
+        # "out".
         self.assertIsNone(direction.resolve(self.exit))
         self.assertIsNone(direction.resolve(self._make_exit("in")))
 
@@ -1139,6 +1145,121 @@ class TestExitCreationListener(MapsTestCase):
             self.exit_typeclass, key="north", location=self.room1, destination=self.room2
         )
         self.assertFalse(RoomTile.objects.filter(room=self.room2).exists())
+
+
+class TestTileRemoved(MapsTestCase):
+    """tile_removed reaches listeners for every way a RoomTile is deleted."""
+
+    def setUp(self):
+        super().setUp()
+        self.plane = _make_plane()
+        self.received = []
+        tile_removed.connect(self._on_removed)
+        self.addCleanup(tile_removed.disconnect, self._on_removed)
+
+    def _on_removed(self, sender, **kwargs):
+        self.received.append((kwargs["room_id"], kwargs["plane_id"], kwargs["x"], kwargs["y"]))
+
+    def _admin(self):
+        from django.contrib import admin
+
+        from evennia_maps.admin import RoomTileAdmin
+
+        return RoomTileAdmin(RoomTile, admin.site)
+
+    # Each path deletes `room`'s tile on `plane` its own way.
+
+    def _unplace(self, room, plane):
+        placement.unplace_tile(room)
+
+    def _reflow_mover(self, room, plane):
+        move = layout.Move(room=room, plane=plane, x=4, y=4, created=False, pinned=False)
+        placement.apply_plan(layout.ReflowPlan(report=layout.LayoutReport(), moves=[move]))
+
+    def _plane_queryset_delete(self, room, plane):
+        MapPlane.objects.filter(pk=plane.pk).delete()
+
+    def _room_delete(self, room, plane):
+        room.delete()
+
+    def _visibility_room_delete(self, room, plane):
+        anchor = _make_room(f"Anchor {plane.pk}")
+        plane.visibility_room = anchor
+        plane.save()
+        anchor.delete()
+
+    def _admin_delete_queryset(self, room, plane):
+        self._admin().delete_queryset(None, RoomTile.objects.filter(room=room))
+
+    def test_every_delete_path_sends_tile_removed(self):
+        paths = [
+            self._unplace,
+            self._reflow_mover,
+            self._plane_queryset_delete,
+            self._room_delete,
+            self._visibility_room_delete,
+            self._admin_delete_queryset,
+        ]
+        # Population test: an empty list would pass for nothing.
+        self.assertTrue(paths)
+        for path_fn in paths:
+            with self.subTest(path=path_fn.__name__):
+                self.received.clear()
+                room = _make_room(f"Room {path_fn.__name__}")
+                plane = _make_plane(name=f"Plane {path_fn.__name__}")
+                placement.place_tile(room, plane, 1, 2)
+                expected = (room.id, plane.id, 1, 2)
+                with self.captureOnCommitCallbacks(execute=True):
+                    path_fn(room, plane)
+                self.assertIn(expected, self.received)
+
+    def test_one_signal_per_deleted_tile(self):
+        room3 = _make_room("Room3")
+        placement.place_tile(self.room1, self.plane, 0, 0)
+        placement.place_tile(room3, self.plane, 1, 0)
+        plane_id = self.plane.id
+        with self.captureOnCommitCallbacks(execute=True):
+            self.plane.delete()
+        self.assertCountEqual(
+            self.received,
+            [(self.room1.id, plane_id, 0, 0), (room3.id, plane_id, 1, 0)],
+        )
+
+    def test_rolled_back_delete_sends_nothing(self):
+        placement.place_tile(self.room1, self.plane, 0, 0)
+        with (
+            self.captureOnCommitCallbacks(execute=True),
+            contextlib.suppress(RuntimeError),
+            transaction.atomic(),
+        ):
+            placement.unplace_tile(self.room1)
+            raise RuntimeError("roll the deletion back")
+        self.assertEqual(self.received, [])
+        self.assertTrue(RoomTile.objects.filter(room=self.room1).exists())
+
+    def test_nothing_sent_before_commit(self):
+        placement.place_tile(self.room1, self.plane, 0, 0)
+        with self.captureOnCommitCallbacks(execute=False) as callbacks:
+            placement.unplace_tile(self.room1)
+            self.assertEqual(self.received, [])
+        self.assertEqual(len(callbacks), 1)
+
+    def test_admin_save_sends_tile_placed_on_commit(self):
+        placed = []
+
+        def _on_placed(sender, **kwargs):
+            placed.append((kwargs["tile"].room_id, kwargs["created"]))
+
+        tile_placed.connect(_on_placed)
+        self.addCleanup(tile_placed.disconnect, _on_placed)
+        admin = self._admin()
+        tile = RoomTile(plane=self.plane, room=self.room1, x=0, y=0, room_name="Room")
+        with self.captureOnCommitCallbacks(execute=True):
+            admin.save_model(None, tile, None, change=False)
+        tile.x = 3
+        with self.captureOnCommitCallbacks(execute=True):
+            admin.save_model(None, tile, None, change=True)
+        self.assertEqual(placed, [(self.room1.id, True), (self.room1.id, False)])
 
 
 class TestUnmappableRoomTypes(MapsTestCase):
@@ -2502,7 +2623,7 @@ class TestPlaneTilesApi(MapsApiTestCase):
             "terrain_label",
             "terrain_color",
             "sprite_url",
-            "portal_plane_id",
+            "portals",
             "hangout_type",
             "primary_region_id",
             "primary_region_name",
@@ -2515,6 +2636,9 @@ class TestPlaneTilesApi(MapsApiTestCase):
         ):
             self.assertIn(key, tile)
         self.assertEqual(tile["room_id"], self.room1.id)
+        # Replaced by `portals`, with no compatibility field.
+        self.assertNotIn("portal_plane_id", tile)
+        self.assertEqual(tile["portals"], [])
 
     def test_overlay_fields_have_empty_values_with_no_providers(self):
         # Every field is present whatever the game installed, so a frontend
@@ -2618,7 +2742,11 @@ class TestPlaneTilesApi(MapsApiTestCase):
 
 
 class TestPlaneTilesPortals(MapsApiTestCase):
-    """Portal-ness is inferred purely from exit geometry."""
+    """Portal-ness is inferred purely from exit geometry.
+
+    Keeps EvenniaTest's fixture exit (``out``, room1 -> room2): placing room2
+    on another plane makes it a portal.
+    """
 
     def setUp(self):
         super().setUp()
@@ -2631,43 +2759,181 @@ class TestPlaneTilesPortals(MapsApiTestCase):
             self.exit_typeclass, key=key, location=location, destination=destination
         )
 
-    def _tile_for(self, room, client=None):
-        r = (client or self.client).get(
-            f"{self.base}/planes/{self.overworld.pk}/tiles/", format="json"
-        )
+    def _tile_for(self, room, client=None, plane=None):
+        plane = plane or self.overworld
+        r = (client or self.client).get(f"{self.base}/planes/{plane.pk}/tiles/", format="json")
         return next(t for t in r.data["results"] if t["room_id"] == room.id)
 
-    def test_portal_set_for_exit_into_a_standalone_plane(self):
+    def _portals(self, room=None, **kwargs):
+        return self._tile_for(room or self.room1, **kwargs)["portals"]
+
+    def test_portal_for_exit_into_a_standalone_plane(self):
+        placement.place_tile(self.room2, self.interior, 0, 0)
+        self.assertEqual(
+            self._portals(), [{"plane_id": self.interior.pk, "destination_name": self.room2.key}]
+        )
+
+    def test_two_exits_to_one_room_are_one_portal(self):
         placement.place_tile(self.room2, self.interior, 0, 0)
         self._make_exit("in", self.room1, self.room2)
-        self.assertEqual(self._tile_for(self.room1)["portal_plane_id"], self.interior.pk)
+        self.assertEqual(
+            self._portals(), [{"plane_id": self.interior.pk, "destination_name": self.room2.key}]
+        )
+
+    def test_destination_name_comes_through_raw(self):
+        # A20 #6: escaping belongs to the HTML that is built (the tooltip),
+        # never to the data or the panel's textContent links.
+        tile = placement.place_tile(self.room2, self.interior, 0, 0)
+        RoomTile.objects.filter(pk=tile.pk).update(room_name="Bert & Ernie's <Den>")
+        self.assertEqual(self._portals()[0]["destination_name"], "Bert & Ernie's <Den>")
+
+    def test_names_the_destination_room_from_its_tile(self):
+        tile = placement.place_tile(self.room2, self.interior, 0, 0)
+        RoomTile.objects.filter(pk=tile.pk).update(room_name="The Taproom")
+        self.assertEqual(self._portals()[0]["destination_name"], "The Taproom")
+
+    def test_several_portals_in_a_stable_order(self):
+        bakery = _make_plane("Bakery Interior")
+        cellar = _make_plane("Cellar")
+        tavern_hall = _make_room("tavern hall")
+        bakery_room = _make_room("The Bakery")
+        apple = _make_room("Apple Store")
+        placement.place_tile(tavern_hall, self.interior, 0, 0)
+        placement.place_tile(bakery_room, bakery, 0, 0)
+        placement.place_tile(apple, cellar, 0, 0)
+        for key, dest in (("tavern", tavern_hall), ("bakery", bakery_room), ("apples", apple)):
+            self._make_exit(key, self.room1, dest)
+        expected = [
+            {"plane_id": cellar.pk, "destination_name": "Apple Store"},
+            {"plane_id": self.interior.pk, "destination_name": "tavern hall"},
+            {"plane_id": bakery.pk, "destination_name": "The Bakery"},
+        ]
+        self.assertEqual(self._portals(), expected)
+        self.assertEqual(self._portals(), expected)
+
+    def test_same_named_destinations_on_one_plane_are_two_portals(self):
+        first = _make_room("Booth")
+        second = _make_room("Booth")
+        placement.place_tile(second, self.interior, 1, 0)
+        placement.place_tile(first, self.interior, 0, 0)
+        self._make_exit("right booth", self.room1, second)
+        self._make_exit("left booth", self.room1, first)
+        self.assertEqual(
+            self._portals(),
+            [
+                {"plane_id": self.interior.pk, "destination_name": "Booth"},
+                {"plane_id": self.interior.pk, "destination_name": "Booth"},
+            ],
+        )
+        # Two rooms, two portals, even with one name: dedupe is per room.
+        self.assertEqual(len(self._portals()), 2)
 
     def test_no_portal_for_an_ordinary_in_plane_exit(self):
         room3 = _make_room("Room3")
         placement.place_tile(room3, self.overworld, 1, 0)
         self._make_exit("e", self.room1, room3)
-        self.assertIsNone(self._tile_for(self.room1)["portal_plane_id"])
+        self.assertEqual(self._portals(), [])
 
     def test_no_portal_when_the_destination_has_no_tile(self):
-        # EvenniaTest's own setUp wires a default "out" exit room1 -> room2;
-        # room2 is left unplaced here.
-        self.assertIsNone(self._tile_for(self.room1)["portal_plane_id"])
+        # The fixture exit's room2 is left unplaced here.
+        self.assertEqual(self._portals(), [])
 
     def test_no_portal_into_an_archived_plane(self):
-        # The API hides archived planes, so a marker pointing at one would
-        # navigate to a 404.
+        # The API hides archived planes, so a link to one would 404.
         placement.place_tile(self.room2, self.interior, 0, 0)
-        self._make_exit("in", self.room1, self.room2)
         self.interior.archive()
-        self.assertIsNone(self._tile_for(self.room1)["portal_plane_id"])
+        self.assertEqual(self._portals(), [])
 
-    def test_portal_hidden_when_the_destination_room_is_secret(self):
-        # The overworld tile itself stays visible; only the interior room is
-        # secret, so the portal must not name it by the back door.
+    def test_hidden_destination_drops_only_its_own_portal(self):
+        # The overworld tile itself stays visible; only one interior room is
+        # secret, so that portal must not name it by the back door.
         placement.place_tile(self.room2, self.interior, 0, 0)
         self.room2.db.allow_teleport = "secret"
-        self._make_exit("in", self.room1, self.room2)
-        self.assertIsNone(self._tile_for(self.room1, client=self.client2)["portal_plane_id"])
+        cellar = _make_plane("Cellar")
+        open_room = _make_room("Open Cellar")
+        placement.place_tile(open_room, cellar, 0, 0)
+        self._make_exit("cellar", self.room1, open_room)
+        open_portal = {"plane_id": cellar.pk, "destination_name": "Open Cellar"}
+        self.assertEqual(self._portals(client=self.client2), [open_portal])
+        self.assertEqual(
+            self._portals(),
+            [open_portal, {"plane_id": self.interior.pk, "destination_name": self.room2.key}],
+        )
+
+    def test_secret_exit_is_no_portal_for_players(self):
+        # D31: a named "Go to" link would reveal a secret passage. Staff see it.
+        placement.place_tile(self.room2, self.interior, 0, 0)
+        self.exit.locks.add("view:perm(Builder)")
+        self.assertEqual(self._portals(client=self.client2), [])
+        self.assertEqual(
+            self._portals(), [{"plane_id": self.interior.pk, "destination_name": self.room2.key}]
+        )
+
+    def test_public_sibling_keeps_the_portal_a_secret_exit_shares(self):
+        placement.place_tile(self.room2, self.interior, 0, 0)
+        self.exit.locks.add("view:perm(Builder)")
+        self._make_exit("door", self.room1, self.room2)
+        self.assertEqual(
+            self._portals(client=self.client2),
+            [{"plane_id": self.interior.pk, "destination_name": self.room2.key}],
+        )
+
+    def test_hidden_plane_drops_its_portal(self):
+        anchor = _make_room("Private Anchor")
+        anchor.db.allow_teleport = "secret"
+        self.interior.visibility_room = anchor
+        self.interior.save()
+        placement.place_tile(self.room2, self.interior, 0, 0)
+        self.assertEqual(self._portals(client=self.client2), [])
+        self.assertEqual(len(self._portals()), 1)
+
+    def test_unanchored_standalone_plane_links_to_a_world_stack(self):
+        # P5: a staff-built city (standalone, no anchor) portals onto the
+        # overworld stack. Before 0.12.0 this cell showed no portal.
+        city = _make_plane("City")
+        gate = _make_room("City Gate")
+        placement.place_tile(gate, city, 0, 0)
+        self._make_exit("overworld", gate, self.room1)
+        self.assertEqual(
+            self._portals(gate, plane=city),
+            [{"plane_id": self.overworld.pk, "destination_name": self.room1.key}],
+        )
+
+    def test_world_stack_links_to_another_world_stack(self):
+        # P5: the overworld portals onto another world stack.
+        sky = _make_plane("Sky", zstack="sky", elevation=0)
+        placement.place_tile(self.room2, sky, 0, 0)
+        self.assertEqual(
+            self._portals(), [{"plane_id": sky.pk, "destination_name": self.room2.key}]
+        )
+
+    def test_floors_of_the_same_stack_are_never_portals(self):
+        upstairs = _make_plane("Overworld upper", zstack="main", elevation=1)
+        placement.place_tile(self.room2, upstairs, 0, 0)
+        self.assertEqual(self._portals(), [])
+
+    def test_query_count_is_flat_for_many_portal_tiles(self):
+        url = f"{self.base}/planes/{self.overworld.pk}/tiles/"
+
+        def add_portal_rooms(count, offset):
+            for i in range(count):
+                source = _make_room(f"Source {offset + i}")
+                inside = _make_room(f"Inside {offset + i}")
+                placement.place_tile(source, self.overworld, offset + i, 5)
+                placement.place_tile(inside, self.interior, offset + i, 5)
+                self._make_exit("in", source, inside)
+
+        add_portal_rooms(2, 10)
+        self.client.get(url, format="json")
+        with CaptureQueriesContext(connection) as small:
+            self.client.get(url, format="json")
+        add_portal_rooms(6, 20)
+        self.client.get(url, format="json")
+        with CaptureQueriesContext(connection) as large:
+            response = self.client.get(url, format="json")
+        self.assertEqual(len(small), len(large))
+        # The portals were computed, not skipped.
+        self.assertEqual(sum(bool(t["portals"]) for t in response.data["results"]), 8)
 
 
 # ---------------------------------------------------------------------------

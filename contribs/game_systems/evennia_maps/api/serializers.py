@@ -48,6 +48,18 @@ class MapPopupLinkSerializer(serializers.Serializer):
     title = serializers.CharField()
 
 
+class PortalSerializer(serializers.Serializer):
+    """
+    One portal out of a tile's room: where it leads, for the "Go to" link.
+
+    Named for the destination room, not its plane. Already filtered for the
+    viewer by api.views.portals_by_room().
+    """
+
+    plane_id = serializers.IntegerField()
+    destination_name = serializers.CharField()
+
+
 class RoomTileSerializer(serializers.Serializer):
     """
     Serializes the plain dicts built by ``PlaneViewSet.tiles()``, not
@@ -70,10 +82,11 @@ class RoomTileSerializer(serializers.Serializer):
     terrain_label = serializers.CharField(allow_blank=True)
     terrain_color = serializers.CharField(allow_blank=True)
     sprite_url = serializers.CharField()
-    # Geometry-inferred portal: set when this room has an exit onto a
-    # different, standalone (zstack="") plane. There is no in-game portal
-    # concept — this is a rendering-layer interpretation of the exits.
-    portal_plane_id = serializers.IntegerField(allow_null=True)
+    # Geometry-inferred portals: one per destination room placed on another
+    # coordinate space (any other plane except a floor of this stack). There
+    # is no in-game portal concept — this is a rendering-layer
+    # interpretation of the exits. Empty for an ordinary tile.
+    portals = PortalSerializer(many=True)
     # Read locally: a bare room attribute with no privacy rule.
     hangout_type = serializers.CharField(allow_null=True)
     # Collected through collect_tile_overlays — each one queried by the

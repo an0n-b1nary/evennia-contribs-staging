@@ -6,12 +6,14 @@ Rooms are simple containers that has no location of their own.
 Contrib sandbox extensions (mixin-based, no hand-rolled hooks):
 - `MapsRoomMixin` (evennia_maps) — terrain tags (`terrain_tags`) and
   `set_terrain()`, which fires `terrain_changed` so a placed tile's
-  denormalized `RoomTile.terrain` stays in sync. Unlike the two mixins
-  below it takes no part in the cooperative `msg()`/appearance chain, so
-  its position in the MRO is free; it goes first to match the contrib's
-  own README example. Without it the map still works — nothing would call
-  `set_terrain()`, so tile terrain would just stay blank until a builder
-  ran `+map/check`.
+  denormalized `RoomTile.terrain` stays in sync. It also overrides
+  `get_display_exits()` to list `MapsExitMixin` exits with their tags in
+  compass order. No other room mixin here overrides `get_display_exits()`
+  (posing only highlights names, and it takes no part in the cooperative
+  `msg()` chain), so its position in the MRO is still free; it goes first
+  to match the contrib's own README example. Without it the map still
+  works — nothing would call `set_terrain()`, so tile terrain would just
+  stay blank until a builder ran `+map/check`.
 - `SocialRoomMixin` (evennia_social) — hangout-directory designation
   (`hangout_type`) and per-room teleport access control (`allow_teleport`),
   read by `+hangouts`/`+where`/`@tel`.

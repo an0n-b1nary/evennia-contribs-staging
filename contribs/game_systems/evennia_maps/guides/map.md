@@ -26,9 +26,21 @@ Click a room to open its panel: a short description, who's there, scenes happeni
 - **Plots** that have had a scene in the room.
 - **Gathering:** what gathering in the room's terrain can turn up.
 
-On a wide screen the panel sits beside the map; on a phone it slides up from the bottom. Close it with its × button or Escape. Rooms on other planes are reached through **portals**, marked with an arrow.
+On a wide screen the panel sits beside the map; on a phone it slides up from the bottom. Close it with its × button or Escape. Rooms on other planes are reached through **portals**, marked with an arrow. A portal room opens its panel like any other room, scenes and events included, and the panel has a **Go to** link for each place it leads, which opens that plane's live map. Pointing at a portal shows where it leads: "Consulate Hall · Consulate Lobby".
 
 The **Room list** button under the map lists every room you can see, grouped by region. Each entry opens the same panel as clicking the map, so you can use the live map from a keyboard or with a screen reader.
+
+## Exits
+
+When you look around a room, each exit may show a **tag** in brackets before its name, such as `<N> Salt Flats`. Everything in brackets works as a command: `n` or `north` takes you to the Salt Flats, as does typing `salt flats`. Exits are listed in compass order: north, northeast, east and round to northwest, then up, down, in and out, then the rest alphabetically. An exit named only by its direction shows as the tag alone, such as `<OUT>`.
+
+A tag comes from one of three places:
+
+- **The exit's own name or alias.** A builder who digs `dig Salt Flats = Salt Flats;n;flats, Hot Springs;s` gets `<N> Salt Flats` and `<S> Hot Springs`. Either spelling works, so `n` and `north` both do.
+- **The map.** If the room an exit leads to sits next to this one on the map, the exit takes that direction, as long as no other exit here already does.
+- **A short alias**, such as `<LADDER>` for a rickety ladder.
+
+The tag isn't part of the exit's name: the exit is still called "Salt Flats".
 
 ## What the map doesn't show
 

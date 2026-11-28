@@ -26,10 +26,12 @@ stay put; allowed moves apply together in one transaction.
 | Component | Purpose |
 |---|---|
 | `MapPlane`, `RoomTile` | Core models |
-| `direction`, `terrain`, `placement`, `layout` | Geometry: canonical direction vocabulary, terrain resolution, the single tile-write path, and a read-only BFS reflow engine |
-| `CmdMap` | `+map` command (view for all players; place/move/unplace/pin/unpin/reflow/check for staff) |
+| `direction`, `terrain`, `placement`, `layout` | Geometry: canonical direction vocabulary and exit tags, terrain resolution, the single tile-write path, and a read-only BFS reflow engine |
+| `CmdMap` | `+map` command (view for all players; place/move/unplace/pin/unpin/reflow/exits/check for staff) |
 | Exit-creation listener | Auto-places a newly-dug exit's destination when its source room is already mapped |
-| `MapsRoomMixin` | Optional Room mixin providing `terrain_tags`/`set_terrain()`/`has_terrain()`, keeping a placed tile's terrain snapshot in sync |
+| `MapsRoomMixin` | Optional Room mixin providing `terrain_tags`/`set_terrain()`/`has_terrain()`, keeping a placed tile's terrain snapshot in sync, and listing `MapsExitMixin` exits with their tags in compass order |
+| `MapsExitMixin` | Optional Exit mixin: a tag beside the exit's name (`<N> Salt Flats`) and the direction names it answers to (`n`, `north`), declared or taken from the map |
+| `tile_placed`, `tile_removed` | Signals sent when a tile is placed or moved, and after commit for every deleted tile, whatever deleted it |
 | Website views | `/map/` plane list, `/map/<pk>/` static SVG grid, `/map/<pk>/live/` interactive Leaflet map |
 | REST API | `PlaneViewSet` (`planes/`, `planes/<id>/tiles/`, `planes/<id>/tiles/<room_id>/detail/`) — the tile feed and room panel the live map reads |
 | `collect_tile_overlays` | The signal seam other contribs light map overlays through, with no import in either direction |
@@ -84,7 +86,33 @@ class Room(MapsRoomMixin, ObjectParent, DefaultRoom): ...
 ```
 
 If you also use `evennia_posing`/`evennia_social`'s room mixins, ordering relative to them
-doesn't matter — `MapsRoomMixin` doesn't override `msg()` or any hook they touch.
+doesn't matter — `MapsRoomMixin` doesn't override `msg()` or any hook they touch. It does
+override `get_display_exits()`, which posing, social and building don't; it changes the list
+only when the room has `MapsExitMixin` exits.
+
+---
+
+## Add the exit mixin (optional)
+
+`MapsExitMixin` gives exits **tags**: the room's exit list shows `<N> Salt Flats`, and the
+exit answers `n` and `north` as well as `salt flats`. Put it ahead of your other exit mixins
+and `DefaultExit`:
+
+```python
+from evennia_maps.typeclasses import MapsExitMixin
+
+
+class Exit(MapsExitMixin, ObjectParent, DefaultExit): ...
+```
+
+It overrides `create_exit_cmdset()`, `at_cmdset_get()`, `at_init()`, `at_rename()`,
+`at_post_move()`, `at_object_post_creation()` and `delete()`, always calling `super()`. Its
+position relative to other exit mixins is free: `delete()` refreshes siblings only after
+`DefaultObject.delete()` returns True, so an `at_object_delete()` veto anywhere in the MRO
+refreshes nothing. Keep it ahead of `DefaultExit`. `get_display_name()` is untouched: the
+tag is not part of the name. Use it together with `MapsRoomMixin`, which draws the tagged
+list; without the exit mixin a room keeps Evennia's stock list, since a tag that didn't work
+as a command would be a lie.
 
 ---
 
@@ -92,8 +120,10 @@ doesn't matter — `MapsRoomMixin` doesn't override `msg()` or any hook they tou
 
 | Setting | Default | Description |
 |---|---|---|
-| `MAPS_STAFF_LOCK` | `"cmd:perm(Builder)"` | Staff lock for place/move/unplace/pin/reflow/check |
-| `MAPS_DIRECTION_OFFSETS` | `{}` | Merged over `direction.DEFAULT_DIRECTION_OFFSETS` — add or override individual directions without redeclaring the whole table |
+| `MAPS_STAFF_LOCK` | `"cmd:perm(Builder)"` | Staff lock for place/move/unplace/pin/reflow/exits/check |
+| `MAPS_DIRECTION_OFFSETS` | `{}` | Merged over `direction.DEFAULT_DIRECTION_OFFSETS` — add or override individual directions without redeclaring the whole table. Entries of kind `"in"` or `"out"` add synonyms to IN/OUT and never reach layout |
+| `MAPS_EXIT_TAG_FORMAT` | `"\|y<{tag}>\|n {name}"` | How an exit list shows a tagged exit (`MapsExitMixin`): `{tag}` is the label, `{name}` the exit's display name. An exit named only by its direction shows the tag alone |
+| `MAPS_EXIT_TAG_MAX_LENGTH` | `6` | The longest alias shown as a tag when an exit has no direction (`<LADDER>`) |
 | `MAPS_TERRAIN_PRECEDENCE` | `[]` | Ordered list of terrain tag names; the first one present on a room's `terrain_tags` wins as `RoomTile.terrain` |
 | `MAPS_TERRAINS` | `{}` | `{terrain_key: {"label", "color", "sprite"}}`, each field optional: how a terrain looks on the web map. See [Terrain display](#terrain-display) |
 | `MAPS_TERRAIN_TILESET` | `{}` | `{terrain_key: sprite_url}`, the older sprite-only table; used when `MAPS_TERRAINS` gives a terrain no sprite |
@@ -111,13 +141,67 @@ Only exits whose key or an alias matches a canonical direction participate in la
 free-form/flavor exits ("a rickety ladder") are ignored entirely, which is what makes an
 auto-growing grid possible without banning creative exits. Both the abbreviation and full name
 are registered for every direction (`n`/`north`, `u`/`up`, ...), since `dig north=New Room`
-creates the full name with no alias. `in`/`out` are deliberately absent — portal-ness is inferred
-from geometry (the destination lands on a non-stacked plane), not declared as a direction.
+creates the full name with no alias.
+
+`in`, `out` and `o` are directions with no offset: they give an exit a tag and its synonyms
+but never move or place a room. `direction.get_offsets()` and `resolve()` return layout
+directions only. Whether a cell is a portal is still decided by geometry alone (see below).
+
+### Exit tags
+
+With `MapsExitMixin`, every exit gets a tag, first match wins:
+
+1. **Declared:** its key or an alias is a direction name. `Salt Flats;n` is `<N>`.
+2. **Map:** its two rooms are neighbours on the map — one cell apart on one plane, or the
+   same x/y one floor apart in one stack — and no other exit in the room fits or declares that
+   direction. Only exits everyone can see (the default view lock) that don't lead into a staff
+   or secret room (`room_type == "staff"` or `allow_teleport == "secret"`) take a direction this
+   way, so a tag never reveals a secret passage or points at a room hidden from every player.
+   `MAPS_ROOM_VISIBILITY` is never consulted here, so a room only a game's hook hides, such as
+   a private home, still gets map tags. An exit left out this way still counts, so it can't hand
+   its direction to a sibling.
+3. **Alias:** its shortest alias, up to `MAPS_EXIT_TAG_MAX_LENGTH` characters: `<LADDER>`.
+4. No tag.
+
+Tags list in compass order — N NE E SE S SW W NW UP DOWN IN OUT — then the rest
+alphabetically. Every tag works as a command: a declared or map tag adds its direction's names
+(`n` and `north`, `o` and `out`) to the exit's triggers. Declaring either form makes both work.
+
+```
+dig Salt Flats = Salt Flats;n;flats, Hot Springs;s
+```
+
+gives `Exits: <N> Salt Flats and <S> Hot Springs` in the room you dug from; `salt flats`,
+`flats`, `n` and `north` all take you there. The tag is shown beside the name and is not part
+of it: the exit is still called "Salt Flats", and the tag never reaches its key or aliases.
+
+**A map tag never moves a room.** Layout, the auto-placer, `+map/reflow` and the placement
+checks read declared directions only. Exit commands follow the map: placing, moving or
+removing a tile rebuilds the commands of the exits around it, after commit.
+
+`+map/exits [<room>]` (staff) lists a room's exits with their tags, where each tag came from
+and the names that work. `+map/check` also reports declared directions that disagree with the
+map, triggers two exits in one room share, and exit names that begin with a tag.
 
 Vertical exits (`u`/`d`) move within the source plane's *zstack* — a label shared by planes that
 represent aligned vertical layers (e.g. an `"overworld"` zstack with `elevation` -1/0/+1 for
 underground/surface/sky). A blank `zstack` marks a standalone plane (a city interior reached
 through a portal); vertical exits from a standalone plane don't participate in layout.
+
+### Portals
+
+An exit whose destination room is placed on a **separate coordinate space** — any other plane,
+except a floor of the source plane's own stack — makes its room's cell a portal. Portals link
+both ways: a staff-built city, a world stack and an interior all portal to each other, and an
+interior's way out portals back. Floors of one stack are never portals; `u`/`d` reach them.
+
+The tile feed carries a `portals` list per tile, one `{plane_id, destination_name}` per
+destination room, named for the room and ordered by name. Each portal is filtered for the
+viewer on its own: an archived plane, a plane the viewer can't see, or a hidden destination
+room drops only that entry, and for players so does an exit without the default view lock.
+On the live map a portal cell keeps its fill and arrow, its tooltip names the room and its
+portals ("Consulate Hall · Consulate Lobby"), and clicking it opens the room panel with a
+**Go to** link per portal.
 
 ---
 
@@ -374,6 +458,10 @@ Clicking a tile on the live map, or its button in the room list, opens a panel f
 room: beside the map on a wide screen, a bottom sheet on a narrow one. It closes with
 its button or Escape, and focus goes back to the room-list button that opened it.
 
+A portal cell opens the same panel, scenes and events included, with one **Go to
+<destination>** link per portal. The links come from the tile feed's `portals` list, already
+filtered for the viewer, and open the destination plane's live map.
+
 The tile feed stays small, enough for tooltips and pins. The panel asks the detail
 route about **one room**, which is where content that depends on who is looking can
 live. The route 404s for a room that isn't on the plane or that the caller may not see,
@@ -452,6 +540,7 @@ can be shown working: it installs this contrib together with `evennia-regions`,
 | Settings, staff lock, terrain precedence — and **no overlay settings at all** | `server/conf/settings.py` |
 | The four website includes and the two DRF routers | `web/website/urls.py`, `web/urls.py` |
 | `MapsRoomMixin` on the game's Room typeclass | `typeclasses/rooms.py` |
+| `MapsExitMixin` on the game's Exit typeclass, ahead of Building's | `typeclasses/exits.py` |
 | A seeded plane: one hand-placed origin tile, five more derived by `layout.plan()` | `world/sandbox/management/commands/seed_sandbox.py` |
 | Proof that one collect returns all eight overlay keys, from five different contribs | `world/sandbox/tests.py::TestMapOverlaySeam` |
 | The room panel for a seeded room, with lore, plots and resources sections from real partners | `world/sandbox/test_map_panel.py` |
@@ -480,7 +569,7 @@ script rather than CSS, so the script reads `tile`, `edge`, `hover`, `active`,
 | `--evennia-maps-edge` | `rgba(255, 255, 255, 0.25)` | cell edges, the terrain key's border |
 | `--evennia-maps-frame` | `rgba(255, 255, 255, 0.15)` | the border around either map |
 | `--evennia-maps-hover` | `#ffffff` | the edge of the cell under the pointer |
-| `--evennia-maps-active` | `#ffce54` | the edge of a cell with a scene running |
+| `--evennia-maps-active` | `#ffce54` | the edge of a cell with a scene running, portal cells included |
 | `--evennia-maps-active-glow` | `rgba(255, 206, 84, 0.8)` | that cell's glow |
 | `--evennia-maps-portal` | `#b39ddb` | a portal cell's edge and arrow |
 | `--evennia-maps-portal-fill` | `#2b2536` | a portal cell's fill (script only) |
@@ -490,8 +579,8 @@ script rather than CSS, so the script reads `tile`, `edge`, `hover`, `active`,
 | `--evennia-maps-panel-text` | `#f0f0f0` | text on badges and the terrain key |
 | `--evennia-maps-error` | `rgba(255, 128, 128, 0.4)` | the load-error banner's border |
 | `--evennia-maps-heat` | `#ff7043` | the activity heatmap |
-| `--evennia-maps-lore` | `#ffd54f` | lore pins |
-| `--evennia-maps-hangout` | `#80cbc4` | hangout markers |
+| `--evennia-maps-lore` | `#ffd54f` | lore pins (a cell's top-right corner) |
+| `--evennia-maps-hangout` | `#80cbc4` | hangout markers (a cell's top-left corner) |
 
 Terrain colours come from `MAPS_TERRAINS`, not from these.
 
@@ -540,8 +629,8 @@ Each stack has a unique label and supports vertical layout. Floors created by
 `resolve_stacked_plane` or auto-placement inherit the privacy anchor. Room
 visibility still applies separately, so private floor rooms also need your
 project's flags/ACL. After approval, the project service changes those rules
-deliberately. Keep the entry anchor on an interior stack so portal markers
-continue to recognize it after promotion.
+deliberately. Portals don't depend on the anchor: an exit onto any other
+plane except a floor of the same stack is a portal, anchored or not.
 
 ```python
 from evennia_maps.transplant import plan_transplant, apply_transplant

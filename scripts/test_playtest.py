@@ -471,8 +471,8 @@ class HostTests(unittest.TestCase):
             process.wait(timeout=3)
 
 
-def tile(name, x, y, sprite="", portal=None):
-    return {"room_name": name, "x": x, "y": y, "sprite_url": sprite, "portal_plane_id": portal}
+def tile(name, x, y, sprite="", portals=()):
+    return {"room_name": name, "x": x, "y": y, "sprite_url": sprite, "portals": list(portals)}
 
 
 def cell(kind, x, y, size=32, src=""):
@@ -486,7 +486,7 @@ class MapGeometryTests(unittest.TestCase):
     TILES = (
         tile("North", 0, 1, "/hills.png"),
         tile("South", 0, 0, "/urban.png"),
-        tile("Portal", 1, 0, portal=3),
+        tile("Portal", 1, 0, portals=[{"plane_id": 3, "destination_name": "Inside"}]),
         tile("Fallback", 1, 1),
     )
 

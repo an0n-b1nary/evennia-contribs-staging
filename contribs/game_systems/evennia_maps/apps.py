@@ -14,7 +14,20 @@ class MapsConfig(AppConfig):
     def ready(self):
         import evennia_maps.listeners  # noqa: F401 — connects on_object_post_create via @receiver
         from evennia_links import connect_on_ready
-        from evennia_maps.listeners import on_terrain_changed
-        from evennia_maps.signals import terrain_changed
+        from evennia_maps.listeners import on_terrain_changed, on_tile_placed, on_tile_removed
+        from evennia_maps.signals import terrain_changed, tile_placed, tile_removed
 
         connect_on_ready(terrain_changed, on_terrain_changed)
+        connect_on_ready(tile_placed, on_tile_placed)
+        connect_on_ready(tile_removed, on_tile_removed)
+
+        from django.db.models.signals import post_delete
+
+        from evennia_maps.listeners import relay_tile_deleted
+        from evennia_maps.models import RoomTile
+
+        post_delete.connect(
+            relay_tile_deleted,
+            sender=RoomTile,
+            dispatch_uid="evennia_maps.relay_tile_deleted",
+        )

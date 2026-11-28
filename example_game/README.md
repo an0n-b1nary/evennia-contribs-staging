@@ -46,19 +46,27 @@ out, including the two that stay in `world/sandbox/glue.py`:
 **Typeclass seams.** `typeclasses/characters.py` and `typeclasses/rooms.py`
 mix in `SocialCharacterMixin`/`PosingCharacterMixin` and
 `MapsRoomMixin`/`SocialRoomMixin`/`PosingRoomMixin` (social before posing, so
-ignore-filtering runs before header/highlight in the cooperative `msg()`
-chain — see both contribs' READMEs; `MapsRoomMixin` takes no part in that
-chain, so its position is free). Pose/say/emit activity reaches
-`evennia_rptracker` and `evennia_scenes` through `evennia_posing`'s
-`pose_recorded` signal: `world/sandbox/apps.py` connects it, at server
-start, to the single ordered listener in `world/sandbox/glue.py`, which
-calls `capture_to_scene`, then `record_rp_activity`, then chargen's
-`note_ic_action`. The last call runs after tracking so expiry of an old session
-cannot leave the new pose unlocked. OOC text is logged but never locks a build
-or counts as IC activity. The one seam that still
-can't auto-wire is `Room.at_object_receive` → `evennia_scenes`'
-`register_room_entry`, per that contrib's README ("Evennia ships no
-room-receive signal; you must call this manually").
+ignore-filtering runs before header/highlight in the cooperative `msg()` chain
+— see both contribs' READMEs; `MapsRoomMixin` takes no part in that chain and
+is the only room mixin that overrides `get_display_exits()`, so its position
+is free). `typeclasses/exits.py` mixes in `MapsExitMixin`, so exits list with
+tags (`<N> gallery`) and answer their direction's names. Three tags come
+from the map alone: the Garden Walk's way back, keyed `plaza` with no
+direction alias, lists as `<E> plaza` and answers `e`, `east` and `plaza`,
+because the Plaza is the cell east of it; and Sample Home's undeclared doors
+list as `<UP> upstairs` and, from the Restricted Bedroom, `<DOWN> Sample
+Home`, because the map puts the two floors at the same x/y. The bedroom is
+private to its owner on the web map, but only staff and secret rooms are kept
+from map tags, so a home's own doors still get them. Pose/say/emit activity reaches `evennia_rptracker` and
+`evennia_scenes` through `evennia_posing`'s `pose_recorded` signal:
+`world/sandbox/apps.py` connects it, at server start, to the single ordered
+listener in `world/sandbox/glue.py`, which calls `capture_to_scene`, then
+`record_rp_activity`, then chargen's `note_ic_action`. The last call runs
+after tracking so expiry of an old session cannot leave the new pose unlocked.
+OOC text is logged but never locks a build or counts as IC activity. The one
+seam that still can't auto-wire is `Room.at_object_receive` →
+`evennia_scenes`' `register_room_entry`, per that contrib's README ("Evennia
+ships no room-receive signal; you must call this manually").
 
 ### NPCs
 
@@ -573,8 +581,11 @@ code path a builder's `+map/reflow` does.
 
 **The interior is a second, separate walk**, because nothing reaches it by
 direction: the `doors` from Consulate Hall are a plain exit. That is the entire
-definition of a portal as far as the map is concerned — an exit onto a plane
-whose zstack is blank. There is no portal flag anywhere.
+definition of a portal as far as the map is concerned — an exit onto a
+separate coordinate space (any other plane, except a floor of the same stack).
+There is no portal flag anywhere. Portals link both ways: the Lobby's `out`
+is a portal back to the overworld, and each portal cell's panel carries a
+**Go to** link for it.
 
 #### The deliberate defects
 
@@ -1464,16 +1475,20 @@ Three mechanisms, for three different needs:
     fail in different ways; `scripts/playtest.py run --suite maps` drives
     steps 10–12 in Chromium (see CONTRIBUTING), but look at its screenshots.
 11. **Overlays light up and link out** — on the live map, toggle the overlay
-    controls: the Consulate Hall shows an active-scene pin and an upcoming
-    event, the Archive shows the heaviest heat (three closed scenes against
-    Market Row's one) and recent logs, three rooms show different hangout
-    letters, and tiles are labelled `The Commons` *or* `The Waterfront` rather
-    than all the same. Click a tile to open its room panel, and click through
-    to the region, the scene log and the event page. Open Market Row's panel
+    controls: the Consulate Hall shows the active-scene highlight (its portal
+    border takes the active colour) and an upcoming event, the Archive shows
+    the heaviest heat (three closed scenes against Market Row's one) and
+    recent logs, three rooms show different hangout letters, and tiles are
+    labelled `The Commons` *or* `The Waterfront` rather than all the same.
+    Click a tile to open its room panel, and click through to the region,
+    the scene log and the event page. Open Market Row's panel
     and check its lore, plot and gathering sections, then narrow the window
     below 768px and confirm the panel becomes a bottom sheet that Escape
-    closes. Then click the **portal marker** on Consulate Hall and confirm it
-    navigates to the `Consulate Interior` plane.
+    closes. Then click Consulate Hall: its panel lists Kickoff Rehearsal under
+    **Happening now**, Sandbox Kickoff under **Upcoming events**, and a **Go to
+    Consulate Lobby** link. Follow it to the `Consulate Interior` plane, where
+    the Consulate Lobby is a portal cell whose panel's **Go to Consulate Hall**
+    link returns to the overworld.
 12. **Staff-room privacy and public lottery mode** — as the fresh account
     from step 4, confirm the Warren is absent from the map, from `/regions/`
     and from `+where`. Market Row still shows the Staff Briefing event for
@@ -1482,11 +1497,15 @@ Three mechanisms, for three different needs:
     changes with the staff toggle.
 13. **`+map/check` and `+map/reflow` have something to report** — as staff, run
     `+map/check`: it should name the Study as an unmapped neighbour of the
-    Lobby, the Warren as a blank-terrain tile, and the Drafting Room as a tile
-    on an off-map room type. Then run `+map/reflow The Cistern` as a dry
-    run and confirm the two-step cascade: Service Tunnel `blocked_by_pinned`,
-    Vault `blocked_by_blocked`. Do **not** apply it — the misalignment is the
-    demo.
+    Lobby, the Warren as a blank-terrain tile, the Drafting Room as a tile on
+    an off-map room type, and four undercroft exits whose declared directions
+    disagree with the hand-placed tiles: The Cistern's `tunnel`, Service
+    Tunnel's `cistern`, The Vault's `sump` and The Sump's `vault`. In the
+    Consulate Lobby, `+map/exits` lists each exit's tag, where the tag came
+    from and its triggers; in the Garden Walk it shows `plaza` tagged E from
+    the map. Then run `+map/reflow The Cistern` as a dry run and confirm the
+    two-step cascade: Service Tunnel `blocked_by_pinned`, Vault
+    `blocked_by_blocked`. Do **not** apply it — the misalignment is the demo.
 14. **A missing partner degrades, it does not break** — `pip uninstall
     evennia-calendar`, drop it from `INSTALLED_APPS` and from
     `web/website/urls.py`, restart, and confirm the map still renders with the

@@ -12,6 +12,7 @@ from evennia.utils import create
 from evennia_maps import placement
 from evennia_maps.models import MapPlane, RoomTile
 from evennia_maps.permissions import is_plane_visible, is_room_web_visible
+from evennia_maps.signals import tile_placed
 from evennia_maps.tests import MapsApiTestCase, MapsTestCase, _make_plane, _make_room
 from evennia_maps.transplant import apply_transplant, plan_transplant
 
@@ -52,9 +53,18 @@ class TestTransplants(MapsTestCase):
         self.assertEqual(self.positions(), before)
         self.assertFalse(plan.conflicts)
         self.assertEqual([(m.x, m.y) for m in plan.moves], [(11, 20), (12, 20)])
-        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+        placed = []
+
+        def _on_placed(sender, **kwargs):
+            placed.append(kwargs["tile"].room_id)
+
+        tile_placed.connect(_on_placed)
+        self.addCleanup(tile_placed.disconnect, _on_placed)
+        with self.captureOnCommitCallbacks(execute=True):
             self.assertEqual(apply_transplant(plan, actor=self.char1), 2)
-        self.assertEqual(len(callbacks), 2)
+            # Deferred to commit: nothing is announced inside the transaction.
+            self.assertEqual(placed, [])
+        self.assertCountEqual(placed, [self.room1.id, self.extra.id])
         self.assertEqual([p[:2] for p in self.positions()], [p[:2] for p in before])
         self.assertEqual(RoomTile.objects.get(room=self.extra).plane, self.target)
         with self.assertRaises(ValidationError):
@@ -276,7 +286,7 @@ class TestPrivateWeb(MapsApiTestCase):
         tiles = self.client2.get(f"{self.base}/planes/{self.public.pk}/tiles/", format="json").data[
             "results"
         ]
-        self.assertIsNone(tiles[0]["portal_plane_id"])
+        self.assertEqual(tiles[0]["portals"], [])
 
     def test_offline_owner_gets_tiles_bounds_and_portal_into_private_stack(self):
         response = self.client2.get(f"{self.base}/planes/{self.plane.pk}/", format="json")
@@ -285,7 +295,9 @@ class TestPrivateWeb(MapsApiTestCase):
         tiles = self.client2.get(f"{self.base}/planes/{self.public.pk}/tiles/", format="json").data[
             "results"
         ]
-        self.assertEqual(tiles[0]["portal_plane_id"], self.plane.pk)
+        self.assertEqual(
+            tiles[0]["portals"], [{"plane_id": self.plane.pk, "destination_name": self.room1.key}]
+        )
         self.assertEqual(self.client2.get(f"{self.base}/planes/{self.floor.pk}/").status_code, 200)
 
     def test_room_panel_uses_the_same_offline_viewer_as_tiles(self):
@@ -307,7 +319,9 @@ class TestPrivateWeb(MapsApiTestCase):
         tiles = self.client2.get(f"{self.base}/planes/{self.plane.pk}/tiles/", format="json").data[
             "results"
         ]
-        self.assertEqual(tiles[0]["portal_plane_id"], self.public.pk)
+        self.assertEqual(
+            tiles[0]["portals"], [{"plane_id": self.public.pk, "destination_name": self.room2.key}]
+        )
 
     def test_private_html_routes_and_layers_use_the_same_rule(self):
         from django.contrib.auth.models import AnonymousUser

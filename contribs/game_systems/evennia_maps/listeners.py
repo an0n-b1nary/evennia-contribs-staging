@@ -24,6 +24,17 @@ Two independent listeners, both wired from MapsConfig.ready():
   MAPS_UNMAPPABLE_ROOM_TYPES is honoured *here and only here* for that
   reason — see _is_unmappable().
 
+- relay_tile_deleted (Django post_delete, sender=RoomTile): turns every
+  RoomTile deletion into one tile_removed, sent on commit. One receiver on
+  the model covers every delete site, cascades and the admin included, so
+  no write path has to remember to send it.
+
+- on_tile_placed / on_tile_removed (evennia_maps.signals): rebuild the
+  traversal commands of MapsExitMixin exits whose map-inferred tags the
+  tile change can alter (exit_commands.schedule_refresh). A refresh failure
+  is logged and never breaks placement. Both return at once, with no query,
+  in a game that has no MapsExitMixin class.
+
 - on_terrain_changed (evennia_maps.signals.terrain_changed): refreshes a
   placed tile's denormalized terrain snapshot. A game using
   MapsRoomMixin gets this via Room.set_terrain(); a game that doesn't
@@ -133,4 +144,65 @@ def on_terrain_changed(sender, room, **kwargs):
         logger.exception(
             "evennia_maps.listeners: failed to refresh terrain snapshot for room #%s",
             getattr(room, "id", None),
+        )
+
+
+def relay_tile_deleted(sender, instance, **kwargs):
+    """Send tile_removed for a deleted RoomTile once its transaction commits.
+
+    Connected to Django's post_delete for RoomTile in MapsConfig.ready().
+    The values are copied now, while the instance is in hand; the callback
+    is a closure (on_commit's robust mode logs ``__qualname__``, which a
+    functools.partial lacks).
+    """
+    from django.db import transaction
+
+    from evennia_maps.signals import tile_removed
+
+    payload = {
+        "room_id": instance.room_id,
+        "plane_id": instance.plane_id,
+        "x": instance.x,
+        "y": instance.y,
+    }
+
+    def send_tile_removed():
+        tile_removed.send_robust(sender=type(instance), **payload)
+
+    transaction.on_commit(send_tile_removed, robust=True)
+
+
+def on_tile_placed(sender, tile, **kwargs):
+    """Refresh exit commands around a placed or moved tile, after commit."""
+    try:
+        from evennia_maps import exit_commands
+
+        if not exit_commands.MIXIN_IN_USE:
+            return
+        exit_commands.schedule_refresh({tile.room_id})
+    except Exception:
+        logger.exception(
+            "evennia_maps.listeners: failed to schedule an exit refresh for room #%s",
+            getattr(tile, "room_id", None),
+        )
+
+
+def on_tile_removed(sender, room_id, **kwargs):
+    """Refresh exit commands around a removed tile.
+
+    A reflow deletes and recreates every mover's tile; when the room has a
+    tile again, the tile_placed that follows does the refresh.
+    """
+    try:
+        from evennia_maps import exit_commands
+        from evennia_maps.models import RoomTile
+
+        if not exit_commands.MIXIN_IN_USE:
+            return
+        if RoomTile.objects.filter(room_id=room_id).exists():
+            return
+        exit_commands.schedule_refresh({room_id})
+    except Exception:
+        logger.exception(
+            "evennia_maps.listeners: failed to schedule an exit refresh for room #%s", room_id
         )

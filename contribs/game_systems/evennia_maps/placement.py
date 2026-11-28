@@ -387,8 +387,9 @@ def apply_plan(plan, *, actor=None):
     an enclosing transaction later rolls back. That matters because the
     atomic() below is normally *nested*: +map/reflow <#room>=<token> wraps plan()
     and this call in one transaction, so leaving the inner block is a
-    savepoint release, not a commit. There are no receivers today; this
-    is forward-looking.
+    savepoint release, not a commit. This contrib's own receiver
+    (listeners.on_tile_placed) rebuilds MapsExitMixin exit commands.
+    Each mover also gets tile_removed for its deleted tile, on commit.
 
     RoomTile primary keys are NOT stable across a reflow: a moved room's
     tile is deleted and recreated with a new pk. Nothing in this

@@ -1070,7 +1070,8 @@ class Command(BaseCommand):
     def _create_exits(self, rooms):
         """Wire the hub-and-spoke wing, the IC grid, and the one boundary.
 
-        Only content.IC_LINKS carries direction aliases. evennia_maps' layout
+        Only content.IC_LINKS carries direction aliases (all but the Garden's
+        way back to the Plaza, left for the map to tag). evennia_maps' layout
         walks exits it can resolve to a canonical direction, matching the key
         *or* any alias — so "go archive" still works while the map still knows
         the Archive is north. Everything in the OOC wing, the boundary exit,
@@ -1427,9 +1428,10 @@ class Command(BaseCommand):
         would call it "overworld (-1)".
 
         The interior is a second, separate walk. Nothing reaches it by
-        direction - the doors from Consulate Hall are a plain exit - and that
-        is precisely what makes it a portal rather than a neighbour, so it
-        needs an anchor of its own.
+        direction - the doors from Consulate Hall are a plain exit onto a
+        separate coordinate space (any other plane, except a floor of the same
+        stack), which is precisely what makes it a portal rather than a
+        neighbour - so it needs an anchor of its own.
 
         Then three defects are applied, in this order for a reason each. See
         content.py's "Deliberate map defects" section for what each one is for.
