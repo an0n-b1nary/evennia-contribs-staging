@@ -668,11 +668,6 @@ jobs:
         run: python scripts/test_playtest.py < /dev/null
       - name: Fresh deterministic/browser and normal RNG pass
         run: python scripts/playtest.py run --suite rp < /dev/null
-      # The repeat only adds a second normal-RNG sample and another chance to
-      # surface a flaky case, so it runs nightly, where nobody is waiting (#247).
-      - name: Repeat RP pass on a fresh host (nightly)
-        if: github.event_name == 'schedule'
-        run: python scripts/playtest.py run --suite rp < /dev/null
       - name: Combat consent, reload and ordinary-player commands
         run: python scripts/playtest.py run --suite combat --profile normal --no-browser < /dev/null
       - name: Persistent exploratory JSONL session
@@ -687,6 +682,40 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+
+  live-playtest-nightly:
+    # Run the nightly second RP sample alongside the primary live job (#162).
+    needs: scope
+    if: github.event_name == 'schedule' && contains(fromJSON(needs.scope.outputs.jobs), 'live-playtest-nightly')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v10.3.2
+        with:
+          version: "0.13.5"
+      - name: Install runtime and live driver
+        run: uv pip install --system "$EVENNIA_REQUIREMENT" psutil==7.1.0 playwright==1.62.0
+      - name: Install Chromium
+        run: python -m playwright install --with-deps chromium
+      - name: Install all contribs in dependency order
+        run: |
+          evennia --init ci_game < /dev/null
+          python scripts/ci_install_contribs.py ci_game
+      - name: Repeat RP pass on a fresh host
+        run: python scripts/playtest.py run --suite rp < /dev/null
+      - name: Sanitized live evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-playtest-nightly-evidence
+          path: .playtest-runs/*/evidence/
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7
 
   moderation-partners:
     needs: scope
