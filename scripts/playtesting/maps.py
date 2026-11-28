@@ -528,7 +528,7 @@ class MapSuite:
         portal_cells = [cell for cell, _ in self.labelled.values() if cell["kind"] == "portal"]
         assert len(portal_cells) == 1, portal_cells
         hall, hall_text = self.labelled["Consulate Hall"]
-        assert hall["kind"] == "portal" and hall_text.strip() == "Consulate Hall (portal)"
+        assert hall["kind"] == "portal" and hall_text.splitlines()[0] == "Consulate Hall (portal)"
         assert page.locator(".evennia-maps-portal-marker").count() == 1
         # The Plaza has a `down` exit onto the Undercroft: a floor, not a portal.
         assert self.labelled["Sandbox Plaza"][0]["kind"] == "sprite"
@@ -649,9 +649,8 @@ class MapSuite:
         }
         self.note("consulate_hall", evidence)
         assert tile["has_active_scene"] and tile["upcoming_events"]
-        assert "Event soon" in evidence["tooltip"] or evidence["room_list_links"], (
-            "Consulate Hall's active scene and upcoming event reach the feed but no tooltip, "
-            f"panel or link on the live map shows them: {evidence}"
+        assert all(badge in evidence["tooltip"] for badge in ("Scene now", "Event soon")), (
+            f"Consulate Hall's scene and event badges are missing from its tooltip: {evidence}"
         )
 
     def keyboard(self):

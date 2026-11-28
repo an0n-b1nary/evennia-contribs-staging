@@ -239,10 +239,11 @@
     return items;
   }
 
-  function tooltipContent(tile) {
+  function tooltipContent(tile, isPortal) {
     // Everything here is escaped: room and region names are player- or
     // staff-authored, and bindTooltip renders HTML.
-    var html = "<strong>" + escapeHtml(tile.room_name) + "</strong>";
+    var name = tile.room_name + (isPortal ? " (portal)" : "");
+    var html = "<strong>" + escapeHtml(name) + "</strong>";
     var detail = [tile.terrain_label, tile.primary_region_name].filter(Boolean);
     if (detail.length) {
       html += "<div>" + escapeHtml(detail.join(" · ")) + "</div>";
@@ -578,8 +579,7 @@
       if (isPortal) {
         var portal = portalLayers(tile);
         var cell = portal[0];
-        // bindTooltip renders its content as HTML, so escape the room key.
-        cell.bindTooltip(escapeHtml(tile.room_name) + " (portal)");
+        cell.bindTooltip(tooltipContent(tile, true));
         cell.on("click", function () {
           window.location.href = urlFor(liveMapUrlTemplate, tile.portal_plane_id);
         });
@@ -688,7 +688,7 @@
     box.appendChild(details);
   }
 
-  function renderRoomList(listEl, tiles, map, liveMapUrlTemplate, onSelect) {
+  function renderRoomList(listEl, tiles, liveMapUrlTemplate, onSelect) {
     // The keyboard and screen-reader route to every tile: rooms grouped by
     // region, each a button that centres the map on the room and opens its
     // panel, returning focus to the button when the panel closes.
@@ -723,7 +723,6 @@
                 window.location.href = urlFor(liveMapUrlTemplate, tile.portal_plane_id);
                 return;
               }
-              map.setView(cellCenter(tile), Math.max(map.getZoom(), 1));
               onSelect(tile, button);
             });
             item.appendChild(button);
@@ -802,14 +801,17 @@
       return function (tile, from) {
         if (panel) {
           panel.open(tile, planeId, from);
-          return;
         }
-        // A game template from before the room panel has no <aside> for it:
-        // name the room in a plain popup rather than doing nothing.
-        L.popup()
-          .setLatLng(cellCenter(tile))
-          .setContent("<strong>" + escapeHtml(tile.room_name) + "</strong>")
-          .openOn(map);
+        if (from) {
+          // The room panel can resize the map. Centre once its width is set.
+          map.setView(cellCenter(tile), Math.max(map.getZoom(), 1), { animate: false });
+        }
+        if (!panel) {
+          L.popup()
+            .setLatLng(cellCenter(tile))
+            .setContent("<strong>" + escapeHtml(tile.room_name) + "</strong>")
+            .openOn(map);
+        }
       };
     }
 
@@ -856,7 +858,6 @@
             renderRoomList(
               listEl,
               tiles,
-              map,
               container.dataset.liveMapUrlTemplate,
               onSelect
             );

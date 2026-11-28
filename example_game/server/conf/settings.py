@@ -648,7 +648,7 @@ MAPS_TERRAINS = {
     "water": {"label": "Open water", "color": "#2f6e9e"},
     "forest": {"label": "Woodland", "color": "#2e5d34"},
     "hills": {"label": "Hills", "color": "#7a6a4a"},
-    "scrub": {"label": "Dry scrub", "color": "#8a7a4a"},
+    "scrub": {"label": "Dry scrub", "color": "#c5a76a"},
     "urban": {"label": "Town", "color": "#6b6b78"},
 }
 
