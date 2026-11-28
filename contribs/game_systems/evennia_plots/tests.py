@@ -1392,7 +1392,13 @@ class TestWebPagesRender(EvenniaTest):
             503: CustomScene("published", archived=True),
             504: CustomScene("unknown", invited=self.char2.pk),
             505: CustomScene("published"),
+            507: CustomScene("invited"),
+            508: CustomScene("invited"),
+            509: CustomScene("invited"),
         }
+        scenes[507].participants = [self.char2.pk]
+        scenes[508].participants = SimpleNamespace(filter=lambda **_: [self.char2.pk])
+        scenes[509].participants = SimpleNamespace(filter=lambda predicate: predicate)
         CustomScene.objects = SimpleNamespace(
             in_bulk=lambda ids: {pk: scenes[pk] for pk in ids if pk in scenes}
         )
@@ -1402,7 +1408,7 @@ class TestWebPagesRender(EvenniaTest):
         restricted_story = threads.add_thread(self.thread, self.char1, "Restricted scope")
         restricted_story.status = "requested"
         restricted_story.save(update_fields=["status"])
-        for scene_id in (501, 502, 503, 504, 506):
+        for scene_id in (501, 502, 503, 504, 506, 507, 508, 509):
             ScenePlotLink.objects.create(thread=self.thread, scene_id=scene_id)
         StorySceneLink.objects.create(story_thread=open_story, scene_id=501)
         StorySceneLink.objects.create(story_thread=restricted_story, scene_id=505)

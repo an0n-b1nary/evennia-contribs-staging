@@ -75,12 +75,14 @@ def _can_view_scene(scene, character, *, staff):
         return False
     if staff:
         return True
-    participants = getattr(scene, "participants", None)
-    if character is None or participants is None:
+    filter_invites = getattr(getattr(scene, "participants", None), "filter", None)
+    if character is None or not callable(filter_invites):
         return False
     try:
-        return participants.filter(character_id=character.pk, is_invited=True).exists()
-    except FieldError:
+        invites = filter_invites(character_id=character.pk, is_invited=True)
+        exists = getattr(invites, "exists", None)
+        return callable(exists) and exists() is True
+    except (AttributeError, FieldError, TypeError):
         return False
 
 
