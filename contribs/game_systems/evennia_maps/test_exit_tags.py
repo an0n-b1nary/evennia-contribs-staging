@@ -376,7 +376,7 @@ class TestExitTagOrder(ExitTagTestCase):
         self.assertEqual(self.tag_of(hatch).label, "N")
 
     def test_exit_into_a_hidden_room_gets_no_map_tag(self):
-        # D31: a map tag would locate a room the web map hides.
+        # D31/D34: a map tag would locate a staff or secret room.
         study = self.placed_room("Study", 0, 1)
         study.db.allow_teleport = "secret"
         archway = self.make_exit("Archway", destination=study)
@@ -1251,8 +1251,8 @@ class TestCmdMapExits(ExitCommandTestCase):
         self.make_exit("Archway", destination=study)
         result = self.call(CmdMap(), "/exits", caller=self.char1)
         self.assertIn(
-            "  Archway — no tag (leads into a staff or secret room, so never from the map)"
-            " — triggers: archway",
+            "  Archway — no tag (leads into a staff or secret room; such exits never take"
+            " a direction from the map) — triggers: archway",
             result,
         )
 

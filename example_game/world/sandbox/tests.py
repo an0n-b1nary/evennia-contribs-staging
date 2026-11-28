@@ -718,8 +718,8 @@ class TestSeededMapWorld(SeededSandboxMixin, EvenniaTest):
         self.assertEqual(self.char1.location, hall)
 
     def test_the_gardens_way_back_takes_east_from_the_map(self):
-        # D33: the seed's one visible map-inferred tag. The Garden's `plaza`
-        # exit declares no direction; the Plaza is the cell east of it.
+        # D33: the Garden's `plaza` exit declares no direction; the Plaza is
+        # the cell east of it. The seed's other map tags are Sample Home's.
         garden = self._room_named("Garden Walk")
         plaza = self._room_named("Sandbox Plaza")
         back = next(e for e in garden.exits if e.key == "plaza")
@@ -742,6 +742,26 @@ class TestSeededMapWorld(SeededSandboxMixin, EvenniaTest):
         command.caller = self.char1
         lines = command._exit_check_sections()
         self.assertFalse([line for line in lines if "Garden Walk" in line], lines)
+
+    def test_the_seed_has_exactly_three_map_tags(self):
+        # Pins the README's list: the Garden's way back and Sample Home's two
+        # doors. Every other seeded exit declares its direction or has none.
+        from evennia.objects.models import ObjectDB
+
+        found = set()
+        for exit_obj in ObjectDB.objects.filter(db_destination__isnull=False):
+            get_tag = getattr(exit_obj, "get_exit_tag", None)
+            tag = get_tag() if get_tag else None
+            if tag is not None and tag.source == "map":
+                found.add((exit_obj.location.key, exit_obj.key, tag.label))
+        self.assertEqual(
+            found,
+            {
+                ("Garden Walk", "plaza", "E"),
+                ("Sample Home", "upstairs", "UP"),
+                ("Restricted Bedroom", "Sample Home", "DOWN"),
+            },
+        )
 
     def test_sample_homes_upstairs_door_takes_up_from_the_map(self):
         # Building places a home's floors on a private stack at the same x/y,

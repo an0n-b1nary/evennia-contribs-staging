@@ -12,7 +12,9 @@ Settings:
     MAPS_ROOM_VISIBILITY — dotted path to a callable(room[, viewer]) -> bool for
         games whose room-hiding rules differ from the default. Without an
         override, a room is web-visible unless it is flagged ``room_type
-        == "staff"`` or ``allow_teleport == "secret"``.
+        == "staff"`` or ``allow_teleport == "secret"``. Exit tags never
+        consult it: only those two flags keep an exit's direction off the map
+        (see ``direction.destination_hidden``).
 
 ``is_room_web_visible`` is a privacy predicate, so every uncertain answer
 resolves to "hidden". See its docstring for why.

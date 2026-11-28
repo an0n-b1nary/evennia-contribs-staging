@@ -157,8 +157,8 @@ With `MapsExitMixin`, every exit gets a tag, first match wins:
    direction. Only exits everyone can see (the default view lock) that don't lead into a staff
    or secret room (`room_type == "staff"` or `allow_teleport == "secret"`) take a direction this
    way, so a tag never reveals a secret passage or points at a room hidden from every player.
-   `MAPS_ROOM_VISIBILITY` doesn't apply here: rooms it hides only from some viewers, such as
-   private homes, still get map tags. An exit left out this way still counts, so it can't hand
+   `MAPS_ROOM_VISIBILITY` is never consulted here, so a room only a game's hook hides, such as
+   a private home, still gets map tags. An exit left out this way still counts, so it can't hand
    its direction to a sibling.
 3. **Alias:** its shortest alias, up to `MAPS_EXIT_TAG_MAX_LENGTH` characters: `<LADDER>`.
 4. No tag.

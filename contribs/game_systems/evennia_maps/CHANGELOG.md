@@ -26,8 +26,8 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   wins: a declared direction, a direction inferred from the map (neighbouring cells, only
   when exactly one exit fits and only for exits everyone can see), the shortest alias up to
   `MAPS_EXIT_TAG_MAX_LENGTH`, or none. An exit into a staff or secret room never takes a
-  direction from the map; rooms a game's `MAPS_ROOM_VISIBILITY` hides only from some viewers
-  (private homes) still do. The tag's direction names are added to the exit's
+  direction from the map. `MAPS_ROOM_VISIBILITY` is never consulted, so rooms only a game's
+  hook hides (private homes, say) still do. The tag's direction names are added to the exit's
   triggers, so `<N> Salt Flats` answers `n` and `north`. Built commands are rebuilt when
   tiles or sibling exits change, and before matching when an exit was relinked or relocked.
   A map tag never moves or places a room.

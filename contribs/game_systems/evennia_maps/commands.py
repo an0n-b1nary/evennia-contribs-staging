@@ -543,7 +543,7 @@ class CmdMap(StrictSwitchMixin, MuxCommand):
             if tag is not None:
                 source = f"tag {tag.label} ({tag.source})"
             elif direction.destination_hidden(exit_obj) and exit_obj.destination is not None:
-                source = "no tag (leads into a staff or secret room, so never from the map)"
+                source = "no tag (leads into a staff or secret room; such exits never take a direction from the map)"
             else:
                 source = "no tag"
             lines.append(
