@@ -735,7 +735,8 @@ class TestSeededMapWorld(SeededSandboxMixin, EvenniaTest):
 
     def test_the_gardens_way_back_takes_east_from_the_map(self):
         # D33: the Garden's `plaza` exit declares no direction; the Plaza is
-        # the cell east of it. The seed's other map tags are Sample Home's.
+        # the cell east of it. The seed's other grid map tags are Sample Home's;
+        # the structural IN/OUT tags are pinned in the inferred-tags test below.
         garden = self._room_named("Garden Walk")
         plaza = self._room_named("Sandbox Plaza")
         back = next(e for e in garden.exits if e.key == "plaza")
