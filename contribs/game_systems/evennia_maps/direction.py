@@ -235,6 +235,7 @@ def _alias_pairs(exit_obj, positions=None):
         category == GENERATED_DIRECTION_CATEGORY and alias in generated for alias, category in pairs
     ):
         return pairs
+    generated.difference_update(get_offsets())
     source, destination = exit_obj.db_location_id, exit_obj.db_destination_id
     if positions is None:
         positions = tile_positions({source, destination})

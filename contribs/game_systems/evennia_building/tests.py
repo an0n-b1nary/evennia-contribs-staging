@@ -215,7 +215,7 @@ class TestInteriors(EvenniaCommandTestMixin, EvenniaTest):
         from evennia_maps.models import MapPlane, SpaceNesting
         from evennia_maps.nesting import plane_space, set_nesting
         from evennia_maps.placement import place_tile
-        from evennia_maps.test_exit_tags import built_triggers
+        from evennia_maps.test_exit_tags import MapsTestExit, built_triggers
 
         town = MapPlane.objects.create(name="Town")
         world = MapPlane.objects.create(name="World", zstack="world")
@@ -223,8 +223,11 @@ class TestInteriors(EvenniaCommandTestMixin, EvenniaTest):
         place_tile(self.room2, world, 0, 0)
         set_nesting(town, self.room2)
         services.edit_project(self.char2, self.project, purpose="shop")
-        with override_settings(BASE_EXIT_TYPECLASS="evennia_maps.test_exit_tags.MapsTestExit"):
+        with override_settings(
+            BASE_EXIT_TYPECLASS="test_exit_tags.MapsTestExit", TYPECLASS_PATHS=["evennia_maps"]
+        ):
             first = self.approve()
+            self.assertIsInstance(first.entrance, MapsTestExit)
             self.assertTrue(first.nesting_initialized)
             self.assertEqual(first.entrance.aliases.all(), [])
             self.assertEqual(strip_ansi(first.entrance.get_tagged_name()), "<IN> garden home")
@@ -239,8 +242,12 @@ class TestInteriors(EvenniaCommandTestMixin, EvenniaTest):
                 expected_version=second_project.version,
                 acknowledgement=ACK,
             )
-            with self.captureOnCommitCallbacks(execute=True):
+            with (
+                override_settings(BASE_EXIT_TYPECLASS=MapsTestExit),
+                self.captureOnCommitCallbacks(execute=True),
+            ):
                 second = self.approve(second_submission)
+            self.assertIsInstance(second.entrance, MapsTestExit)
         self.assertTrue(second.nesting_initialized)
         self.assertEqual(second.entrance.aliases.all(), [])
         self.assertEqual(built_triggers(first.entrance), {"garden home"})
@@ -301,6 +308,23 @@ class TestInteriors(EvenniaCommandTestMixin, EvenniaTest):
         categorize_boundary_aliases(apps, SimpleNamespace(connection=connection))
         first.entrance.at_cmdset_get(force_init=True)
         self.assertIn("in", built_triggers(first.entrance))
+
+    def test_mapped_approval_preserves_a_configured_layout_alias(self):
+        if not apps.is_installed("evennia_maps"):
+            self.skipTest("Requires Maps to retain the configured layout alias")
+        from evennia_maps.models import MapPlane
+        from evennia_maps.placement import place_tile
+        from evennia_maps.test_exit_tags import MapsTestExit, built_triggers
+
+        place_tile(self.room1, MapPlane.objects.create(name="Street"), 0, 0)
+        with override_settings(
+            BASE_EXIT_TYPECLASS=MapsTestExit, MAPS_DIRECTION_OFFSETS={"in": (0, 1, 0, "planar")}
+        ):
+            property = self.approve()
+            self.assertTrue(property.nesting_initialized)
+            self.assertEqual(property.entrance.get_exit_tag().label, "N")
+            self.assertEqual(built_triggers(property.entrance), {"garden home", "n", "north", "in"})
+            self.assertEqual(property.departure.aliases.all(), ["outside"])
 
     def test_mapped_stock_exits_keep_the_fallback_aliases(self):
         if not apps.is_installed("evennia_maps"):

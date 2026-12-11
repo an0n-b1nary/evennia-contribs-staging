@@ -609,7 +609,10 @@ class MapSuite:
         # Add a second visible destination to the actual feed to exercise
         # agreement and disagreement on the same Leaflet marker.
         agreed = True
-        feed_pattern = f"**/api/v1/planes/{self.ids[OVERWORLD]}/tiles/**"
+        feed_path = f"/api/v1/planes/{self.ids[OVERWORLD]}/tiles/"
+
+        def is_tile_feed(url):
+            return urlsplit(url).path == feed_path
 
         def with_second_portal(route):
             response = route.fetch()
@@ -620,13 +623,13 @@ class MapSuite:
                         {
                             "direction": "in" if agreed else "neutral",
                             "destination_name": "Annex",
-                            "exit_names": ["Covered Walk"],
+                            "exit_names": ["Annex", "Covered Walk"],
                             "plane_id": self.ids[INTERIOR],
                         }
                     )
             route.fulfill(response=response, json=payload)
 
-        page.route(feed_pattern, with_second_portal)
+        page.route(is_tile_feed, with_second_portal)
         try:
             self.live(page, self.ids[OVERWORLD])
             expect(
@@ -644,7 +647,7 @@ class MapSuite:
             ), mixed
             self.shot(page, "live-mixed-portal-panel")
         finally:
-            page.unroute(feed_pattern, with_second_portal)
+            page.unroute(is_tile_feed, with_second_portal)
         self.live(page, self.ids[OVERWORLD])
         self.note(
             "portal",

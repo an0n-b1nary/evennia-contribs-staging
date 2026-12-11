@@ -1345,6 +1345,22 @@ class TestCmdMapCheckExitReports(ExitCommandTestCase):
             f"  {self.room1.key}: Hall (N) — expected (0, 1), found (0, 1) on Annex", result
         )
 
+    def test_generated_alias_with_a_layout_override_keeps_its_declared_direction(self):
+        from evennia_maps.nesting import GENERATED_DIRECTION_CATEGORY
+
+        annex = _make_plane("Annex")
+        hall = self.placed_room("Annex Hall", 0, 1, annex)
+        door = self.make_exit("Bakery", destination=hall)
+        door.aliases.add("in", category=GENERATED_DIRECTION_CATEGORY)
+
+        with self.settings(MAPS_DIRECTION_OFFSETS={"in": (0, 1, 0, "planar")}):
+            self.assertEqual(door.get_exit_tag().label, "N")
+            self.assertEqual(built_triggers(door), {"bakery", "in", "n", "north"})
+            self.assertIn(
+                f"  {self.room1.key}: Bakery (N) — expected (0, 1), found (0, 1) on Annex",
+                self.check(),
+            )
+
     def test_vertical_disagreement(self):
         ground = _make_plane("Tower 0", zstack="tower", elevation=0)
         upper = _make_plane("Tower 1", zstack="tower", elevation=1)

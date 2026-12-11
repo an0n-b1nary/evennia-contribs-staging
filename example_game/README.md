@@ -1485,10 +1485,12 @@ Three mechanisms, for three different needs:
     and check its lore, plot and gathering sections, then narrow the window
     below 768px and confirm the panel becomes a bottom sheet that Escape
     closes. Then click Consulate Hall: its panel lists Kickoff Rehearsal under
-    **Happening now**, Sandbox Kickoff under **Upcoming events**, and a **Go to
-    Consulate Lobby** link. Follow it to the `Consulate Interior` plane, where
-    the Consulate Lobby is a portal cell whose panel's **Go to Consulate Hall**
-    link returns to the overworld.
+    **Happening now**, Sandbox Kickoff under **Upcoming events**, and a
+    **Go to doors → Consulate Lobby (in)** link. Follow it to the
+    `Consulate Interior` plane. In the lobby's panel,
+    **Go to out → Consulate Hall (out)** returns to the overworld.
+    Sample Apartment and Settlement Home also demonstrate property nesting.
+    Sample Home's named entrance from Residential Court has an unmapped anchor.
 12. **Staff-room privacy and public lottery mode** — as the fresh account
     from step 4, confirm the Warren is absent from the map, from `/regions/`
     and from `+where`. Market Row still shows the Staff Briefing event for
@@ -2191,9 +2193,3 @@ payments.
 ### Private plot follows
 
 Use `+plot/follow #N`, `+plot/follow #N.M`, and `+plot/mine` on your playable character. Plot detail pages show your own follow status. In the synthetic golden game, the Example Plot Follow fixture demonstrates group delivery in `+notices` alongside the separate request example. The ordinary `seed_sandbox` path keeps the existing story content and leaves follow activity empty.
-
-The live map marks the Consulate Hall doors **in** to the Consulate Lobby
-and the lobby's exit **out** to the Hall. The portal panel shows the named
-doors and their destinations. Sample Apartment and Settlement Home illustrate
-property nesting. Sample Home's Residential Court entrance illustrates a named
-entrance with an unmapped anchor.

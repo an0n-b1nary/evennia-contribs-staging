@@ -129,9 +129,11 @@
   }
 
   function portalPanelLabel(portal) {
-    var names = portal.exit_names || [];
+    var names = (portal.exit_names || []).filter(function (name) {
+      return name !== portal.destination_name;
+    });
     var label = portalLabel(portal);
-    if (names.some(function (name) { return name !== portal.destination_name; })) {
+    if (names.length) {
       return names.join(", ") + " → " + label;
     }
     return label;

@@ -617,6 +617,9 @@ class CmdMap(StrictSwitchMixin, MuxCommand):
             for plane in MapPlane.objects.filter(id__in={p[0] for p in positions.values()})
         }
 
+        layout_labels = {
+            group.value: group.label for group in direction.directions() if group.is_layout
+        }
         disagreements, shared, prefixed = [], [], []
         for room in rooms:
             exits = exits_by_room[room.id]
@@ -656,7 +659,7 @@ class CmdMap(StrictSwitchMixin, MuxCommand):
                 expected = _expected_cell(offset, source[:5])
                 if expected is None or _cell_matches(expected, target[:5]):
                     continue
-                label = direction.declared(exit_obj).label
+                label = layout_labels[offset]
                 found = f"({target[1]}, {target[2]})"
                 if target[0] != source[0]:
                     plane = planes_by_id.get(target[0])

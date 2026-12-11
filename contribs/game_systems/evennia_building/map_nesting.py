@@ -16,26 +16,31 @@ def property_boundary(anchor, entry, entrance_name):
     from .services import _exit
 
     spaces = None
-    supports_tags = False
+    inbound, outbound = ("in",), ("out", "o")
     if apps.is_installed("evennia_maps") and find_spec("evennia_maps.nesting") is not None:
+        from evennia_maps.direction import get_offsets
         from evennia_maps.nesting import retained_space
         from evennia_maps.typeclasses import MapsExitMixin
 
         spaces = retained_space(anchor.pk, entry.pk)
         if spaces:
-            exit_class = class_from_module(
+            exit_class = (
                 getattr(settings, "BASE_EXIT_TYPECLASS", "evennia.objects.objects.DefaultExit")
+                or settings.BASE_OBJECT_TYPECLASS
             )
-            supports_tags = issubclass(exit_class, MapsExitMixin)
-    entrance = _exit(
-        anchor, entry, entrance_name, generated_aliases=() if supports_tags else ("in",)
-    )
+            if isinstance(exit_class, str):
+                exit_class = class_from_module(exit_class, settings.TYPECLASS_PATHS)
+            if issubclass(exit_class, MapsExitMixin):
+                offsets = get_offsets()
+                inbound = tuple(alias for alias in inbound if alias in offsets)
+                outbound = tuple(alias for alias in outbound if alias in offsets)
+    entrance = _exit(anchor, entry, entrance_name, generated_aliases=inbound)
     departure = _exit(
         entry,
         anchor,
         outward=True,
         aliases=("outside",),
-        generated_aliases=() if supports_tags else ("out", "o"),
+        generated_aliases=outbound,
     )
     intent = (anchor.pk, entry.pk, spaces) if spaces else None
     return entrance, departure, intent
