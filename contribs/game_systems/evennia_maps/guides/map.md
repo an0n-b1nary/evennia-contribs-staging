@@ -26,7 +26,7 @@ Click a room to open its panel: a short description, who's there, scenes happeni
 - **Plots** that have had a scene in the room.
 - **Gathering:** what gathering in the room's terrain can turn up.
 
-On a wide screen the panel sits beside the map; on a phone it slides up from the bottom. Close it with its × button or Escape. Rooms on other planes are reached through **portals**, marked with an arrow. A portal room opens its panel like any other room, scenes and events included, and the panel has a **Go to** link for each place it leads, which opens that plane's live map. Pointing at a portal shows where it leads: "Consulate Hall · Consulate Lobby".
+On a wide screen the panel sits beside the map; on a phone it slides up from the bottom. Close it with its × button or Escape. Rooms on other planes are reached through **portals**, marked with an arrow. A portal room opens its panel like any other room, scenes and events included, and the panel has a **Go to** link for each place it leads, which opens that plane's live map. Pointing at a portal shows where it leads: "Consulate Hall · Consulate Lobby (in)".
 
 The **Room list** button under the map lists every room you can see, grouped by region. Each entry opens the same panel as clicking the map, so you can use the live map from a keyboard or with a screen reader.
 
@@ -53,3 +53,10 @@ The tag isn't part of the exit's name: the exit is still called "Salt Flats".
 :::insight[A map is a way of finding people]
 The map shows where the game is happening. That makes it the quickest way to find a scene, but it also shows where people are. So anything someone has chosen to keep private stays off it, and the live map is only for logged-in players.
 :::
+
+A portal can lead **in** to a nested map or **out** to its immediate parent. A
+portal with several destinations gets a directional marker when all visible
+destinations go the same way. The panel shows the actual door names alongside
+their destinations when they differ. In game, use the name shown in the exit
+list. A single eligible door can also answer to a displayed `IN` or `OUT`
+direction. Several doors leading in from the same room keep their own names.

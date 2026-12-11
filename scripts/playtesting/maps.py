@@ -558,20 +558,24 @@ class MapSuite:
         hall, hall_text = self.labelled["Consulate Hall"]
         assert hall["kind"] == "portal", hall
         # The tooltip names the room and its portal, then the usual detail.
-        assert hall_text.splitlines()[0].strip() == "Consulate Hall · Consulate Lobby", hall_text
+        assert hall_text.splitlines()[0].strip() == "Consulate Hall · Consulate Lobby (in)", (
+            hall_text
+        )
         markers = page.evaluate(PINS_JS)["portal"]
-        assert [marker["text"] for marker in markers] == ["\u21bb"], markers
+        assert [marker["text"] for marker in markers] == ["\u2198"], markers
         # The Plaza has a `down` exit onto the Undercroft: a floor, not a portal.
         assert self.labelled["Sandbox Plaza"][0]["kind"] == "sprite"
         self.shot(page, "live-portal-before-click")
         hall_panel = self.open_room(page, self.labelled, "Consulate Hall")
         to_interior = f"/map/{self.ids[INTERIOR]}/live/"
         assert self.go_to_links(hall_panel) == [
-            {"text": "Go to Consulate Lobby", "href": to_interior}
+            {"text": "Go to doors → Consulate Lobby (in)", "href": to_interior}
         ], hall_panel
         self.shot(page, "live-portal-panel")
         with page.expect_navigation():
-            page.locator("#evennia-maps-panel a", has_text="Go to Consulate Lobby").click()
+            page.locator(
+                "#evennia-maps-panel a", has_text="Go to doors → Consulate Lobby (in)"
+            ).click()
         assert urlsplit(page.url).path == to_interior, page.url
         self.ready(page)
         interior, interior_labelled = self.grid_check(page, self.feed[INTERIOR], "interior")
@@ -581,22 +585,67 @@ class MapSuite:
         )
         lobby, lobby_text = interior_labelled["Consulate Lobby"]
         assert lobby["kind"] == "portal", lobby
-        assert lobby_text.splitlines()[0].strip() == "Consulate Lobby · Consulate Hall", lobby_text
+        assert lobby_text.splitlines()[0].strip() == "Consulate Lobby · Consulate Hall (out)", (
+            lobby_text
+        )
         interior_portals = [tile for tile in self.feed[INTERIOR] if tile["portals"]]
         markers = page.evaluate(PINS_JS)["portal"]
         assert len(markers) == len(interior_portals), (markers, interior_portals)
-        assert {marker["text"] for marker in markers} == {"\u21bb"}, markers
+        assert {marker["text"] for marker in markers} == {"\u2196"}, markers
         self.shot(page, "live-interior-after-portal")
         lobby_panel = self.open_room(page, interior_labelled, "Consulate Lobby")
         to_overworld = f"/map/{self.ids[OVERWORLD]}/live/"
         assert self.go_to_links(lobby_panel) == [
-            {"text": "Go to Consulate Hall", "href": to_overworld}
+            {"text": "Go to out → Consulate Hall (out)", "href": to_overworld}
         ], lobby_panel
         self.shot(page, "live-interior-portal-panel")
         with page.expect_navigation():
-            page.locator("#evennia-maps-panel a", has_text="Go to Consulate Hall").click()
+            page.locator(
+                "#evennia-maps-panel a", has_text="Go to out → Consulate Hall (out)"
+            ).click()
         assert urlsplit(page.url).path == to_overworld, page.url
         self.ready(page)
+        # Keep this rendered test independent of the seed's single door.
+        # Add a second visible destination to the actual feed to exercise
+        # agreement and disagreement on the same Leaflet marker.
+        agreed = True
+        feed_pattern = f"**/api/v1/planes/{self.ids[OVERWORLD]}/tiles/**"
+
+        def with_second_portal(route):
+            response = route.fetch()
+            payload = response.json()
+            for tile in payload["results"]:
+                if tile["room_name"] == "Consulate Hall":
+                    tile["portals"].append(
+                        {
+                            "direction": "in" if agreed else "neutral",
+                            "destination_name": "Annex",
+                            "exit_names": ["Covered Walk"],
+                            "plane_id": self.ids[INTERIOR],
+                        }
+                    )
+            route.fulfill(response=response, json=payload)
+
+        page.route(feed_pattern, with_second_portal)
+        try:
+            self.live(page, self.ids[OVERWORLD])
+            expect(
+                page.locator(".evennia-maps-portal-marker.evennia-maps-portal-in")
+            ).to_have_count(1)
+            agreed = False
+            self.live(page, self.ids[OVERWORLD])
+            expect(
+                page.locator(".evennia-maps-portal-marker.evennia-maps-portal-neutral")
+            ).to_have_count(1)
+            mixed = self.open_room(page, self.label_cells(page), "Consulate Hall")
+            assert len(self.go_to_links(mixed)) == 2, mixed
+            assert any(
+                link["text"] == "Go to Covered Walk → Annex" for link in self.go_to_links(mixed)
+            ), mixed
+            self.shot(page, "live-mixed-portal-panel")
+        finally:
+            page.unroute(feed_pattern, with_second_portal)
+        self.live(page, self.ids[OVERWORLD])
         self.note(
             "portal",
             {
@@ -721,7 +770,10 @@ class MapSuite:
             "document.getElementById('evennia-maps-panel').contains(document.activeElement)"
         )
         for _ in range(20):
-            if page.evaluate("document.activeElement.textContent") == "Go to Consulate Lobby":
+            if (
+                page.evaluate("document.activeElement.textContent")
+                == "Go to doors → Consulate Lobby (in)"
+            ):
                 break
             page.keyboard.press("Tab")
         else:

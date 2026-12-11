@@ -19,7 +19,7 @@ world.utils.archiving.AbstractArchived for evennia_links.AbstractArchived
 (the same abstract fields, now shared infrastructure).
 """
 
-from django.db import models
+from django.db import connections, models, router, transaction
 from django.db.models import Q, UniqueConstraint
 
 from evennia_links import AbstractArchived
@@ -93,6 +93,37 @@ class MapPlane(AbstractArchived):
             ),
         ]
 
+    def save(self, *args, **kwargs):
+        """Keep graph identity and cached commands in sync with floor edits."""
+        fields = kwargs.get("update_fields")
+        if self._state.adding or (
+            fields is not None and not {"zstack", "is_archived"} & set(fields)
+        ):
+            return super().save(*args, **kwargs)
+
+        from evennia_maps.nesting import acquire_graph, plane_space, refresh_spaces, retire_space
+
+        using = kwargs.get("using") or router.db_for_write(type(self), instance=self)
+        with transaction.atomic(using=using):
+            planes = (
+                MapPlane.all_objects.using(using)
+                .filter(pk=self.pk)
+                .only("id", "zstack", "is_archived")
+            )
+            if connections[using].vendor == "sqlite":
+                planes.update(zstack=models.F("zstack"))
+            previous = planes.select_for_update().first()
+            result = super().save(*args, **kwargs)
+            current = planes.first()
+            if previous and current:
+                old_space, new_space = plane_space(previous), plane_space(current)
+                if old_space != new_space:
+                    acquire_graph(using=using)
+                    retire_space(old_space, using=using)
+                if old_space != new_space or previous.is_archived != current.is_archived:
+                    refresh_spaces({old_space, new_space}, using=using)
+            return result
+
     def __str__(self):
         return self.name
 
@@ -149,3 +180,32 @@ class RoomTile(models.Model):
     def __str__(self):
         room_label = self.room_name or f"Room #{self.room_id}"
         return f"{room_label} @ {self.plane.name}({self.x},{self.y})"
+
+
+class SpaceGraphLock(models.Model):
+    """The shared write lock for coordinate-space relationships."""
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=Q(id=1), name="maps_graph_singleton")]  # noqa: RUF012
+
+
+class SpaceNesting(models.Model):
+    """An attachment or an explicit staff choice to leave a space top-level."""
+
+    # 'stack:' + a full 100-character zstack, or 'plane:' + a bigint PK.
+    child = models.CharField(max_length=106, unique=True)
+    parent = models.CharField(max_length=106, null=True, db_index=True)
+    anchor_room_id = models.PositiveBigIntegerField(null=True)
+    parent_retired = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [  # noqa: RUF012
+            models.CheckConstraint(
+                condition=~Q(child=models.F("parent")), name="maps_no_self_parent"
+            ),
+            models.CheckConstraint(
+                condition=Q(parent__isnull=True, anchor_room_id__isnull=True, parent_retired=False)
+                | Q(parent__isnull=False, anchor_room_id__isnull=False, anchor_room_id__gt=0),
+                name="maps_attachment_requires_anchor",
+            ),
+        ]

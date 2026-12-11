@@ -120,7 +120,21 @@
   function portalLabel(portal) {
     // Raw text: escape it where HTML is built (the tooltip), never where it is
     // set as textContent (the panel's links).
-    return portal.destination_name;
+    var direction = portal.direction;
+    var label = portal.destination_name;
+    if (direction === "in" || direction === "out") {
+      label += " (" + direction + ")";
+    }
+    return label;
+  }
+
+  function portalPanelLabel(portal) {
+    var names = portal.exit_names || [];
+    var label = portalLabel(portal);
+    if (names.some(function (name) { return name !== portal.destination_name; })) {
+      return names.join(", ") + " → " + label;
+    }
+    return label;
   }
 
   function hangoutLabel(type) {
@@ -298,6 +312,11 @@
     // arrow has to stay legible at every zoom, so it is a pin like the lore and
     // hangout markers rather than part of the cell. A live scene turns the
     // cell's border to the active colour; fill and glyph stay the portal's.
+    var direction = tile.portals[0].direction;
+    var agrees = tile.portals.every(function (portal) { return portal.direction === direction; });
+    var marker = agrees && direction === "in" ? "in" :
+      agrees && direction === "out" ? "out" : "neutral";
+    var glyph = marker === "in" ? "&#8600;" : marker === "out" ? "&#8598;" : "&#8635;";
     return [
       L.rectangle(cellBounds(tile), {
         className:
@@ -310,7 +329,8 @@
       L.marker(cellCenter(tile), {
         icon: L.divIcon({
           className: "",
-          html: '<div class="evennia-maps-portal-marker">&#8635;</div>',
+          html: '<div class="evennia-maps-portal-marker evennia-maps-portal-' +
+            marker + '">' + glyph + "</div>",
           iconSize: [TILE_PX, TILE_PX],
         }),
         interactive: false,
@@ -525,7 +545,7 @@
       // may not see, so the fetched and the fallback panel agree.
       var actions = (tile.portals || []).map(function (portal) {
         return {
-          label: "Go to " + portalLabel(portal),
+          label: "Go to " + portalPanelLabel(portal),
           url: urlFor(urls.liveMap, portal.plane_id),
         };
       });

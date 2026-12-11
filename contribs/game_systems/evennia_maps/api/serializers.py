@@ -58,6 +58,8 @@ class PortalSerializer(serializers.Serializer):
 
     plane_id = serializers.IntegerField()
     destination_name = serializers.CharField()
+    direction = serializers.ChoiceField(choices=("in", "out", "neutral"))
+    exit_names = serializers.ListField(child=serializers.CharField())
 
 
 class RoomTileSerializer(serializers.Serializer):

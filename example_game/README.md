@@ -2191,3 +2191,9 @@ payments.
 ### Private plot follows
 
 Use `+plot/follow #N`, `+plot/follow #N.M`, and `+plot/mine` on your playable character. Plot detail pages show your own follow status. In the synthetic golden game, the Example Plot Follow fixture demonstrates group delivery in `+notices` alongside the separate request example. The ordinary `seed_sandbox` path keeps the existing story content and leaves follow activity empty.
+
+The live map marks the Consulate Hall doors **in** to the Consulate Lobby
+and the lobby's exit **out** to the Hall. The portal panel shows the named
+doors and their destinations. Sample Apartment and Settlement Home illustrate
+property nesting. Sample Home's Residential Court entrance illustrates a named
+entrance with an unmapped anchor.

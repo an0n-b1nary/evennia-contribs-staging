@@ -30,13 +30,14 @@ from hashlib import sha256
 
 from django.conf import settings
 from django.core import signing
+from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from evennia.commands.default.muxcommand import MuxCommand
 
 from evennia_links.command_syntax import StrictSwitchMixin
-from evennia_maps import direction, layout, placement
+from evennia_maps import direction, layout, nesting, placement
 from evennia_maps.direction import resolve as resolve_direction
-from evennia_maps.models import MapPlane, RoomTile
+from evennia_maps.models import MapPlane, RoomTile, SpaceNesting
 from evennia_maps.permissions import is_staff, room_attr_values
 
 
@@ -187,6 +188,9 @@ class CmdMap(StrictSwitchMixin, MuxCommand):
         +map/exits [<room>]             - (Staff) List a room's exits with
                                            their tags, where each tag came
                                            from, and the names that work
+        +map/nest <plane>=<anchor>      - (Staff) Attach the plane or stack to
+                                           the anchor room's coordinate space
+        +map/unnest <plane>             - (Staff) Make the plane or stack top-level
         +map/check                      - Lint: unmapped neighbors, missing
                                            terrain snapshots, tiles on room
                                            types declared off-map; with exit
@@ -209,6 +213,8 @@ class CmdMap(StrictSwitchMixin, MuxCommand):
         "unpin",
         "reflow",
         "exits",
+        "nest",
+        "unnest",
         "check",
     )
 
@@ -235,6 +241,8 @@ class CmdMap(StrictSwitchMixin, MuxCommand):
             "unpin": lambda: self._do_pin(False),
             "reflow": self._do_reflow,
             "exits": self._do_exits,
+            "nest": lambda: self._do_nesting(clear=False),
+            "unnest": lambda: self._do_nesting(clear=True),
             "check": self._do_check,
         }
         handler = dispatch.get(switch)
@@ -296,6 +304,37 @@ class CmdMap(StrictSwitchMixin, MuxCommand):
     # ------------------------------------------------------------------
     # Staff-only
     # ------------------------------------------------------------------
+
+    def _do_nesting(self, *, clear):
+        if not is_staff(self.caller):
+            self.caller.msg("|rYou need staff permissions to change map nesting.|n")
+            return
+        name = (self.lhs or "").strip()
+        ref = (self.rhs or "").strip()
+        if not name or (clear and "=" in self.args) or (not clear and (not ref or "=" in ref)):
+            self.caller.msg(
+                "Usage: +map/unnest <plane>" if clear else "Usage: +map/nest <plane>=<anchor>"
+            )
+            return
+        planes = list(MapPlane.objects.filter(name__iexact=name)[:2])
+        if len(planes) != 1:
+            self.caller.msg("Specify one current plane by its unambiguous name.")
+            return
+        plane = planes[0]
+        anchor = None if clear else _room_ref(self.caller, ref)
+        if not clear and anchor is None:
+            return
+        try:
+            changed = nesting.set_nesting(plane, anchor)
+        except ValidationError as exc:
+            self.caller.msg(exc.messages[0])
+            return
+        if not changed:
+            self.caller.msg(f"Map nesting for {plane.name} is already set that way.")
+        elif anchor is None:
+            self.caller.msg(f"{plane.name} is now top-level.")
+        else:
+            self.caller.msg(f"{plane.name} is now nested under {anchor.key}.")
 
     def _do_place(self):
         if not is_staff(self.caller):
@@ -571,7 +610,8 @@ class CmdMap(StrictSwitchMixin, MuxCommand):
         wanted = set(exits_by_room)
         for exits in exits_by_room.values():
             wanted.update(e.db_destination_id for e in exits)
-        positions = direction.tile_positions(wanted)
+        positions = direction.tile_positions(wanted, include_archived_flag=True)
+        parents = direction.position_parents(positions)
         planes_by_id = {
             plane.id: plane
             for plane in MapPlane.objects.filter(id__in={p[0] for p in positions.values()})
@@ -580,7 +620,7 @@ class CmdMap(StrictSwitchMixin, MuxCommand):
         disagreements, shared, prefixed = [], [], []
         for room in rooms:
             exits = exits_by_room[room.id]
-            tags = direction.room_exit_tags(room, exits=exits, positions=positions)
+            tags = direction.room_exit_tags(room, exits=exits, positions=positions, parents=parents)
             owners = {}
             for exit_obj in exits:
                 for trigger in _exit_triggers_now(exit_obj, tags):
@@ -613,8 +653,8 @@ class CmdMap(StrictSwitchMixin, MuxCommand):
                 offset = resolve_direction(exit_obj)
                 if source is None or target is None or offset is None:
                     continue
-                expected = _expected_cell(offset, source)
-                if expected is None or _cell_matches(expected, target):
+                expected = _expected_cell(offset, source[:5])
+                if expected is None or _cell_matches(expected, target[:5]):
                     continue
                 label = direction.declared(exit_obj).label
                 found = f"({target[1]}, {target[2]})"
@@ -640,6 +680,49 @@ class CmdMap(StrictSwitchMixin, MuxCommand):
             lines.extend(rows[:_MAX_ROWS])
         return lines
 
+    def _nesting_check_sections(self, exits_by_room):
+        placed = set(exits_by_room)
+        destinations = {
+            exit_obj.db_destination_id for exits in exits_by_room.values() for exit_obj in exits
+        }
+        positions = direction.tile_positions(placed | destinations, include_archived_flag=True)
+        spaces = nesting.positions_by_room(placed)
+        parents = direction.position_parents(positions)
+        invalid, missing, disagreements = [], [], []
+        for row in SpaceNesting.objects.filter(parent__isnull=False).order_by("child"):
+            if row.parent_retired:
+                invalid.append(f"  {row.child}: parent {row.parent} was removed")
+                continue
+            anchor = row.anchor_room_id
+            if spaces.get(anchor) != row.parent:
+                invalid.append(f"  {row.child}: anchor #{anchor} is off parent {row.parent}")
+                continue
+            if not any(
+                spaces.get(exit_obj.db_destination_id) == row.child
+                for exit_obj in exits_by_room.get(anchor, ())
+            ):
+                missing.append(f"  {row.child}: no exit from anchor #{anchor}")
+        for room_id, exits in exits_by_room.items():
+            for exit_obj in exits:
+                realized = direction.structural_direction(
+                    room_id, exit_obj.db_destination_id, positions, parents
+                )
+                for kind in sorted(
+                    direction.declared_portal_kinds(exit_obj, positions) - {realized}
+                ):
+                    disagreements.append(
+                        f"  #{room_id}: {exit_obj.key} declares {kind}, structure is {realized}"
+                    )
+        lines = []
+        for heading, rows in (
+            ("Invalid nesting anchors or retired parents", invalid),
+            ("Nesting anchors missing a child exit", missing),
+            ("Declared in/out that disagree with nesting", disagreements),
+        ):
+            lines.append(f"{heading}: {len(rows)}")
+            lines.extend(rows[:_MAX_ROWS])
+        return lines
+
     def _do_check(self):
         if not is_staff(self.caller):
             self.caller.msg("|rYou need staff permissions to run map checks.|n")
@@ -649,8 +732,11 @@ class CmdMap(StrictSwitchMixin, MuxCommand):
         # .exists() per exit per tile — this loop walks the entire map.
         placed_room_ids = set(RoomTile.objects.values_list("room_id", flat=True))
         gaps = []
+        exits_by_room = {}
         for tile in RoomTile.objects.select_related("plane").all():
-            for exit_obj in tile.room.exits:
+            exits = direction.room_exits(tile.room)
+            exits_by_room[tile.room_id] = exits
+            for exit_obj in exits:
                 if resolve_direction(exit_obj) is None:
                     continue
                 dest = exit_obj.destination
@@ -684,5 +770,6 @@ class CmdMap(StrictSwitchMixin, MuxCommand):
             )
             for t in offmap[:10]:
                 lines.append(f"  #{t.room_id} {t.room_name} on {t.plane.name}")
+        lines.extend(self._nesting_check_sections(exits_by_room))
         lines.extend(self._exit_check_sections())
         self.caller.msg("\n".join(lines))

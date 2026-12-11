@@ -136,6 +136,7 @@ class Property(models.Model):
     state = models.CharField(max_length=20, default="live")
     provenance = models.JSONField(default=dict)
     archive_data = models.JSONField(default=dict)
+    nesting_initialized = models.BooleanField(default=False, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

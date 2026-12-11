@@ -1458,3 +1458,146 @@ class TestCmdMapCheckWithoutMixins(MapsCommandTestCase):
         self.assertNotIn("Declared directions that disagree", result)
         self.assertNotIn("Triggers shared", result)
         self.assertNotIn("begin with a tag", result)
+
+
+class TestNestingTags(MixinTestCase):
+    """Actual traversal commands reflect changes to an immediate space relationship."""
+
+    def test_current_and_future_floors_share_only_immediate_parent(self):
+        from django.core.exceptions import ValidationError
+
+        from evennia_maps.nesting import set_nesting
+
+        town = _make_plane("Town ground", zstack="town")
+        gate = self.placed_room("Town gate", 0, 0, plane=town)
+        entrance = self.make_exit("City Gate", destination=gate)
+        self.assertEqual(built_triggers(entrance), {"city gate"})
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertTrue(set_nesting(town, self.origin))
+        self.assertEqual(built_triggers(entrance), {"city gate", "in"})
+        self.assert_moves_with("in", entrance)
+        upper = _make_plane("Town upper", zstack="town", elevation=1)
+        roof = self.placed_room("Town roof", 0, 0, plane=upper)
+        another = self.placed_room("Street", 2, 0)
+        self.make_exit("Roof Ladder", location=gate, destination=roof)
+        self.assertEqual(
+            next(exit_obj for exit_obj in gate.exits if exit_obj.key == "Roof Ladder")
+            .get_exit_tag()
+            .label,
+            "UP",
+        )
+        returned = self.make_exit("Gatehouse", location=roof, destination=another)
+        self.assertEqual(built_triggers(returned), {"gatehouse", "out", "o"})
+        home = _make_plane("Residence")
+        bedroom = self.placed_room("Bedroom", 0, 0, plane=home)
+        set_nesting(home, roof)
+        shortcut = self.make_exit("Skybridge", location=bedroom, destination=self.origin)
+        self.assertIsNone(shortcut.get_exit_tag())
+        with self.assertRaisesMessage(ValidationError, "cycle"):
+            set_nesting(self.plane, bedroom)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertTrue(set_nesting(upper))
+            self.assertFalse(set_nesting(town))
+        self.assertEqual(built_triggers(entrance), {"city gate"})
+        self.assertEqual(built_triggers(returned), {"gatehouse"})
+
+    def test_hidden_and_compass_doors_count_against_in_shortcut(self):
+        from evennia_maps.nesting import set_nesting
+
+        first = _make_plane("Interior A")
+        second = _make_plane("Interior B")
+        one = self.placed_room("Inside A", 0, 0, plane=first)
+        two = self.placed_room("Inside B", 0, 0, plane=second)
+        set_nesting(first, self.origin)
+        set_nesting(second, self.origin)
+        entrance = self.make_exit("Bakery", destination=one, aliases=["bake"])
+        self.assertIn("in", built_triggers(entrance))
+        with self.captureOnCommitCallbacks(execute=True):
+            self.make_exit("Secret stairs", destination=two, aliases=["north"], locks="view:none()")
+        self.assertEqual(built_triggers(entrance), {"bakery", "bake"})
+
+    def test_generated_legacy_aliases_yield_to_structure_and_manual_declarations(self):
+        from evennia_maps.nesting import GENERATED_DIRECTION_CATEGORY, set_nesting
+
+        plane = _make_plane("Bakery")
+        room = self.placed_room("Front Counter", 0, 0, plane=plane)
+        door = self.make_exit("Bakery door", destination=room)
+        door.aliases.add("in", category=GENERATED_DIRECTION_CATEGORY)
+        self.assertEqual(built_triggers(door), {"bakery door"})
+        set_nesting(plane, self.origin)
+        self.assertEqual(door.get_exit_tag().source, direction.SOURCE_MAP)
+        set_nesting(plane)
+        door.aliases.add("in")
+        self.assertEqual(door.get_exit_tag().source, direction.SOURCE_DECLARED)
+        self.assertEqual(direction.exit_triggers(door, door.get_exit_tag()), ["in"])
+
+    def test_retired_parent_key_never_adopts_a_replacement(self):
+        from evennia_maps.models import SpaceNesting
+        from evennia_maps.nesting import plane_space, set_nesting
+
+        parent = _make_plane("Town ground", zstack="town")
+        other_floor = _make_plane("Town loft", zstack="town", elevation=1)
+        town = self.placed_room("Market", 0, 0, plane=parent)
+        loft = self.placed_room("Loft", 0, 0, plane=other_floor)
+        child = _make_plane("Bakery")
+        counter = self.placed_room("Front Counter", 0, 0, plane=child)
+        entrance = self.make_exit("Bakery door", location=town, destination=counter)
+        second = self.make_exit("Second door", location=loft, destination=counter)
+        set_nesting(child, town)
+        self.assertIn("in", built_triggers(entrance))
+        self.assertIn("in", built_triggers(second))
+        with self.captureOnCommitCallbacks(execute=True):
+            other_floor.delete()
+        self.assertFalse(SpaceNesting.objects.get(child=plane_space(child)).parent_retired)
+        from django.contrib.admin import AdminSite
+
+        from evennia_maps.admin import MapPlaneAdmin
+
+        with self.captureOnCommitCallbacks(execute=True):
+            parent.zstack = "relabeled"
+            MapPlaneAdmin(MapPlane, AdminSite()).save_model(None, parent, None, True)
+        self.assertEqual(built_triggers(entrance), {"bakery door"})
+        self.assertTrue(SpaceNesting.objects.get(child=plane_space(child)).parent_retired)
+        successor = _make_plane("Replacement", zstack="town")
+        placement.move_tile(town, 0, 0, plane=successor)
+        self.assertIsNone(entrance.get_exit_tag())
+        with self.captureOnCommitCallbacks(execute=True):
+            set_nesting(child, town)
+        self.assertIn("in", built_triggers(entrance))
+        with self.captureOnCommitCallbacks(execute=True):
+            successor.delete()
+        self.assertTrue(SpaceNesting.objects.get(child=plane_space(child)).parent_retired)
+        self.assertEqual(built_triggers(entrance), {"bakery door"})
+
+
+class TestCmdMapNesting(ExitCommandTestCase):
+    """Use the real MUX command path for creation, lint, and an explicit clear."""
+
+    def test_staff_controls_and_diagnostics_work_with_stock_exit(self):
+        from evennia_maps.models import SpaceNesting
+        from evennia_maps.nesting import plane_space
+
+        child = _make_plane("Town Hall")
+        hall = self.placed_room("Hall", 0, 0, plane=child)
+        self.assertIn(
+            "staff permissions",
+            self.call(CmdMap(), f"/nest {child.name}=#{self.room1.pk}", caller=self.char2),
+        )
+        self.assertFalse(SpaceNesting.objects.exists())
+        self.assertIn(
+            "now nested",
+            self.call(CmdMap(), f"/ne town hall=#{self.room1.pk}", caller=self.char1),
+        )
+        self.assertIn(
+            "Nesting anchors missing a child exit: 1",
+            self.call(CmdMap(), "/check", caller=self.char1),
+        )
+        exit_obj = self.make_exit("Wrong Way", ["out"], destination=hall, typeclass=DefaultExit)
+        result = self.call(CmdMap(), "/check", caller=self.char1)
+        self.assertIn("Nesting anchors missing a child exit: 0", result)
+        self.assertIn(f"{exit_obj.key} declares out, structure is in", result)
+        placement.unplace_tile(self.room1)
+        result = self.call(CmdMap(), "/check", caller=self.char1)
+        self.assertIn("Invalid nesting anchors or retired parents: 1", result)
+        self.assertIn("now top-level", self.call(CmdMap(), "/unnest Town Hall", caller=self.char1))
+        self.assertIsNone(SpaceNesting.objects.get(child=plane_space(child)).parent)

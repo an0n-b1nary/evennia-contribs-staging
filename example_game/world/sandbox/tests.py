@@ -662,7 +662,7 @@ class TestSeededMapWorld(SeededSandboxMixin, EvenniaTest):
             with self.subTest(room=name):
                 self.assertIn(value, HANGOUT_TYPES)
 
-    def test_the_portal_is_inferred_from_geometry_alone(self):
+    def test_the_portal_has_structural_direction_and_actual_exit_names(self):
         # There is no portal flag anywhere. Consulate Hall gets a portal
         # purely because one of its exits lands on another coordinate space -
         # and the plain "doors" exit that does it carries no direction alias,
@@ -683,7 +683,16 @@ class TestSeededMapWorld(SeededSandboxMixin, EvenniaTest):
         hall = RoomTile.objects.get(room_name="Consulate Hall").room_id
         self.assertEqual(
             surface_portals,
-            {hall: [{"plane_id": interior.pk, "destination_name": "Consulate Lobby"}]},
+            {
+                hall: [
+                    {
+                        "plane_id": interior.pk,
+                        "destination_name": "Consulate Lobby",
+                        "direction": "in",
+                        "exit_names": ["doors"],
+                    }
+                ]
+            },
         )
         interior_portals = portals_by_room(
             [tile.room_id for tile in RoomTile.objects.filter(plane=interior)],
@@ -693,7 +702,14 @@ class TestSeededMapWorld(SeededSandboxMixin, EvenniaTest):
         lobby = RoomTile.objects.get(room_name="Consulate Lobby").room_id
         self.assertEqual(
             interior_portals[lobby],
-            [{"plane_id": surface.pk, "destination_name": "Consulate Hall"}],
+            [
+                {
+                    "plane_id": surface.pk,
+                    "destination_name": "Consulate Hall",
+                    "direction": "out",
+                    "exit_names": ["out"],
+                }
+            ],
         )
 
     def _room_named(self, name):
@@ -1271,7 +1287,15 @@ class TestMapWebSurface(SeededSandboxMixin, EvenniaTest):
             [content.CALENDAR_EVENTS_BY_SLUG["kickoff"]["title"]],
         )
         self.assertEqual(
-            hall["portals"], [{"plane_id": interior.pk, "destination_name": "Consulate Lobby"}]
+            hall["portals"],
+            [
+                {
+                    "plane_id": interior.pk,
+                    "destination_name": "Consulate Lobby",
+                    "direction": "in",
+                    "exit_names": ["doors"],
+                }
+            ],
         )
 
     def test_outbound_link_table_resolves_every_role(self):

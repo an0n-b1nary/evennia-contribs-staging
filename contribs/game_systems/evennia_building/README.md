@@ -1,6 +1,6 @@
 # evennia-building
 
-Version 0.5.0 supplies reviewed private homes, public frontier and mixed
+Version 0.6.0 supplies reviewed private homes, public frontier and mixed
 settlements. Shared authors draft together under the lead's quotas; every
 contributor acknowledges the exact candidate and content reuse terms. Each
 proposed home owner accepts their own boundary. Staff approve the entire frozen
@@ -304,3 +304,20 @@ renames existing defaults and updates stored candidates, agreements, archives
 and linked Jobs fingerprints. It preserves object identities and migration
 history. Direction aliases and names work without Maps; tagged display belongs
 to Maps' optional exit-tag mixin.
+
+### Property entrances and Maps
+
+With Maps 0.13, promotion attaches retained mapped interiors to their actual
+parent street or property. Mixed frontier streets move to the live grid first,
+then the separate homes and shops attach there. Nested areas keep their own
+maps and visibility rules.
+
+Use the entrance's displayed name. A single eligible mapped entrance can
+answer to `in`. Doors sharing a street retain their names. `outside` remains
+available for property departures. Unmapped properties and stock exit
+typeclasses retain the Building directional aliases. Those generated aliases
+are stored in the `building_generated_direction` category, still returned by
+`aliases.all()`. The upgrade preserves alias keys, custom names and reviewed
+history, and initializes existing mapped properties when both schemas are
+available. Staff can map previously unmapped properties and explicitly set
+their nesting with `+map/nest`.

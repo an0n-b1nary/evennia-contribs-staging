@@ -334,7 +334,45 @@ class TestFrontier(EvenniaCommandTestMixin, EvenniaTest):
             entrance_name="other home",
         )
         self.acknowledge_all()
-        result = self.approve()
+        from django.db import connection
+
+        graph_seen = False
+        geometry_after_graph = []
+
+        def trace(execute, sql, params, many, context):
+            nonlocal graph_seen
+            statement = sql.upper().lstrip()
+            if statement.startswith("UPDATE") and "EVENNIA_MAPS_SPACEGRAPHLOCK" in statement:
+                graph_seen = True
+            if (
+                graph_seen
+                and statement.startswith(("INSERT", "UPDATE", "DELETE"))
+                and any(
+                    table in statement
+                    for table in ("EVENNIA_MAPS_MAPPLANE", "EVENNIA_MAPS_ROOMTILE")
+                )
+            ):
+                geometry_after_graph.append(statement)
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(trace):
+            result = self.approve()
+        if apps.is_installed("evennia_maps"):
+            from evennia_maps.models import RoomTile, SpaceNesting
+            from evennia_maps.nesting import plane_space
+
+            self.assertTrue(graph_seen)
+            self.assertEqual(geometry_after_graph, [])
+            self.assertEqual(RoomTile.objects.get(room=self.entry.room).plane_id, self.plane.pk)
+            self.assertEqual(
+                SpaceNesting.objects.filter(
+                    parent=plane_space(self.plane), anchor_room_id=self.entry.room_id
+                ).count(),
+                2,
+            )
+            self.assertEqual(
+                result.promotion.properties.filter(nesting_initialized=True).count(), 2
+            )
         self.assertEqual(result.promotion.properties.count(), 2)
         self.assertNotEqual(
             Property.objects.get(part=first).owner_id, Property.objects.get(part=second).owner_id
