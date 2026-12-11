@@ -22,6 +22,7 @@ from evennia_maps.api.pagination import MapsCursorPagination, TilePagination
 from evennia_maps.api.serializers import PlaneSerializer, RoomTileSerializer
 from evennia_maps.detail import build_detail
 from evennia_maps.models import MapPlane, RoomTile
+from evennia_maps.nesting import parents_for, plane_space, portal_direction
 from evennia_maps.overlays import collect_overlays
 from evennia_maps.permissions import (
     is_plane_visible,
@@ -48,12 +49,11 @@ def portals_by_room(room_ids, *, source_plane, staff, viewer=None):
     geometry-inferred, not an in-game concept: a tile's own exits are the
     only signal.
 
-    Each portal is ``{"plane_id", "destination_name"}``, named for the
-    destination room. A room with exits to two rooms on one plane has two
+    Each portal carries the destination name, its visible exit names and direction. A room with exits to two rooms on one plane has two
     portals; two exits to the same room give one. Order is by destination
     name, then plane and room id, so it is the same on every request.
 
-    Two bulk queries (exits, then destination tiles) rather than a per-room
+    Bulk exit, destination-tile and relationship queries avoid a per-room
     ``room.exits`` walk, since exits are ordinary ObjectDB rows —
     ``db_destination`` is Evennia's own exit marker. Visibility is applied
     per portal: archived planes are left out (PlaneViewSet hides them, so a
@@ -82,18 +82,18 @@ def portals_by_room(room_ids, *, source_plane, staff, viewer=None):
     rows = (
         ObjectDB.objects.filter(db_location_id__in=room_ids, db_destination__isnull=False)
         .order_by("pk")
-        .values_list("db_location_id", "db_destination_id", "db_lock_storage")
+        .values_list("db_location_id", "db_destination_id", "db_lock_storage", "db_key", "pk")
     )
     # A secret exit (no default view lock) is no portal for players: a named
     # "Go to" link would reveal it (D31). Staff still see it.
     exit_rows = [
-        (source_id, dest_id)
-        for source_id, dest_id, lock_storage in rows
+        (source_id, dest_id, name, pk)
+        for source_id, dest_id, lock_storage, name, pk in rows
         if staff or is_public_lock_storage(lock_storage)
     ]
     if not exit_rows:
         return {}
-    dest_room_ids = {dest_id for _, dest_id in exit_rows}
+    dest_room_ids = {dest_id for _, dest_id, _, _ in exit_rows}
     dest_tiles = (
         RoomTile.objects.filter(room_id__in=dest_room_ids, plane__is_archived=False)
         .exclude(plane_id=source_plane.pk)
@@ -101,9 +101,11 @@ def portals_by_room(room_ids, *, source_plane, staff, viewer=None):
     )
     plane_visible = {}
     portal_by_dest = {}
+    source_space = plane_space(source_plane)
+    destination_spaces = {}
     for tile in dest_tiles:
         # Another floor in this stack is not a portal; any other plane is.
-        if tile.plane.zstack and tile.plane.zstack == source_plane.zstack:
+        if plane_space(tile.plane) == source_space:
             continue
         if tile.plane_id not in plane_visible:
             plane_visible[tile.plane_id] = is_plane_visible(tile.plane, staff=staff, viewer=viewer)
@@ -111,17 +113,24 @@ def portals_by_room(room_ids, *, source_plane, staff, viewer=None):
             continue
         if not staff and not is_room_web_visible(tile.room, viewer):
             continue
+        destination_spaces[tile.room_id] = plane_space(tile.plane)
         portal_by_dest[tile.room_id] = {
             "plane_id": tile.plane_id,
             "destination_name": tile.room_name or tile.room.key,
         }
     if not portal_by_dest:
         return {}
+    parents = parents_for({source_space, *destination_spaces.values()})
+    for dest_id, portal in portal_by_dest.items():
+        portal["direction"] = portal_direction(source_space, destination_spaces[dest_id], parents)
     found = {}
-    for source_room_id, dest_room_id in exit_rows:
+    for source_room_id, dest_room_id, name, pk in exit_rows:
         portal = portal_by_dest.get(dest_room_id)
         if portal is not None:
-            found.setdefault(source_room_id, {})[dest_room_id] = portal
+            group = found.setdefault(source_room_id, {}).setdefault(
+                dest_room_id, {**portal, "exit_names": []}
+            )
+            group["exit_names"].append((name, pk))
     result = {}
     for source_room_id, by_dest in found.items():
         ordered = sorted(
@@ -133,7 +142,10 @@ def portals_by_room(room_ids, *, source_plane, staff, viewer=None):
                 item[0],
             ),
         )
-        result[source_room_id] = [dict(portal) for _, portal in ordered]
+        for _, portal in ordered:
+            names = sorted(portal["exit_names"], key=lambda row: (row[0].casefold(), row[1]))
+            portal["exit_names"] = list(dict.fromkeys(name for name, _ in names))
+        result[source_room_id] = [portal for _, portal in ordered]
     return result
 
 

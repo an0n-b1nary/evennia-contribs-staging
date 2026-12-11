@@ -115,7 +115,7 @@ def _call_in_reactor_thread(func):
     reactor.callFromThread(func)
 
 
-def schedule_refresh(room_ids, *, skip_exit_ids=(), expand=True):
+def schedule_refresh(room_ids, *, skip_exit_ids=(), expand=True, using=None):
     """
     Refresh exit commands in some rooms once the current transaction commits.
 
@@ -147,4 +147,4 @@ def schedule_refresh(room_ids, *, skip_exit_ids=(), expand=True):
         except Exception:
             logger.exception("evennia_maps.exit_commands: exit refresh failed for rooms %s", ids)
 
-    transaction.on_commit(run_refresh, robust=True)
+    transaction.on_commit(run_refresh, using=using, robust=True)

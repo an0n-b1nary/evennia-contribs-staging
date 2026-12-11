@@ -60,3 +60,7 @@ While standing in your apartment draft, use `+consent/request`. The parent owner
 After approval, the parent cannot block the agreed passage against the apartment owner, its residents or its admitted entry guests. This grants no other parent rooms, floor plans, editing or installation rights. Apartments cannot have their own apartments.
 
 Staff may propose replacement passage. Each owner inspects it with `+passage <change>` and previews acceptance with `+passage/accept <change>`, then repeats the printed token command. Both current owners must agree before staff applies it. Renaming an automatically named door preserves passage and archive restoration: agreements identify the exit, its endpoints and its permissions.
+
+Use the named door to enter a promoted home or shop. In a mapped room with one
+eligible entrance, the exit list can show `IN` as a shortcut. Use the individual
+names when several entrances share a street. Type `outside` to leave.

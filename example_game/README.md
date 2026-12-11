@@ -50,14 +50,16 @@ ignore-filtering runs before header/highlight in the cooperative `msg()` chain
 — see both contribs' READMEs; `MapsRoomMixin` takes no part in that chain and
 is the only room mixin that overrides `get_display_exits()`, so its position
 is free). `typeclasses/exits.py` mixes in `MapsExitMixin`, so exits list with
-tags (`<N> gallery`) and answer their direction's names. Three tags come
-from the map alone: the Garden Walk's way back, keyed `plaza` with no
+tags (`<N> gallery`) and answer their direction's names. Three grid exits
+infer tags from their coordinates. The Garden Walk's way back, keyed `plaza` with no
 direction alias, lists as `<E> plaza` and answers `e`, `east` and `plaza`,
-because the Plaza is the cell east of it; and Sample Home's undeclared doors
+because the Plaza is the cell east of it. Sample Home's undeclared doors
 list as `<UP> upstairs` and, from the Restricted Bedroom, `<DOWN> Sample
 Home`, because the map puts the two floors at the same x/y. The bedroom is
 private to its owner on the web map, but only staff and secret rooms are kept
-from map tags, so a home's own doors still get them. Pose/say/emit activity reaches `evennia_rptracker` and
+from map tags, so a home's own doors still get them. The Consulate, Sample
+Apartment, and Settlement Home also illustrate how nesting supplies `<IN>`
+and `<OUT>` tags. Pose/say/emit activity reaches `evennia_rptracker` and
 `evennia_scenes` through `evennia_posing`'s `pose_recorded` signal:
 `world/sandbox/apps.py` connects it, at server start, to the single ordered
 listener in `world/sandbox/glue.py`, which calls `capture_to_scene`, then
@@ -1485,10 +1487,12 @@ Three mechanisms, for three different needs:
     and check its lore, plot and gathering sections, then narrow the window
     below 768px and confirm the panel becomes a bottom sheet that Escape
     closes. Then click Consulate Hall: its panel lists Kickoff Rehearsal under
-    **Happening now**, Sandbox Kickoff under **Upcoming events**, and a **Go to
-    Consulate Lobby** link. Follow it to the `Consulate Interior` plane, where
-    the Consulate Lobby is a portal cell whose panel's **Go to Consulate Hall**
-    link returns to the overworld.
+    **Happening now**, Sandbox Kickoff under **Upcoming events**, and a
+    **Go to doors → Consulate Lobby (in)** link. Follow it to the
+    `Consulate Interior` plane. In the lobby's panel,
+    **Go to out → Consulate Hall (out)** returns to the overworld.
+    Sample Apartment and Settlement Home also demonstrate property nesting.
+    Sample Home's named entrance from Residential Court has an unmapped anchor.
 12. **Staff-room privacy and public lottery mode** — as the fresh account
     from step 4, confirm the Warren is absent from the map, from `/regions/`
     and from `+where`. Market Row still shows the Staff Briefing event for

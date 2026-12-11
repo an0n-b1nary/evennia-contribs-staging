@@ -13,6 +13,7 @@ from evennia_links.transactions import atomic_objects
 
 from .access import can_enter, is_staff, ownership, require_revealed
 from .attachments import begin_write, lock_properties, route_snapshot
+from .map_nesting import refresh_property_anchors
 from .models import AttachmentAgreement, BuildingClock, Property, QuietFlag
 from .policy import resolve_policy
 
@@ -117,6 +118,7 @@ def archive(actor, property, *, reason, include_children=False):
             group=target.archive_data["group"],
             returned=[obj.pk for obj, _ in relocation],
         )
+    refresh_property_anchors(target.anchor_id for target in targets)
     return property
 
 
@@ -232,6 +234,7 @@ def restore(actor, property, *, reason):
     property.state = "live"
     property.save(update_fields=["state"])
     _changed(property, actor, "restored", reason=reason)
+    refresh_property_anchors([anchor.pk])
     return property
 
 

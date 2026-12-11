@@ -28,3 +28,16 @@ Mapped is not the same as public. Host room-visibility rules filter the website 
 ## Review jobs
 
 Maps files no automatic review jobs. `+map/check` and the reflow report are its diagnostic lists. If someone reports a broken map through the game's request tools, record the room and plane, repair the underlying problem, and check the player's view before replying.
+
+### Nest an interior or town map
+
+Run `+map/nest <plane>=<#anchor>` to attach a plane or aligned stack to the map
+space containing a placed anchor room. Any floor name selects the whole stack,
+including floors added later. The anchor should have a door to a room on one
+of those floors. Use `+map/unnest <plane>` to make the space top-level again.
+
+Other entrances on the same parent space and returns to it also count as
+inward and outward. Connections across unrelated spaces or skipping a level
+stay neutral. `+map/check` reports misplaced or missing anchors, absent anchor
+doors, and declared `in` and `out` directions that disagree with the relationship.
+Manage map visibility independently through the plane's visibility room.

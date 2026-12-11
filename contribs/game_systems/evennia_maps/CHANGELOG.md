@@ -9,6 +9,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-10
+
+- Add parent coordinate spaces for planes and aligned stacks, staff nesting controls, and structural in/out tags and portals.
+
 ## [0.12.0] - 2026-11-27
 
 ### Breaking

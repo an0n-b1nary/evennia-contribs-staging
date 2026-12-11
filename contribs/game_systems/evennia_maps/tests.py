@@ -2770,14 +2770,30 @@ class TestPlaneTilesPortals(MapsApiTestCase):
     def test_portal_for_exit_into_a_standalone_plane(self):
         placement.place_tile(self.room2, self.interior, 0, 0)
         self.assertEqual(
-            self._portals(), [{"plane_id": self.interior.pk, "destination_name": self.room2.key}]
+            self._portals(),
+            [
+                {
+                    "plane_id": self.interior.pk,
+                    "destination_name": self.room2.key,
+                    "direction": "neutral",
+                    "exit_names": ["out"],
+                }
+            ],
         )
 
     def test_two_exits_to_one_room_are_one_portal(self):
         placement.place_tile(self.room2, self.interior, 0, 0)
         self._make_exit("in", self.room1, self.room2)
         self.assertEqual(
-            self._portals(), [{"plane_id": self.interior.pk, "destination_name": self.room2.key}]
+            self._portals(),
+            [
+                {
+                    "plane_id": self.interior.pk,
+                    "destination_name": self.room2.key,
+                    "direction": "neutral",
+                    "exit_names": ["in", "out"],
+                }
+            ],
         )
 
     def test_destination_name_comes_through_raw(self):
@@ -2804,9 +2820,24 @@ class TestPlaneTilesPortals(MapsApiTestCase):
         for key, dest in (("tavern", tavern_hall), ("bakery", bakery_room), ("apples", apple)):
             self._make_exit(key, self.room1, dest)
         expected = [
-            {"plane_id": cellar.pk, "destination_name": "Apple Store"},
-            {"plane_id": self.interior.pk, "destination_name": "tavern hall"},
-            {"plane_id": bakery.pk, "destination_name": "The Bakery"},
+            {
+                "plane_id": cellar.pk,
+                "destination_name": "Apple Store",
+                "direction": "neutral",
+                "exit_names": ["apples"],
+            },
+            {
+                "plane_id": self.interior.pk,
+                "destination_name": "tavern hall",
+                "direction": "neutral",
+                "exit_names": ["tavern"],
+            },
+            {
+                "plane_id": bakery.pk,
+                "destination_name": "The Bakery",
+                "direction": "neutral",
+                "exit_names": ["bakery"],
+            },
         ]
         self.assertEqual(self._portals(), expected)
         self.assertEqual(self._portals(), expected)
@@ -2821,8 +2852,18 @@ class TestPlaneTilesPortals(MapsApiTestCase):
         self.assertEqual(
             self._portals(),
             [
-                {"plane_id": self.interior.pk, "destination_name": "Booth"},
-                {"plane_id": self.interior.pk, "destination_name": "Booth"},
+                {
+                    "plane_id": self.interior.pk,
+                    "destination_name": "Booth",
+                    "direction": "neutral",
+                    "exit_names": ["left booth"],
+                },
+                {
+                    "plane_id": self.interior.pk,
+                    "destination_name": "Booth",
+                    "direction": "neutral",
+                    "exit_names": ["right booth"],
+                },
             ],
         )
         # Two rooms, two portals, even with one name: dedupe is per room.
@@ -2853,11 +2894,24 @@ class TestPlaneTilesPortals(MapsApiTestCase):
         open_room = _make_room("Open Cellar")
         placement.place_tile(open_room, cellar, 0, 0)
         self._make_exit("cellar", self.room1, open_room)
-        open_portal = {"plane_id": cellar.pk, "destination_name": "Open Cellar"}
+        open_portal = {
+            "plane_id": cellar.pk,
+            "destination_name": "Open Cellar",
+            "direction": "neutral",
+            "exit_names": ["cellar"],
+        }
         self.assertEqual(self._portals(client=self.client2), [open_portal])
         self.assertEqual(
             self._portals(),
-            [open_portal, {"plane_id": self.interior.pk, "destination_name": self.room2.key}],
+            [
+                open_portal,
+                {
+                    "plane_id": self.interior.pk,
+                    "destination_name": self.room2.key,
+                    "direction": "neutral",
+                    "exit_names": ["out"],
+                },
+            ],
         )
 
     def test_secret_exit_is_no_portal_for_players(self):
@@ -2866,17 +2920,37 @@ class TestPlaneTilesPortals(MapsApiTestCase):
         self.exit.locks.add("view:perm(Builder)")
         self.assertEqual(self._portals(client=self.client2), [])
         self.assertEqual(
-            self._portals(), [{"plane_id": self.interior.pk, "destination_name": self.room2.key}]
+            self._portals(),
+            [
+                {
+                    "plane_id": self.interior.pk,
+                    "destination_name": self.room2.key,
+                    "direction": "neutral",
+                    "exit_names": ["out"],
+                }
+            ],
         )
 
     def test_public_sibling_keeps_the_portal_a_secret_exit_shares(self):
         placement.place_tile(self.room2, self.interior, 0, 0)
         self.exit.locks.add("view:perm(Builder)")
+        from evennia_maps.nesting import set_nesting
+
+        set_nesting(self.interior, self.room1)
         self._make_exit("door", self.room1, self.room2)
+        self._make_exit("public arch", self.room1, self.room2)
         self.assertEqual(
             self._portals(client=self.client2),
-            [{"plane_id": self.interior.pk, "destination_name": self.room2.key}],
+            [
+                {
+                    "plane_id": self.interior.pk,
+                    "destination_name": self.room2.key,
+                    "direction": "in",
+                    "exit_names": ["door", "public arch"],
+                }
+            ],
         )
+        self.assertEqual(self._portals()[0]["exit_names"], ["door", "out", "public arch"])
 
     def test_hidden_plane_drops_its_portal(self):
         anchor = _make_room("Private Anchor")
@@ -2896,7 +2970,14 @@ class TestPlaneTilesPortals(MapsApiTestCase):
         self._make_exit("overworld", gate, self.room1)
         self.assertEqual(
             self._portals(gate, plane=city),
-            [{"plane_id": self.overworld.pk, "destination_name": self.room1.key}],
+            [
+                {
+                    "plane_id": self.overworld.pk,
+                    "destination_name": self.room1.key,
+                    "direction": "neutral",
+                    "exit_names": ["overworld"],
+                }
+            ],
         )
 
     def test_world_stack_links_to_another_world_stack(self):
@@ -2904,7 +2985,15 @@ class TestPlaneTilesPortals(MapsApiTestCase):
         sky = _make_plane("Sky", zstack="sky", elevation=0)
         placement.place_tile(self.room2, sky, 0, 0)
         self.assertEqual(
-            self._portals(), [{"plane_id": sky.pk, "destination_name": self.room2.key}]
+            self._portals(),
+            [
+                {
+                    "plane_id": sky.pk,
+                    "destination_name": self.room2.key,
+                    "direction": "neutral",
+                    "exit_names": ["out"],
+                }
+            ],
         )
 
     def test_floors_of_the_same_stack_are_never_portals(self):

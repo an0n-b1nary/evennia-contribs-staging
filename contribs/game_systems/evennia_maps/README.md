@@ -152,9 +152,9 @@ directions only. Whether a cell is a portal is still decided by geometry alone (
 With `MapsExitMixin`, every exit gets a tag, first match wins:
 
 1. **Declared:** its key or an alias is a direction name. `Salt Flats;n` is `<N>`.
-2. **Map:** its two rooms are neighbours on the map — one cell apart on one plane, or the
-   same x/y one floor apart in one stack — and no other exit in the room fits or declares that
-   direction. Only exits everyone can see (the default view lock) that don't lead into a staff
+2. **Map:** its two rooms are one cell apart on one plane, one aligned floor apart, or
+   directly linked by a parent-space relationship. An inferred direction must be unique in
+   the room. Only exits everyone can see (the default view lock) that don't lead into a staff
    or secret room (`room_type == "staff"` or `allow_teleport == "secret"`) take a direction this
    way, so a tag never reveals a secret passage or points at a room hidden from every player.
    `MAPS_ROOM_VISIBILITY` is never consulted here, so a room only a game's hook hides, such as
@@ -195,13 +195,15 @@ except a floor of the source plane's own stack — makes its room's cell a porta
 both ways: a staff-built city, a world stack and an interior all portal to each other, and an
 interior's way out portals back. Floors of one stack are never portals; `u`/`d` reach them.
 
-The tile feed carries a `portals` list per tile, one `{plane_id, destination_name}` per
-destination room, named for the room and ordered by name. Each portal is filtered for the
+The tile feed carries a `portals` list per tile, one record per destination room ordered
+by room name. Each record includes `plane_id`, `destination_name`, `direction` and
+the visible `exit_names`. Each portal is filtered for the
 viewer on its own: an archived plane, a plane the viewer can't see, or a hidden destination
 room drops only that entry, and for players so does an exit without the default view lock.
-On the live map a portal cell keeps its fill and arrow, its tooltip names the room and its
-portals ("Consulate Hall · Consulate Lobby"), and clicking it opens the room panel with a
-**Go to** link per portal.
+The tooltip names the room and portals, with directions where available
+("Consulate Hall · Consulate Lobby (in)"). A directional marker requires agreement across
+all visible portals. The room panel has one **Go to** link per destination and shows the
+visible door names when they differ from the room name.
 
 ---
 
@@ -669,3 +671,17 @@ project lifecycle belong to the consuming building package.
 The plan is a full geometry report for trusted callers. A player-facing build
 check must redact hidden neighbor identities before rendering it. The sandbox
 report is Builder-only.
+
+### Coordinate-space nesting
+
+An aligned stack or standalone plane may have one immediate parent space and
+one canonical anchor room on that parent. Use `+map/nest <plane>=<anchor room>`
+and `+map/unnest <plane>`. Stacks share the relationship across all floors.
+The anchor should have a door to any floor of the child. Other doors directly
+between the same spaces classify the same way, including doors back to a
+different room on the parent. `+map/check` reports broken anchors and mismatched
+declarations. The separate `visibility_room` continues to control map access.
+
+The relationship supplies `in` or `out` for directly linked portal destinations.
+Other cross-space portals are `neutral`. A single eligible exit may infer an
+in/out tag and command without storing an alias.

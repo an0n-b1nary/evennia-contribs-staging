@@ -662,7 +662,7 @@ class TestSeededMapWorld(SeededSandboxMixin, EvenniaTest):
             with self.subTest(room=name):
                 self.assertIn(value, HANGOUT_TYPES)
 
-    def test_the_portal_is_inferred_from_geometry_alone(self):
+    def test_the_portal_has_structural_direction_and_actual_exit_names(self):
         # There is no portal flag anywhere. Consulate Hall gets a portal
         # purely because one of its exits lands on another coordinate space -
         # and the plain "doors" exit that does it carries no direction alias,
@@ -683,7 +683,16 @@ class TestSeededMapWorld(SeededSandboxMixin, EvenniaTest):
         hall = RoomTile.objects.get(room_name="Consulate Hall").room_id
         self.assertEqual(
             surface_portals,
-            {hall: [{"plane_id": interior.pk, "destination_name": "Consulate Lobby"}]},
+            {
+                hall: [
+                    {
+                        "plane_id": interior.pk,
+                        "destination_name": "Consulate Lobby",
+                        "direction": "in",
+                        "exit_names": ["doors"],
+                    }
+                ]
+            },
         )
         interior_portals = portals_by_room(
             [tile.room_id for tile in RoomTile.objects.filter(plane=interior)],
@@ -693,7 +702,14 @@ class TestSeededMapWorld(SeededSandboxMixin, EvenniaTest):
         lobby = RoomTile.objects.get(room_name="Consulate Lobby").room_id
         self.assertEqual(
             interior_portals[lobby],
-            [{"plane_id": surface.pk, "destination_name": "Consulate Hall"}],
+            [
+                {
+                    "plane_id": surface.pk,
+                    "destination_name": "Consulate Hall",
+                    "direction": "out",
+                    "exit_names": ["out"],
+                }
+            ],
         )
 
     def _room_named(self, name):
@@ -719,7 +735,8 @@ class TestSeededMapWorld(SeededSandboxMixin, EvenniaTest):
 
     def test_the_gardens_way_back_takes_east_from_the_map(self):
         # D33: the Garden's `plaza` exit declares no direction; the Plaza is
-        # the cell east of it. The seed's other map tags are Sample Home's.
+        # the cell east of it. The seed's other grid map tags are Sample Home's;
+        # the structural IN/OUT tags are pinned in the inferred-tags test below.
         garden = self._room_named("Garden Walk")
         plaza = self._room_named("Sandbox Plaza")
         back = next(e for e in garden.exits if e.key == "plaza")
@@ -743,9 +760,8 @@ class TestSeededMapWorld(SeededSandboxMixin, EvenniaTest):
         lines = command._exit_check_sections()
         self.assertFalse([line for line in lines if "Garden Walk" in line], lines)
 
-    def test_the_seed_has_exactly_three_map_tags(self):
-        # Pins the README's list: the Garden's way back and Sample Home's two
-        # doors. Every other seeded exit declares its direction or has none.
+    def test_the_seed_has_the_expected_inferred_map_tags(self):
+        # Cover both the grid geometry and the retained interiors in the seed.
         from evennia.objects.models import ObjectDB
 
         found = set()
@@ -760,6 +776,11 @@ class TestSeededMapWorld(SeededSandboxMixin, EvenniaTest):
                 ("Garden Walk", "plaza", "E"),
                 ("Sample Home", "upstairs", "UP"),
                 ("Restricted Bedroom", "Sample Home", "DOWN"),
+                ("Consulate Hall", "doors", "IN"),
+                ("Sample Home", "sample apartment", "IN"),
+                ("Sample Apartment", "Sample Home", "OUT"),
+                ("Settlement Trail", "settlement home", "IN"),
+                ("Settlement Home", "Settlement Trail", "OUT"),
             },
         )
 
@@ -1271,7 +1292,15 @@ class TestMapWebSurface(SeededSandboxMixin, EvenniaTest):
             [content.CALENDAR_EVENTS_BY_SLUG["kickoff"]["title"]],
         )
         self.assertEqual(
-            hall["portals"], [{"plane_id": interior.pk, "destination_name": "Consulate Lobby"}]
+            hall["portals"],
+            [
+                {
+                    "plane_id": interior.pk,
+                    "destination_name": "Consulate Lobby",
+                    "direction": "in",
+                    "exit_names": ["doors"],
+                }
+            ],
         )
 
     def test_outbound_link_table_resolves_every_role(self):

@@ -434,6 +434,7 @@ def _finish_room(room, *, actor, terrain, region_id, public=False):
 
 def promote_frontier(submission, actor, project, candidate, terrain, region_id):
     from . import signals
+    from .map_nesting import attach_properties, property_boundary
     from .services import _exit, _exit_data, audit
 
     plan = transplant(project)
@@ -501,8 +502,10 @@ def promote_frontier(submission, actor, project, candidate, terrain, region_id):
             FrontierConnection.objects.create(
                 frontier=frontier, exit=exit, object_id=exit.pk, data=_exit_data(exit)
             )
+    properties = []
     for part in project.parts.select_related("anchor__room", "entry", "owner"):
         anchor = part.anchor.room
+        entrance, departure, nesting = property_boundary(anchor, part.entry, part.entrance_name)
         property = Property.objects.create(
             promotion=submission,
             part=part,
@@ -510,8 +513,8 @@ def promote_frontier(submission, actor, project, candidate, terrain, region_id):
             owner_name=part.owner_name,
             name=part.name,
             anchor=anchor,
-            entrance=_exit(anchor, part.entry, part.entrance_name, aliases=["in"]),
-            departure=_exit(part.entry, anchor, outward=True, aliases=["out", "o", "outside"]),
+            entrance=entrance,
+            departure=departure,
             provenance={
                 "submission": submission.pk,
                 "fingerprint": submission.fingerprint,
@@ -527,6 +530,9 @@ def promote_frontier(submission, actor, project, candidate, terrain, region_id):
             )
             _finish_room(record.room, actor=actor, terrain=terrain, region_id=region_id)
         audit(actor, "promoted", project=project, property=property, submission=submission.pk)
+        properties.append((property, nesting))
+    attach_properties(properties)
+    for property, _ in properties:
         signals.property_promoted.send(
             sender=Property, property=property, submission=submission, actor=actor
         )

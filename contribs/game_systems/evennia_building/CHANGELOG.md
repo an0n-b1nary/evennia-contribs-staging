@@ -4,6 +4,10 @@
 
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.
 
+## [0.6.0] - 2026-12-10
+
+- Attach retained property interiors to their placed parent space when supported Maps is installed. Upgrade existing boundaries while preserving names, history and fallback aliases.
+
 ## 0.5.0 — 2026-10-24
 
 ### Breaking

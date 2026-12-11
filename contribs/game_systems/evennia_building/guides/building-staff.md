@@ -58,3 +58,9 @@ Drafts, private homes and their maps have distinct permissions. Entry does not g
 ## Review jobs
 
 With the Building request form registered in Jobs, submission files a linked request pointing to its authoritative frozen snapshot. Building review and the bound Jobs decision use the same promotion services; invalid approval rolls back the ticket and property together. Linked reviews also require the relevant Jobs review permission. Without Jobs, native submissions and history remain. Quiet-review flags stay in Building even without Jobs.
+
+With mapped entrances and interiors, promotion records the nesting on the
+property's coordinate space. For a mixed frontier, check the resulting
+attachment from the live street. Use `+map/check` to diagnose the canonical
+anchor and `+map/nest` to set or repair a relationship. Map visibility remains
+subject to the property's existing rules.

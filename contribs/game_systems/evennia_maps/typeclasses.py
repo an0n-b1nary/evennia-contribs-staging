@@ -263,23 +263,28 @@ class MapsExitMixin:
 
         Records the triggers it built in ``ndb.maps_exit_triggers`` so a
         look can tell a stale command from a fresh one. If the tag can't be
-        computed, the stock command (key and stored aliases) is kept and
-        the failure logged.
+        computed, the command uses the same explicit aliases without an inferred tag.
         """
         from evennia_maps import direction
 
         cmdset = super().create_exit_cmdset(exidbobj)
         key = (exidbobj.db_key or "").strip().lower()
         try:
-            triggers = direction.exit_triggers(exidbobj, direction.exit_tag(exidbobj))
-            for command in cmdset.commands:
-                command.set_aliases(triggers)
+            tag = direction.exit_tag(exidbobj)
+        except Exception:
+            logger.exception("evennia_maps.typeclasses: exit tag failed for exit #%s", exidbobj.id)
+            tag = None
+        try:
+            triggers = direction.exit_triggers(exidbobj, tag)
         except Exception:
             logger.exception(
-                "evennia_maps.typeclasses: exit tag failed for exit #%s; stock command kept",
-                getattr(exidbobj, "id", None),
+                "evennia_maps.typeclasses: exit aliases failed for exit #%s; stock command kept",
+                exidbobj.id,
             )
             triggers = [str(alias).strip().lower() for alias in exidbobj.aliases.all()]
+        else:
+            for command in cmdset.commands:
+                command.set_aliases(triggers)
         exidbobj.ndb.maps_exit_triggers = frozenset({key, *triggers})
         exidbobj.ndb.maps_exit_state = _exit_state(exidbobj)
         exidbobj.ndb.maps_exit_siblings = _sibling_ids(exidbobj)

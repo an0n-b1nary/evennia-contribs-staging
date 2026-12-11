@@ -12,7 +12,7 @@ from evennia.utils.create import create_object
 from evennia.utils.test_resources import EvenniaCommandTestMixin, EvenniaTest
 from evennia.web.urls import urlpatterns as evennia_default_urlpatterns
 
-from . import services, signals
+from . import lifecycle, services, signals
 from .access import can_enter, can_teleport, owner_of, room_permission
 from .models import BuildAudit, BuildProject, BuildReview, BuildSubmission, Property, RoomOverride
 from .request_form import FORM, FORM_KEY
@@ -195,6 +195,9 @@ class TestInteriors(EvenniaCommandTestMixin, EvenniaTest):
         self.assertEqual(upper.room.db.room_type, "ic")
         self.assertEqual(upper.room.db.allow_teleport, "private")
         self.assertTrue(property.departure.access(self.char2, "traverse"))
+        if not apps.is_installed("evennia_maps"):
+            self.assertEqual(property.entrance.aliases.all(), ["in"])
+            self.assertEqual(set(property.departure.aliases.all()), {"out", "o", "outside"})
         self.assertEqual(services.promote(submission, self.char1).pk, property.pk)
         if apps.is_installed("evennia_maps"):
             from evennia_maps.models import RoomTile
@@ -202,6 +205,194 @@ class TestInteriors(EvenniaCommandTestMixin, EvenniaTest):
             self.assertEqual(
                 RoomTile.objects.get(room=upper.room).plane.visibility_room_id, self.entry.room_id
             )
+
+    def test_named_shop_entrances_share_a_street_without_a_generic_trigger(self):
+        if not apps.is_installed("evennia_maps"):
+            self.skipTest("Requires actual Maps exit commands and planes")
+        from evennia.utils.ansi import strip_ansi
+
+        from evennia_maps.api.views import portals_by_room
+        from evennia_maps.models import MapPlane, SpaceNesting
+        from evennia_maps.nesting import plane_space, set_nesting
+        from evennia_maps.placement import place_tile
+        from evennia_maps.test_exit_tags import MapsTestExit, built_triggers
+
+        town = MapPlane.objects.create(name="Town")
+        world = MapPlane.objects.create(name="World", zstack="world")
+        place_tile(self.room1, town, 0, 0)
+        place_tile(self.room2, world, 0, 0)
+        set_nesting(town, self.room2)
+        services.edit_project(self.char2, self.project, purpose="shop")
+        with override_settings(
+            BASE_EXIT_TYPECLASS="test_exit_tags.MapsTestExit", TYPECLASS_PATHS=["evennia_maps"]
+        ):
+            first = self.approve()
+            self.assertIsInstance(first.entrance, MapsTestExit)
+            self.assertTrue(first.nesting_initialized)
+            self.assertEqual(first.entrance.aliases.all(), [])
+            self.assertEqual(strip_ansi(first.entrance.get_tagged_name()), "<IN> garden home")
+            self.assertEqual(built_triggers(first.entrance), {"garden home", "in"})
+            self.assertEqual(set(first.departure.aliases.all()), {"outside"})
+            second_project = services.new_project(self.char2, "Second Counter", purpose="shop")
+            services.attach(self.char2, second_project, self.room1, "bakery")
+            second_project.refresh_from_db()
+            second_submission = services.submit(
+                self.char2,
+                second_project,
+                expected_version=second_project.version,
+                acknowledgement=ACK,
+            )
+            with (
+                override_settings(BASE_EXIT_TYPECLASS=MapsTestExit),
+                self.captureOnCommitCallbacks(execute=True),
+            ):
+                second = self.approve(second_submission)
+            self.assertIsInstance(second.entrance, MapsTestExit)
+        self.assertTrue(second.nesting_initialized)
+        self.assertEqual(second.entrance.aliases.all(), [])
+        self.assertEqual(built_triggers(first.entrance), {"garden home"})
+        self.assertEqual(built_triggers(second.entrance), {"bakery"})
+        self.assertEqual(
+            SpaceNesting.objects.filter(
+                parent=plane_space(town), anchor_room_id=self.room1.pk
+            ).count(),
+            2,
+        )
+        portals = portals_by_room([self.room1.pk], source_plane=town, staff=True)[self.room1.pk]
+        self.assertEqual(
+            [(p["direction"], p["exit_names"]) for p in portals],
+            [
+                ("in", ["garden home"]),
+                ("out", ["out"]),
+                ("in", ["bakery"]),
+            ],
+        )
+        self.char2.location = self.room1
+        self.char2.execute_cmd("bakery")
+        self.assertEqual(self.char2.location, second.entrance.destination)
+        self.char2.execute_cmd("out")
+        self.assertEqual(self.char2.location, self.room1)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            lifecycle.archive(self.char1, second, reason="Seasonal closure")
+        self.assertEqual(first.entrance.ndb.maps_exit_triggers, {"garden home", "in"})
+        with self.captureOnCommitCallbacks(execute=True):
+            lifecycle.restore(self.char1, second, reason="Reopened")
+        self.assertEqual(first.entrance.ndb.maps_exit_triggers, {"garden home"})
+        self.assertEqual(
+            SpaceNesting.objects.filter(
+                parent=plane_space(town), anchor_room_id=self.room1.pk
+            ).count(),
+            2,
+        )
+
+        # Simulate the legacy default-category boundary aliases on the same
+        # real properties, then run the frozen migration operation.
+        from types import SimpleNamespace
+
+        from django.db import connection
+
+        from .migrations._nesting_upgrade import categorize_boundary_aliases
+
+        for property in (first, second):
+            property.entrance.aliases.add("in")
+            property.departure.aliases.add(["out", "o"])
+        saved = [services._exit_data(property.entrance) for property in (first, second)]
+        categorize_boundary_aliases(apps, SimpleNamespace(connection=connection))
+        for property, expected in zip((first, second), saved, strict=True):
+            property.entrance.aliases.reset_cache()
+            self.assertEqual(services._exit_data(property.entrance), expected)
+            self.assertEqual(property.entrance.aliases.all(), ["in"])
+            self.assertNotIn("in", built_triggers(property.entrance))
+        first.entrance.aliases.add("in")
+        categorize_boundary_aliases(apps, SimpleNamespace(connection=connection))
+        first.entrance.at_cmdset_get(force_init=True)
+        self.assertIn("in", built_triggers(first.entrance))
+
+    def test_mapped_approval_preserves_a_configured_layout_alias(self):
+        if not apps.is_installed("evennia_maps"):
+            self.skipTest("Requires Maps to retain the configured layout alias")
+        from evennia_maps.models import MapPlane
+        from evennia_maps.placement import place_tile
+        from evennia_maps.test_exit_tags import MapsTestExit, built_triggers
+
+        place_tile(self.room1, MapPlane.objects.create(name="Street"), 0, 0)
+        with override_settings(
+            BASE_EXIT_TYPECLASS=MapsTestExit, MAPS_DIRECTION_OFFSETS={"in": (0, 1, 0, "planar")}
+        ):
+            property = self.approve()
+            self.assertTrue(property.nesting_initialized)
+            self.assertEqual(property.entrance.get_exit_tag().label, "N")
+            self.assertEqual(built_triggers(property.entrance), {"garden home", "n", "north", "in"})
+            self.assertEqual(property.departure.aliases.all(), ["outside"])
+
+    def test_mapped_approval_preserves_a_configured_non_layout_alias(self):
+        if not apps.is_installed("evennia_maps"):
+            self.skipTest("Requires Maps to retain the configured non-layout alias")
+        from evennia_maps.models import MapPlane
+        from evennia_maps.placement import place_tile
+        from evennia_maps.test_exit_tags import built_triggers
+
+        place_tile(self.room1, MapPlane.objects.create(name="Street"), 0, 0)
+        with override_settings(
+            BASE_EXIT_TYPECLASS="test_exit_tags.MapsTestExit",
+            TYPECLASS_PATHS=["evennia_maps"],
+            MAPS_DIRECTION_OFFSETS={"in": (0, 0, 0, "spin"), "twirl": (0, 0, 0, "spin")},
+        ):
+            property = self.approve()
+            self.assertTrue(property.nesting_initialized)
+            self.assertEqual(property.entrance.get_exit_tag().label, "TWIRL")
+            self.assertEqual(built_triggers(property.entrance), {"garden home", "in", "twirl"})
+            self.assertEqual(property.departure.aliases.all(), ["outside"])
+            self.char2.location = self.room1
+            self.char2.execute_cmd("twirl")
+            self.assertEqual(self.char2.location, self.entry.room)
+
+    def test_mapped_stock_exits_keep_the_fallback_aliases(self):
+        if not apps.is_installed("evennia_maps"):
+            self.skipTest("Requires Maps to verify attachment alongside stock commands")
+        from evennia_maps.models import MapPlane
+        from evennia_maps.placement import place_tile
+
+        place_tile(self.room1, MapPlane.objects.create(name="Street"), 0, 0)
+        with override_settings(BASE_EXIT_TYPECLASS="evennia.objects.objects.DefaultExit"):
+            property = self.approve()
+        self.assertTrue(property.nesting_initialized)
+        self.assertEqual(property.entrance.aliases.all(), ["in"])
+        self.assertEqual(set(property.departure.aliases.all()), {"outside", "out", "o"})
+        self.char2.location = self.room1
+        self.char2.execute_cmd("in")
+        self.assertEqual(self.char2.location, self.entry.room)
+        self.char2.execute_cmd("o")
+        self.assertEqual(self.char2.location, self.room1)
+
+    def test_deferred_upgrade_preserves_a_staff_clear_for_pending_property(self):
+        if not apps.is_installed("evennia_maps"):
+            self.skipTest("Requires retained Maps geometry")
+        from django.db import connection
+
+        from evennia_maps.models import MapPlane, RoomTile, SpaceNesting
+        from evennia_maps.nesting import plane_space, set_nesting
+        from evennia_maps.placement import place_tile
+
+        from .migrations._nesting_upgrade import complete_nesting
+
+        RoomTile.objects.filter(room=self.room1).delete()
+        property = self.approve()
+        self.assertFalse(property.nesting_initialized)
+        self.assertIn("in", property.entrance.aliases.all())
+        place_tile(self.room1, MapPlane.objects.create(name="Newly Mapped Street"), 0, 0)
+        child = RoomTile.objects.get(room_id=self.entry.room_id).plane
+        # flush sends post_migrate without historical apps and cannot attach it.
+        config = apps.get_app_config("evennia_building")
+        complete_nesting(sender=config, using=connection.alias)
+        self.assertFalse(SpaceNesting.objects.filter(child=plane_space(child)).exists())
+        set_nesting(child, self.room1)
+        set_nesting(child)
+        complete_nesting(sender=config, apps=apps, using=connection.alias)
+        property.refresh_from_db()
+        self.assertTrue(property.nesting_initialized)
+        self.assertIsNone(SpaceNesting.objects.get(child=plane_space(child)).parent)
 
     def test_required_listener_failure_rolls_back_geometry_and_review(self):
         submission = self.submit()

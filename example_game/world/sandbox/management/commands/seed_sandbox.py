@@ -1436,7 +1436,7 @@ class Command(BaseCommand):
         Then three defects are applied, in this order for a reason each. See
         content.py's "Deliberate map defects" section for what each one is for.
         """
-        from evennia_maps import layout, placement
+        from evennia_maps import layout, nesting, placement
         from evennia_maps.models import MapPlane, RoomTile
 
         planes = {}
@@ -1461,6 +1461,7 @@ class Command(BaseCommand):
             interior_origin, planes[content.INTERIOR_PLANE_NAME], 0, 0, pinned=True
         )
         placement.apply_plan(layout.plan(interior_origin))
+        nesting.set_nesting(planes[content.INTERIOR_PLANE_NAME], rooms["consulate"])
 
         # Defect 1: rooms with no tile at all, though a direction exit reaches
         # them from a room that has one. Placed and then removed rather than

@@ -296,7 +296,15 @@ class TestPrivateWeb(MapsApiTestCase):
             "results"
         ]
         self.assertEqual(
-            tiles[0]["portals"], [{"plane_id": self.plane.pk, "destination_name": self.room1.key}]
+            tiles[0]["portals"],
+            [
+                {
+                    "plane_id": self.plane.pk,
+                    "destination_name": self.room1.key,
+                    "direction": "neutral",
+                    "exit_names": ["workshop"],
+                }
+            ],
         )
         self.assertEqual(self.client2.get(f"{self.base}/planes/{self.floor.pk}/").status_code, 200)
 
@@ -320,7 +328,15 @@ class TestPrivateWeb(MapsApiTestCase):
             "results"
         ]
         self.assertEqual(
-            tiles[0]["portals"], [{"plane_id": self.public.pk, "destination_name": self.room2.key}]
+            tiles[0]["portals"],
+            [
+                {
+                    "plane_id": self.public.pk,
+                    "destination_name": self.room2.key,
+                    "direction": "neutral",
+                    "exit_names": ["out"],
+                }
+            ],
         )
 
     def test_private_html_routes_and_layers_use_the_same_rule(self):

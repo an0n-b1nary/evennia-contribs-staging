@@ -46,3 +46,8 @@ Each public room has a **steward**, initially the project's lead. Standing in it
 `+frontier/relinquish # <reason>` previews giving up that room's stewardship. Repeat the printed token command to hand it back to staff. Only staff can assign a replacement steward. Quiet streets may be flagged for review, but inactivity never changes rights automatically.
 
 Room details and the website's Frontier page show who built a place; descriptions gain no attribution byline.
+
+When Maps is available, the public streets join the live grid and each retained
+home or shop keeps its own mapped interior. The map panel names the doors that
+lead to visible interiors. Property rights and map visibility still follow the
+individual home or shop.

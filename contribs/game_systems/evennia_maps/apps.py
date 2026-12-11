@@ -31,3 +31,10 @@ class MapsConfig(AppConfig):
             sender=RoomTile,
             dispatch_uid="evennia_maps.relay_tile_deleted",
         )
+
+        from evennia_maps.models import MapPlane
+        from evennia_maps.nesting import plane_deleted
+
+        post_delete.connect(
+            plane_deleted, sender=MapPlane, dispatch_uid="evennia_maps.retire_deleted_space"
+        )

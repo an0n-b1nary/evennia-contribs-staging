@@ -54,11 +54,8 @@ NO_OFFSET_KINDS = frozenset({"in", "out"})
 # name with no alias at all — so registering abbreviations only would leave
 # the single most common build path invisible to the map.
 #
-# in/out have no offset. They are declared-only: an exit named or aliased
-# in/out/o is tagged IN or OUT and gets the synonym triggers, but the
-# direction is never inferred from the map and never moves or places a room.
-# Whether a cell is a portal is still decided purely by geometry (the
-# destination tile lies on another coordinate space).
+# In and out can be declared or inferred from an immediate nesting edge.
+# They have no layout offset.
 DEFAULT_DIRECTION_OFFSETS = {
     "n": (0, 1, 0, "planar"),
     "north": (0, 1, 0, "planar"),
@@ -152,6 +149,14 @@ def get_directions():
     return table
 
 
+def default_boundary_aliases():
+    """Return reserved Building aliases that still have their default directions."""
+    effective = get_directions()
+    return {
+        name for name in ("in", "out", "o") if effective[name] == DEFAULT_DIRECTION_OFFSETS[name]
+    }
+
+
 def get_offsets():
     """
     Return the effective layout direction-offset registry.
@@ -225,11 +230,41 @@ def _name_index(groups):
     return index
 
 
-def _exit_names(exit_obj):
-    names = [exit_obj.key]
-    with contextlib.suppress(AttributeError):
-        names.extend(exit_obj.aliases.all())
-    return names
+def _alias_pairs(exit_obj, positions=None):
+    from evennia_maps.nesting import GENERATED_DIRECTION_CATEGORY
+    from evennia_maps.typeclasses import MapsExitMixin
+
+    try:
+        pairs = exit_obj.aliases.all(return_key_and_category=True)
+    except AttributeError:
+        return []
+    if not isinstance(exit_obj, MapsExitMixin) or not any(
+        category == GENERATED_DIRECTION_CATEGORY for _, category in pairs
+    ):
+        return pairs
+    generated = default_boundary_aliases()
+    if not any(
+        category == GENERATED_DIRECTION_CATEGORY and alias in generated for alias, category in pairs
+    ):
+        return pairs
+    source, destination = exit_obj.db_location_id, exit_obj.db_destination_id
+    if positions is None:
+        positions = tile_positions({source, destination})
+    source_key, dest_key = (
+        _position_space(positions.get(source), include_archived=True),
+        _position_space(positions.get(destination), include_archived=True),
+    )
+    if not source_key or not dest_key or source_key == dest_key:
+        return pairs
+    return [
+        (alias, category)
+        for alias, category in pairs
+        if category != GENERATED_DIRECTION_CATEGORY or alias not in generated
+    ]
+
+
+def _exit_names(exit_obj, positions=None):
+    return [exit_obj.key, *(alias for alias, _ in _alias_pairs(exit_obj, positions))]
 
 
 def _declared_from(names, index):
@@ -239,6 +274,16 @@ def _declared_from(names, index):
         if group.is_layout:
             return group
     return found[0] if found else None
+
+
+def declared_portal_kinds(exit_obj, positions):
+    """Return all explicitly declared in/out kinds, including secondary groups."""
+    index = _name_index(directions())
+    return {
+        group.kind
+        for name in _exit_names(exit_obj, positions)
+        if (group := index.get(str(name).strip().lower())) and group.kind in NO_OFFSET_KINDS
+    }
 
 
 def declared_from_names(names):
@@ -482,12 +527,13 @@ def room_exits(room):
     return list(found.values())
 
 
-def tile_positions(room_ids):
+def tile_positions(room_ids, *, include_archived_flag=False):
     """
     Return the map position of each placed room, in one query.
 
     Args:
         room_ids (iterable of int): Room ids; None entries are ignored.
+        include_archived_flag: Append the plane archive flag to each position.
 
     Returns:
         dict: room_id -> (plane_id, x, y, zstack, elevation) for placed rooms.
@@ -498,9 +544,40 @@ def tile_positions(room_ids):
     if not ids:
         return {}
     rows = RoomTile.objects.filter(room_id__in=ids).values_list(
-        "room_id", "plane_id", "x", "y", "plane__zstack", "plane__elevation"
+        "room_id", "plane_id", "x", "y", "plane__zstack", "plane__elevation", "plane__is_archived"
     )
-    return {row[0]: (row[1], row[2], row[3], row[4] or "", row[5]) for row in rows}
+    return {
+        room: (plane, x, y, stack or "", level, archived)
+        if include_archived_flag
+        else (plane, x, y, stack or "", level)
+        for room, plane, x, y, stack, level, archived in rows
+    }
+
+
+def _position_space(position, *, include_archived=False):
+    from evennia_maps.nesting import space_key
+
+    if position is None or (len(position) > 5 and position[5] and not include_archived):
+        return None
+    return space_key(position[0], position[3])
+
+
+def position_parents(positions):
+    """Load the graph edges linking the active coordinate spaces in positions."""
+    from evennia_maps.nesting import parents_for
+
+    return parents_for(_position_space(position) for position in positions.values())
+
+
+def structural_direction(source, destination, positions, parents):
+    """Classify an exit by its direct relationship between placed rooms."""
+    from evennia_maps.nesting import portal_direction
+
+    return portal_direction(
+        _position_space(positions.get(source)),
+        _position_space(positions.get(destination)),
+        parents,
+    )
 
 
 def _fit(exit_obj, room_id, positions, by_value):
@@ -525,7 +602,7 @@ def _fit(exit_obj, room_id, positions, by_value):
     return None
 
 
-def tag_aliases(exit_obj):
+def tag_aliases(exit_obj, positions=None):
     """
     Return an exit's aliases that are short enough to be its tag.
 
@@ -539,10 +616,7 @@ def tag_aliases(exit_obj):
             shortest first, ties alphabetical.
     """
     limit = tag_max_length()
-    try:
-        pairs = exit_obj.aliases.all(return_key_and_category=True)
-    except AttributeError:
-        return []
+    pairs = _alias_pairs(exit_obj, positions)
     names = {
         str(alias).strip()
         for alias, category in pairs
@@ -551,14 +625,14 @@ def tag_aliases(exit_obj):
     return sorted((n for n in names if len(n) <= limit), key=lambda n: (len(n), n.casefold(), n))
 
 
-def _alias_tag(exit_obj):
-    aliases = tag_aliases(exit_obj)
+def _alias_tag(exit_obj, positions=None):
+    aliases = tag_aliases(exit_obj, positions)
     if not aliases:
         return None
     return ExitTag(label=aliases[0].upper(), source=SOURCE_ALIAS)
 
 
-def room_exit_tags(room, *, exits=None, positions=None):
+def room_exit_tags(room, *, exits=None, positions=None, parents=None):
     """
     Return the tag of every exit in a room.
 
@@ -584,14 +658,31 @@ def room_exit_tags(room, *, exits=None, positions=None):
 
     exits = room_exits(room) if exits is None else list(exits)
     if positions is None:
-        positions = tile_positions({room.id, *(e.db_destination_id for e in exits)})
+        positions = tile_positions(
+            {room.id, *(e.db_destination_id for e in exits)}, include_archived_flag=True
+        )
     groups = directions()
     index = _name_index(groups)
     by_value = {}
     for group in groups:
         by_value.setdefault(group.value, group)
 
-    declared_by_id = {e.id: _declared_from(_exit_names(e), index) for e in exits}
+    if parents is None:
+        parents = position_parents(positions)
+    names = {e.id: _exit_names(e, positions) for e in exits}
+    declared_by_id = {e.id: _declared_from(names[e.id], index) for e in exits}
+    by_kind = {kind: by_value.get((0, 0, 0, kind)) for kind in NO_OFFSET_KINDS}
+    structural = {
+        e.id: by_kind.get(structural_direction(room.id, e.db_destination_id, positions, parents))
+        for e in exits
+    }
+    structural_counts = Counter(structural.values())
+    trigger_claims = Counter()
+    for exit_id, values in names.items():
+        owned = {str(name).strip().lower() for name in values if name}
+        if group := declared_by_id[exit_id]:
+            owned.update(group.names)
+        trigger_claims.update(owned)
     fit_by_id = {
         e.id: None if declared_by_id[e.id] else _fit(e, room.id, positions, by_value) for e in exits
     }
@@ -607,17 +698,24 @@ def room_exit_tags(room, *, exits=None, positions=None):
             tags[exit_obj.id] = ExitTag(group.label, SOURCE_DECLARED, group)
             continue
         group = fit_by_id[exit_obj.id]
+        inferred = structural[exit_obj.id]
+        if (
+            inferred is not None
+            and structural_counts[inferred] == 1
+            and not any(trigger_claims[name] for name in inferred.names)
+        ):
+            group = inferred
         # A secret exit, or one into a hidden room, still claims its direction
         # above (D10, D24, D31); it just never shows or answers to it.
         if (
             group is not None
-            and claims[group] == 1
+            and (group is inferred or claims[group] == 1)
             and is_public_exit(exit_obj)
             and not destination_hidden(exit_obj)
         ):
             tags[exit_obj.id] = ExitTag(group.label, SOURCE_MAP, group)
             continue
-        tags[exit_obj.id] = _alias_tag(exit_obj)
+        tags[exit_obj.id] = _alias_tag(exit_obj, positions)
 
     if use_memo:
         memo[room.id] = tags
@@ -660,10 +758,7 @@ def exit_triggers(exit_obj, tag):
             without the key.
     """
     key = (exit_obj.db_key or "").strip().lower()
-    try:
-        aliases = list(exit_obj.aliases.all())
-    except AttributeError:
-        aliases = []
+    aliases = [alias for alias, _ in _alias_pairs(exit_obj)]
     triggers = []
     for name in (*aliases, *(tag.triggers if tag is not None else ())):
         name = str(name).strip().lower()

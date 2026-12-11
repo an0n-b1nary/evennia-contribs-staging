@@ -173,12 +173,12 @@ def _make_room(project, *, name, parent=None, floor=0, x=0, y=0, part=None):
     return record
 
 
-def _exit(source, target, name=None, *, outward=False, aliases=()):
+def _exit(source, target, name=None, *, outward=False, aliases=(), generated_aliases=()):
     from .doors import FOLLOW, check_names
 
     following = name is None
     name = _text(target.key if following else name, 255 if following else 100)
-    check_names(source, name, aliases)
+    check_names(source, name, (*aliases, *generated_aliases))
     exit = create_object(
         getattr(settings, "BASE_EXIT_TYPECLASS", "evennia.objects.objects.DefaultExit"),
         key=name,
@@ -187,6 +187,12 @@ def _exit(source, target, name=None, *, outward=False, aliases=()):
         aliases=list(aliases),
         locks="traverse:all()" if outward else "traverse:building_entry()",
     )
+    if generated_aliases:
+        from .map_nesting import GENERATED_DIRECTION_CATEGORY
+
+        exit.aliases.batch_add(
+            *((alias, GENERATED_DIRECTION_CATEGORY) for alias in generated_aliases)
+        )
     if following:
         exit.attributes.add(FOLLOW, True)
     return exit
@@ -985,9 +991,10 @@ def promote(submission, actor):
         from .frontier import promote_frontier
 
         return promote_frontier(submission, actor, project, candidate, terrain, region_id)
+    from .map_nesting import attach_properties, property_boundary
+
     entry = project.rooms.get(entry=True).room
-    entrance = _exit(anchor, entry, project.entrance_name, aliases=["in"])
-    departure = _exit(entry, anchor, outward=True, aliases=["out", "o", "outside"])
+    entrance, departure, nesting = property_boundary(anchor, entry, project.entrance_name)
     property = Property.objects.create(
         owner=project.proposed_owner or project.owner,
         owner_name=(project.proposed_owner or project.owner).key,
@@ -1034,6 +1041,7 @@ def promote(submission, actor):
     consume(submission, property)
     project.agreements.filter(pk__in=agreement_ids).update(state="consumed")
     audit(actor, "promoted", project=project, property=property, submission=submission.pk)
+    attach_properties([(property, nesting)])
     signals.property_promoted.send(
         sender=Property, property=property, submission=submission, actor=actor
     )
