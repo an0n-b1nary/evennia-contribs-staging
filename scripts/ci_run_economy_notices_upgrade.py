@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 from importlib import metadata
 from importlib.util import find_spec
 from pathlib import Path
@@ -24,6 +25,9 @@ from ci_run_notices_upgrade import ROOT, install
 MARKER = "last_economy_summary"
 FULL = "economy_full_notified"
 INCOME = "Weekly income: 100 coins. See +balance."
+HEAD_VERSION = tomllib.loads(
+    (ROOT / "contribs/game_systems/evennia_economy/pyproject.toml").read_text()
+)["project"]["version"]
 
 
 def accounting():
@@ -122,7 +126,7 @@ def verify(state, phase, registered):
     from evennia_economy.summary import notify_economy_summary
     from evennia_links.notices import NoticeContext
 
-    assert metadata.version("evennia-economy") == "0.5.0"
+    assert metadata.version("evennia-economy") == HEAD_VERSION
     account = AccountDB.objects.get(pk=state["owner"])
     seen, malformed, capped = (ObjectDB.objects.get(pk=pk) for pk in state["characters"])
     sessions = {}
