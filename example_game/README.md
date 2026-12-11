@@ -50,14 +50,16 @@ ignore-filtering runs before header/highlight in the cooperative `msg()` chain
 — see both contribs' READMEs; `MapsRoomMixin` takes no part in that chain and
 is the only room mixin that overrides `get_display_exits()`, so its position
 is free). `typeclasses/exits.py` mixes in `MapsExitMixin`, so exits list with
-tags (`<N> gallery`) and answer their direction's names. Three tags come
-from the map alone: the Garden Walk's way back, keyed `plaza` with no
+tags (`<N> gallery`) and answer their direction's names. Three grid exits
+infer tags from their coordinates. The Garden Walk's way back, keyed `plaza` with no
 direction alias, lists as `<E> plaza` and answers `e`, `east` and `plaza`,
-because the Plaza is the cell east of it; and Sample Home's undeclared doors
+because the Plaza is the cell east of it. Sample Home's undeclared doors
 list as `<UP> upstairs` and, from the Restricted Bedroom, `<DOWN> Sample
 Home`, because the map puts the two floors at the same x/y. The bedroom is
 private to its owner on the web map, but only staff and secret rooms are kept
-from map tags, so a home's own doors still get them. Pose/say/emit activity reaches `evennia_rptracker` and
+from map tags, so a home's own doors still get them. The Consulate, Sample
+Apartment, and Settlement Home also illustrate how nesting supplies `<IN>`
+and `<OUT>` tags. Pose/say/emit activity reaches `evennia_rptracker` and
 `evennia_scenes` through `evennia_posing`'s `pose_recorded` signal:
 `world/sandbox/apps.py` connects it, at server start, to the single ordered
 listener in `world/sandbox/glue.py`, which calls `capture_to_scene`, then

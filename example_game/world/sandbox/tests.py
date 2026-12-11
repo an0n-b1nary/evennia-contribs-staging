@@ -759,9 +759,8 @@ class TestSeededMapWorld(SeededSandboxMixin, EvenniaTest):
         lines = command._exit_check_sections()
         self.assertFalse([line for line in lines if "Garden Walk" in line], lines)
 
-    def test_the_seed_has_exactly_three_map_tags(self):
-        # Pins the README's list: the Garden's way back and Sample Home's two
-        # doors. Every other seeded exit declares its direction or has none.
+    def test_the_seed_has_the_expected_inferred_map_tags(self):
+        # Cover both the grid geometry and the retained interiors in the seed.
         from evennia.objects.models import ObjectDB
 
         found = set()
@@ -776,6 +775,11 @@ class TestSeededMapWorld(SeededSandboxMixin, EvenniaTest):
                 ("Garden Walk", "plaza", "E"),
                 ("Sample Home", "upstairs", "UP"),
                 ("Restricted Bedroom", "Sample Home", "DOWN"),
+                ("Consulate Hall", "doors", "IN"),
+                ("Sample Home", "sample apartment", "IN"),
+                ("Sample Apartment", "Sample Home", "OUT"),
+                ("Settlement Trail", "settlement home", "IN"),
+                ("Settlement Home", "Settlement Trail", "OUT"),
             },
         )
 

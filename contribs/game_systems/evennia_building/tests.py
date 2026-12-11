@@ -370,13 +370,12 @@ class TestInteriors(EvenniaCommandTestMixin, EvenniaTest):
         if not apps.is_installed("evennia_maps"):
             self.skipTest("Requires retained Maps geometry")
         from django.db import connection
-        from django.db.models.signals import post_migrate
 
         from evennia_maps.models import MapPlane, RoomTile, SpaceNesting
         from evennia_maps.nesting import plane_space, set_nesting
         from evennia_maps.placement import place_tile
 
-        from .migrations._nesting_upgrade import initialize_nesting
+        from .migrations._nesting_upgrade import complete_nesting
 
         RoomTile.objects.filter(room=self.room1).delete()
         property = self.approve()
@@ -386,13 +385,11 @@ class TestInteriors(EvenniaCommandTestMixin, EvenniaTest):
         child = RoomTile.objects.get(room_id=self.entry.room_id).plane
         # flush sends post_migrate without historical apps and cannot attach it.
         config = apps.get_app_config("evennia_building")
-        post_migrate.send(
-            sender=config, app_config=config, using=connection.alias, verbosity=0, interactive=False
-        )
+        complete_nesting(sender=config, using=connection.alias)
         self.assertFalse(SpaceNesting.objects.filter(child=plane_space(child)).exists())
         set_nesting(child, self.room1)
         set_nesting(child)
-        initialize_nesting(apps, connection.alias)
+        complete_nesting(sender=config, apps=apps, using=connection.alias)
         property.refresh_from_db()
         self.assertTrue(property.nesting_initialized)
         self.assertIsNone(SpaceNesting.objects.get(child=plane_space(child)).parent)
