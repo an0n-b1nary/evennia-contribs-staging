@@ -1547,6 +1547,23 @@ class TestNestingTags(MixinTestCase):
         self.assertEqual(door.get_exit_tag().source, direction.SOURCE_DECLARED)
         self.assertEqual(direction.exit_triggers(door, door.get_exit_tag()), ["in"])
 
+    def test_legacy_boundary_alias_keeps_its_configured_non_layout_group(self):
+        from evennia_maps.nesting import GENERATED_DIRECTION_CATEGORY, set_nesting
+
+        annex = _make_plane("Annex")
+        room = self.placed_room("Annex Hall", 0, 0, plane=annex)
+        door = self.make_exit("Bakery door", destination=room)
+        door.aliases.add("in", category=GENERATED_DIRECTION_CATEGORY)
+        set_nesting(annex, self.origin)
+
+        override = {"in": (0, 0, 0, "spin"), "twirl": (0, 0, 0, "spin")}
+        with self.settings(MAPS_DIRECTION_OFFSETS=override):
+            self.assertEqual(door.get_exit_tag().label, "TWIRL")
+            self.assertIsNone(direction.resolve(door))
+            self.assertEqual(built_triggers(door), {"bakery door", "in", "twirl"})
+            self.assert_moves_with("in", door)
+            self.assert_moves_with("twirl", door)
+
     def test_retired_parent_key_never_adopts_a_replacement(self):
         from evennia_maps.models import SpaceNesting
         from evennia_maps.nesting import plane_space, set_nesting

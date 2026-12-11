@@ -18,7 +18,7 @@ def property_boundary(anchor, entry, entrance_name):
     spaces = None
     inbound, outbound = ("in",), ("out", "o")
     if apps.is_installed("evennia_maps") and find_spec("evennia_maps.nesting") is not None:
-        from evennia_maps.direction import get_offsets
+        from evennia_maps.direction import default_boundary_aliases
         from evennia_maps.nesting import retained_space
         from evennia_maps.typeclasses import MapsExitMixin
 
@@ -31,9 +31,9 @@ def property_boundary(anchor, entry, entrance_name):
             if isinstance(exit_class, str):
                 exit_class = class_from_module(exit_class, settings.TYPECLASS_PATHS)
             if issubclass(exit_class, MapsExitMixin):
-                offsets = get_offsets()
-                inbound = tuple(alias for alias in inbound if alias in offsets)
-                outbound = tuple(alias for alias in outbound if alias in offsets)
+                defaults = default_boundary_aliases()
+                inbound = tuple(alias for alias in inbound if alias not in defaults)
+                outbound = tuple(alias for alias in outbound if alias not in defaults)
     entrance = _exit(anchor, entry, entrance_name, generated_aliases=inbound)
     departure = _exit(
         entry,

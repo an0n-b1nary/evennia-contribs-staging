@@ -149,6 +149,14 @@ def get_directions():
     return table
 
 
+def default_boundary_aliases():
+    """Return reserved Building aliases that still have their default directions."""
+    effective = get_directions()
+    return {
+        name for name in ("in", "out", "o") if effective[name] == DEFAULT_DIRECTION_OFFSETS[name]
+    }
+
+
 def get_offsets():
     """
     Return the effective layout direction-offset registry.
@@ -230,12 +238,15 @@ def _alias_pairs(exit_obj, positions=None):
         pairs = exit_obj.aliases.all(return_key_and_category=True)
     except AttributeError:
         return []
-    generated = {"in", "out", "o"}
     if not isinstance(exit_obj, MapsExitMixin) or not any(
+        category == GENERATED_DIRECTION_CATEGORY for _, category in pairs
+    ):
+        return pairs
+    generated = default_boundary_aliases()
+    if not any(
         category == GENERATED_DIRECTION_CATEGORY and alias in generated for alias, category in pairs
     ):
         return pairs
-    generated.difference_update(get_offsets())
     source, destination = exit_obj.db_location_id, exit_obj.db_destination_id
     if positions is None:
         positions = tile_positions({source, destination})

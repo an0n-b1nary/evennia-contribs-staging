@@ -326,6 +326,28 @@ class TestInteriors(EvenniaCommandTestMixin, EvenniaTest):
             self.assertEqual(built_triggers(property.entrance), {"garden home", "n", "north", "in"})
             self.assertEqual(property.departure.aliases.all(), ["outside"])
 
+    def test_mapped_approval_preserves_a_configured_non_layout_alias(self):
+        if not apps.is_installed("evennia_maps"):
+            self.skipTest("Requires Maps to retain the configured non-layout alias")
+        from evennia_maps.models import MapPlane
+        from evennia_maps.placement import place_tile
+        from evennia_maps.test_exit_tags import built_triggers
+
+        place_tile(self.room1, MapPlane.objects.create(name="Street"), 0, 0)
+        with override_settings(
+            BASE_EXIT_TYPECLASS="test_exit_tags.MapsTestExit",
+            TYPECLASS_PATHS=["evennia_maps"],
+            MAPS_DIRECTION_OFFSETS={"in": (0, 0, 0, "spin"), "twirl": (0, 0, 0, "spin")},
+        ):
+            property = self.approve()
+            self.assertTrue(property.nesting_initialized)
+            self.assertEqual(property.entrance.get_exit_tag().label, "TWIRL")
+            self.assertEqual(built_triggers(property.entrance), {"garden home", "in", "twirl"})
+            self.assertEqual(property.departure.aliases.all(), ["outside"])
+            self.char2.location = self.room1
+            self.char2.execute_cmd("twirl")
+            self.assertEqual(self.char2.location, self.entry.room)
+
     def test_mapped_stock_exits_keep_the_fallback_aliases(self):
         if not apps.is_installed("evennia_maps"):
             self.skipTest("Requires Maps to verify attachment alongside stock commands")
