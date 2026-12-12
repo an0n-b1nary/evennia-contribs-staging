@@ -94,6 +94,7 @@
   // capped at a quarter of the cell's on-screen size so it never swamps the
   // neighbours when zoomed out.
   var GLOW_PX = [0, 3, 5, 7, 9];
+  var CASING_PX = 1;
   var NOW_PANE = "evennia-maps-now";
 
   // Colours for the cells Leaflet draws as SVG paths. A path takes its colours
@@ -715,12 +716,28 @@
     ];
   }
 
+  function casingBounds(tile, weight, zoom) {
+    // A thin dark line just outside the glow, so it stands out on light
+    // terrain as well as on the dark ground.
+    return glowBounds(tile, 2 * weight + CASING_PX, zoom);
+  }
+
   function nowMarker(tile, renderer, zoom) {
+    // Returns [casing, glow] (casing first, so it is drawn underneath), or
+    // null when the room isn't active now.
     if (!isActiveNow(tile)) {
       return null;
     }
     var level = glowLevel(tile);
     var weight = glowWeight(level, zoom);
+    var casing = L.rectangle(casingBounds(tile, weight, zoom), {
+      pane: NOW_PANE,
+      renderer: renderer,
+      className: "evennia-maps-now-casing",
+      interactive: false,
+      fill: false,
+      weight: CASING_PX,
+    });
     var glow = L.rectangle(glowBounds(tile, weight, zoom), {
       pane: NOW_PANE,
       renderer: renderer,
@@ -731,13 +748,18 @@
     });
     glow.nowTile = tile;
     glow.nowLevel = level;
-    return glow;
+    glow.nowCasing = casing;
+    return [casing, glow];
   }
 
   function fitGlow(glow, zoom) {
+    if (!glow.nowTile) {
+      return; // a casing: its glow refits it
+    }
     var weight = glowWeight(glow.nowLevel, zoom);
     glow.setStyle({ weight: weight });
     glow.setBounds(glowBounds(glow.nowTile, weight, zoom));
+    glow.nowCasing.setBounds(casingBounds(glow.nowTile, weight, zoom));
   }
 
   function lorePinMarker(tile) {
@@ -848,7 +870,8 @@
     tiles.forEach(function (tile) {
       var glow = nowMarker(tile, nowRenderer, zoom);
       if (glow) {
-        groups.now.addLayer(glow);
+        groups.now.addLayer(glow[0]);
+        groups.now.addLayer(glow[1]);
       }
       var heatmap = heatmapMarker(tile, rpMode);
       if (heatmap) {
@@ -947,9 +970,12 @@
     });
   }
 
-  // On a phone the two keys start closed so they don't cover the map; the
-  // player's choice is kept after that. Read once, for the first render only.
-  var KEYS_START_OPEN = !(window.matchMedia && window.matchMedia("(max-width: 640px)").matches);
+  // Narrow or short screens start with both keys closed, so the stacked pair
+  // never covers the map or the layer control above it; the player's choice
+  // is kept after that. Read once, for the first render only.
+  var KEYS_START_OPEN = !(
+    window.matchMedia && window.matchMedia("(max-width: 640px), (max-height: 760px)").matches
+  );
 
   function renderLegend(box, tiles) {
     // A refresh re-renders the key only when the terrains changed; keep the
@@ -1068,9 +1094,13 @@
 
   function renderActivityKey(box, lines) {
     // Plain text, so it reads the same to a screen reader as it looks; hidden
-    // while neither activity layer is on. Keeps its open/closed state.
+    // while neither activity layer is on. Keeps its open/closed state, even
+    // across a spell with both layers off.
     var previous = box.querySelector("details");
-    var wasOpen = previous ? previous.open : KEYS_START_OPEN;
+    if (previous) {
+      box.dataset.open = String(previous.open);
+    }
+    var wasOpen = box.dataset.open ? box.dataset.open === "true" : KEYS_START_OPEN;
     box.textContent = "";
     box.hidden = !lines.length;
     if (!lines.length) {

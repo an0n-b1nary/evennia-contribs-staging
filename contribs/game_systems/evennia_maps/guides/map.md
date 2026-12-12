@@ -29,7 +29,7 @@ Click a room to open its panel: a short description, who's there, scenes happeni
 
 On a wide screen the panel sits beside the map; on a phone it slides up from the bottom. Close it with its × button or Escape. Rooms on other planes are reached through **portals**, marked with an arrow. A portal room opens its panel like any other room, scenes and events included, and the panel has a **Go to** link for each place it leads, which opens that plane's live map. Pointing at a portal shows where it leads: "Consulate Hall · Consulate Lobby (in)".
 
-The layer buttons in the map's top corner turn extra markers on and off. The **Activity** key in the bottom corner, above the terrain key, says what each one that is on means; on a phone, tap a key's heading to open it.
+The layer buttons in the map's top corner turn extra markers on and off. The **Activity** key in the bottom corner, above the terrain key, says what each one that is on means; on a phone or a short window, tap a key's heading to open it.
 
 - **Active now** (on to start with) puts a glow around rooms with a live scene or roleplay happening now. The glow is stronger when more people are there.
 - **Recent activity** (off to start with) puts a circle on rooms where roleplay has happened lately: the bigger the circle, the more hours of it. In games that don't track roleplay, the circle counts the scenes logged there instead.

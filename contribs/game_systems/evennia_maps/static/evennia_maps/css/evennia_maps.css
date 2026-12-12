@@ -186,6 +186,8 @@
 
 .evennia-maps-activity-key {
   max-width: 18rem;
+  max-height: 30vh;
+  overflow: auto;
   padding: 0.35rem 0.6rem;
   background: var(--evennia-maps-panel-bg, rgba(27, 27, 27, 0.9));
   color: var(--evennia-maps-panel-text, #f0f0f0);
@@ -366,22 +368,32 @@
    --------------------------------------------------------------- */
 
 /* Active now: one glow per cell, drawn in its own pane just outside the
-   cell's edge so a live scene's border stays visible inside it. The stroke
-   width comes from the script (it scales with zoom); the level sets how
-   strong it looks. A stroke rather than a CSS filter, which SVG paths don't
-   reliably support. No animation. Cyan by default: a different hue from the
-   amber live-scene border (and the lavender portal edge), so the border still
-   reads as its own line inside the glow at every strength; about 11:1 on the
-   map's dark ground and 3:1 or more on mid-tone terrain. */
+   cell's edge so a live scene's border stays visible inside it, with a 1px
+   dark casing just outside the glow. The stroke width comes from the script
+   (it scales with zoom); the level sets how strong it looks. A stroke rather
+   than a CSS filter, which SVG paths don't reliably support. No animation.
+
+   Cyan by default: a different hue from the amber live-scene border and the
+   lavender portal edge. Contrast as drawn (levels 1-4, opacity .6-.9), on the
+   sandbox palette: the glow is 4.7-9.3:1 on the map's dark ground and
+   6.4:1 or more against its casing; the casing is 7.5:1 on light tan
+   scrub and 2.2-3.3:1 on mid-tone terrain. The tooltip, room list and
+   Activity key say the same in text. */
 .evennia-maps-now {
   stroke: var(--evennia-maps-now, #00e5ff);
   fill: none;
   stroke-linejoin: round;
 }
 
-.evennia-maps-now-1 { stroke-opacity: 0.45; }
-.evennia-maps-now-2 { stroke-opacity: 0.6; }
-.evennia-maps-now-3 { stroke-opacity: 0.75; }
+.evennia-maps-now-casing {
+  stroke: var(--evennia-maps-canvas, #1b1b1b);
+  fill: none;
+  stroke-linejoin: round;
+}
+
+.evennia-maps-now-1 { stroke-opacity: 0.6; }
+.evennia-maps-now-2 { stroke-opacity: 0.7; }
+.evennia-maps-now-3 { stroke-opacity: 0.8; }
 .evennia-maps-now-4 { stroke-opacity: 0.9; }
 
 .evennia-maps-heatmap-marker {

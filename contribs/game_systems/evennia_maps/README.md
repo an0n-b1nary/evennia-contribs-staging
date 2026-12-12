@@ -309,13 +309,16 @@ The live map's layer control lists four overlays:
   cell. It is the same glow whichever started it, and the tooltip says which ("Live
   scene", "RP happening now"). It is drawn in a Leaflet pane of its own above the
   tiles, never takes the pointer, scales its width with zoom, and sits just outside
-  the cell, so a live scene's border stays visible inside it.
+  the cell, so a live scene's border stays visible inside it. A thin dark casing
+  just outside the glow keeps it visible on light terrain.
 - **Recent activity** (off) is a circle per cell sized by the hours of roleplay there
   in the last 90 days (`recent_rp_seconds`), or, when the feed has no RP weight, by
   the scenes logged there in that time (`recent_scene_count`).
 - **Lore pins** and **Hangouts** (off).
 
-An activity key, stacked above the terrain key, says what each activity layer that is on measures, as text. On a narrow screen both keys start closed.
+An activity key, stacked above the terrain key, says what each activity layer that
+is on measures, as text. On a narrow or short screen both keys start closed, so
+they stay clear of the layer control.
 
 The live map fetches the tiles of the floor on show again every minute while its tab
 is visible, and once when the tab regains focus or becomes visible. Nothing is
@@ -603,13 +606,13 @@ script rather than CSS, so the script reads `tile`, `edge`, `hover`, `active`,
 
 | Property | Default | Used for |
 |---|---|---|
-| `--evennia-maps-canvas` | `#1b1b1b` | the live map's background, hangout marker text |
+| `--evennia-maps-canvas` | `#1b1b1b` | the live map's background, hangout marker text, the dark casing outside the Active now glow |
 | `--evennia-maps-tile` | `#3a3a3a` | a cell whose terrain has neither art nor a colour |
-| `--evennia-maps-edge` | `rgba(255, 255, 255, 0.25)` | cell edges, the terrain key's border |
+| `--evennia-maps-edge` | `rgba(255, 255, 255, 0.25)` | cell edges, the terrain and activity keys' borders |
 | `--evennia-maps-frame` | `rgba(255, 255, 255, 0.15)` | the border around either map |
 | `--evennia-maps-hover` | `#ffffff` | the edge of the cell under the pointer |
 | `--evennia-maps-active` | `#ffce54` | the edge of a cell with a scene running, portal cells included |
-| `--evennia-maps-now` | `#00e5ff` | the Active now glow around a cell; keep its hue apart from `--evennia-maps-active` so a live scene's border still shows inside the glow |
+| `--evennia-maps-now` | `#00e5ff` | the Active now glow around a cell; keep its hue apart from `--evennia-maps-active` so a live scene's border still shows inside the glow (the Hangouts pin is a near-cyan too, but a lettered circle in the corner) |
 | `--evennia-maps-portal` | `#b39ddb` | a portal cell's edge and arrow |
 | `--evennia-maps-portal-fill` | `#2b2536` | a portal cell's fill (script only) |
 | `--evennia-maps-swatch-edge` | `rgba(255, 255, 255, 0.35)` | legend swatch borders |
