@@ -292,10 +292,38 @@ MAPS_TERRAINS = {
 
 Both maps show a terrain key for the terrains present on the plane. The live map adds
 a hover highlight that keeps the terrain's hue, a tooltip with the room, terrain,
-region and activity badges ("Scene now", "Event soon", "Lore here", hangout type),
+region and activity badges ("N here", "Live scene", "RP happening now", "Event soon",
+"Lore here", hangout type),
 and a **Room list** button beneath the map. The list shows every visible room grouped
 by region, each a button that opens the room's panel, which is the keyboard and
 screen-reader route to everything the map shows.
+
+### Activity layers and refresh
+
+The live map's layer control lists four overlays:
+
+- **Active now** (on by default) puts one glow around each cell where something is
+  happening now: a live scene (`has_active_scene`) or roleplay happening now
+  (`rp_now`, from `evennia-rptracker`). The glow is stronger the more people are
+  there (the `present` count the viewer is shown); presence alone never lights a
+  cell. It is the same glow whichever started it, and the tooltip says which ("Live
+  scene", "RP happening now"). It is drawn in a Leaflet pane of its own above the
+  tiles, never takes the pointer, scales its width with zoom, and sits just outside
+  the cell, so a live scene's border stays visible inside it.
+- **Recent activity** (off) is a circle per cell sized by the hours of roleplay there
+  in the last 90 days (`recent_rp_seconds`), or, when the feed has no RP weight, by
+  the scenes logged there in that time (`recent_scene_count`).
+- **Lore pins** and **Hangouts** (off).
+
+A key in the corner says what each activity layer that is on measures, as text.
+
+The live map fetches the tiles of the floor on show again every minute while its tab
+is visible, and once when the tab regains focus or becomes visible. Nothing is
+fetched while the tab is hidden. A refresh updates tooltips, badges, overlays and the
+room list in place: the open room panel, the map position and the keyboard focus stay
+where they are. A failed refresh keeps the last data and tries again next time. The
+map asks for 500 tiles a page (the API's maximum), so a refresh is one request for a
+plane of up to 500 tiles; larger planes take one request per 500 tiles.
 
 ### Browsable API with Evennia's API disabled
 
@@ -382,13 +410,15 @@ rules.
 | Overlay key | Provided by | Rendered as |
 |---|---|---|
 | `primary_region` | `evennia-regions` | Tile label and link to the region page |
-| `has_active_scene` | `evennia-scenes` | Highlighted tile border |
+| `has_active_scene` | `evennia-scenes` | Highlighted tile border, "Live scene", and the Active now glow |
 | `active_scenes` | `evennia-scenes` | Live log links in the room panel and static map |
-| `recent_scene_count` | `evennia-scenes` | Activity heatmap layer |
+| `recent_scene_count` | `evennia-scenes` | Recent activity layer, when no `recent_rp_seconds` is answered |
 | `recent_scenes` | `evennia-scenes` | Log links in the room panel |
 | `has_lore` | `evennia-lore` | Lore pin layer |
 | `upcoming_events` | `evennia-calendar` | Event links in the room panel |
-| `present` | `evennia-social` | "N here" in the tooltip and names in the room panel (live map only) |
+| `present` | `evennia-social` | "N here" in the tooltip, names in the room panel, and the Active now glow's strength (live map only) |
+| `rp_now` | `evennia-rptracker` | "RP happening now" and the Active now glow (live map only) |
+| `recent_rp_seconds` | `evennia-rptracker` | Recent activity layer, in hours of roleplay |
 | `hangout_type` | *(read locally)* | Hangout marker layer |
 
 The live map also sends `viewer`: the character the visitor is playing on the
@@ -401,6 +431,12 @@ same room as the viewer's connected character; staff see everyone with a marker)
 the map shows what it's given. It appears only on the live map, whose tile API
 requires a login. The SVG map can be served to logged-out visitors, so it never shows
 who is where.
+
+`rp_now` marks rooms where roleplay is happening now. Like `present` it is about who
+is somewhere now, so it reaches only the live map. `recent_rp_seconds` is answered for
+the whole feed or not at all: a provider that answers it (even with no rooms) owns the
+Recent activity weight, and every tile carries a number. When no provider answers it,
+the tile feed sends `null` and the map falls back to `recent_scene_count`.
 
 `hangout_type` is the exception: a bare room attribute with no table and no privacy
 rule, read duck-typed exactly as `terrain_tags` is. It happens to be an
@@ -535,7 +571,8 @@ naming the room.
 
 `example_game/` in this repo is the reference wiring, and the only place the whole seam
 can be shown working: it installs this contrib together with `evennia-regions`,
-`-scenes`, `-lore`, `-calendar` and `-social`, so all five overlay providers are present at once.
+`-scenes`, `-lore`, `-calendar`, `-social`, `-rptracker` and `-building`, so all seven
+overlay providers are present at once.
 
 | What | Where |
 |---|---|
@@ -544,7 +581,7 @@ can be shown working: it installs this contrib together with `evennia-regions`,
 | `MapsRoomMixin` on the game's Room typeclass | `typeclasses/rooms.py` |
 | `MapsExitMixin` on the game's Exit typeclass, ahead of Building's | `typeclasses/exits.py` |
 | A seeded plane: one hand-placed origin tile, five more derived by `layout.plan()` | `world/sandbox/management/commands/seed_sandbox.py` |
-| Proof that one collect returns all eight overlay keys, from five different contribs | `world/sandbox/tests.py::TestMapOverlaySeam` |
+| Proof that one collect returns all eleven overlay keys, from seven different contribs | `world/sandbox/tests.py::TestMapOverlaySeam` |
 | The room panel for a seeded room, with lore, plots and resources sections from real partners | `world/sandbox/test_map_panel.py` |
 
 That last one cannot live in this contrib's own suite, which has no partner contribs to
@@ -572,15 +609,15 @@ script rather than CSS, so the script reads `tile`, `edge`, `hover`, `active`,
 | `--evennia-maps-frame` | `rgba(255, 255, 255, 0.15)` | the border around either map |
 | `--evennia-maps-hover` | `#ffffff` | the edge of the cell under the pointer |
 | `--evennia-maps-active` | `#ffce54` | the edge of a cell with a scene running, portal cells included |
-| `--evennia-maps-active-glow` | `rgba(255, 206, 84, 0.8)` | that cell's glow |
+| `--evennia-maps-now` | `#ffce54` | the Active now glow around a cell |
 | `--evennia-maps-portal` | `#b39ddb` | a portal cell's edge and arrow |
 | `--evennia-maps-portal-fill` | `#2b2536` | a portal cell's fill (script only) |
 | `--evennia-maps-swatch-edge` | `rgba(255, 255, 255, 0.35)` | legend swatch borders |
 | `--evennia-maps-badge-bg` | `#2d2d2d` | tooltip badges |
-| `--evennia-maps-panel-bg` | `rgba(27, 27, 27, 0.9)` | the terrain key panel |
-| `--evennia-maps-panel-text` | `#f0f0f0` | text on badges and the terrain key |
+| `--evennia-maps-panel-bg` | `rgba(27, 27, 27, 0.9)` | the terrain and activity key panels |
+| `--evennia-maps-panel-text` | `#f0f0f0` | text on badges and the keys |
 | `--evennia-maps-error` | `rgba(255, 128, 128, 0.4)` | the load-error banner's border |
-| `--evennia-maps-heat` | `#ff7043` | the activity heatmap |
+| `--evennia-maps-heat` | `#ff7043` | the Recent activity layer |
 | `--evennia-maps-lore` | `#ffd54f` | lore pins (a cell's top-right corner) |
 | `--evennia-maps-hangout` | `#80cbc4` | hangout markers (a cell's top-left corner) |
 

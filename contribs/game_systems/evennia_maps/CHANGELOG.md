@@ -9,6 +9,38 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-11
+
+### Added
+
+- The tile feed carries `rp_now` (roleplay happening now) and `recent_rp_seconds`
+  (seconds of roleplay over 90 days, or `null` when no provider answers the RP
+  weight), collected from `evennia-rptracker` through `collect_tile_overlays`.
+- An **Active now** layer, on by default: one glow per cell with a live scene or
+  roleplay happening now, stronger the more people are there. It has its own pane
+  above the tiles, scales with zoom and sits outside the cell's edge. Tooltips and
+  the room list say "RP happening now".
+- An activity key in the corner that says, as text, what each activity layer that
+  is on measures.
+- The live map refreshes its tiles every minute while the tab is visible and once
+  when it regains focus or becomes visible, updating tooltips, badges, overlays and
+  the room list in place. The open room panel, the map position and keyboard focus
+  stay put; nothing is fetched while the tab is hidden. Tiles are fetched 500 to a
+  page.
+- The `--evennia-maps-now` colour property.
+
+### Changed
+
+- The "Activity heatmap" layer is now **Recent activity**, off by default. It is
+  sized by hours of roleplay when the feed carries `recent_rp_seconds`, otherwise by
+  scenes logged, and its tooltip says which over the last 90 days.
+- The "Scene now" badge is now "Live scene".
+
+### Removed
+
+- The live-scene tile's box-shadow glow and its `--evennia-maps-active-glow`
+  property. A live scene keeps its border; the glow is the Active now layer's.
+
 ## [0.13.0] - 2026-12-10
 
 - Add parent coordinate spaces for planes and aligned stacks, staff nesting controls, and structural in/out tags and portals.

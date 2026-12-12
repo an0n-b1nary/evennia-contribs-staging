@@ -12,9 +12,10 @@ The world is laid out on a grid, and the map grows as rooms are built. Each room
 
 ## The live map
 
-The live map shows what's happening as of when you opened it. Reload the page for the latest. Point at a room to see its name, terrain and region, plus short notes on anything going on:
+The live map keeps itself up to date while you have it open, without moving the map or closing the room you're looking at. Point at a room to see its name, terrain and region, plus short notes on anything going on:
 
-- **Scene now:** a scene is being played there.
+- **Live scene:** a scene is being played there.
+- **RP happening now:** at least two characters have been roleplaying there in the last little while. It appears once both have posed a couple of times.
 - **Event soon:** an event is coming up there.
 - **Lore here:** there's lore tied to the room.
 - **"3 here":** characters in the room right now.
@@ -27,6 +28,12 @@ Click a room to open its panel: a short description, who's there, scenes happeni
 - **Gathering:** what gathering in the room's terrain can turn up.
 
 On a wide screen the panel sits beside the map; on a phone it slides up from the bottom. Close it with its × button or Escape. Rooms on other planes are reached through **portals**, marked with an arrow. A portal room opens its panel like any other room, scenes and events included, and the panel has a **Go to** link for each place it leads, which opens that plane's live map. Pointing at a portal shows where it leads: "Consulate Hall · Consulate Lobby (in)".
+
+The layer buttons in the map's corner turn extra markers on and off, and a key beside them says what each one means:
+
+- **Active now** (on to start with) puts a glow around rooms with a live scene or roleplay happening now. The glow is stronger when more people are there.
+- **Recent activity** (off to start with) puts a circle on rooms where roleplay has happened lately: the bigger the circle, the more hours of it. In games that don't track roleplay, the circle counts the scenes logged there instead.
+- **Lore pins** and **Hangouts** mark rooms with lore and rooms marked as places to find people.
 
 The **Room list** button under the map lists every room you can see, grouped by region. Each entry opens the same panel as clicking the map, so you can use the live map from a keyboard or with a screen reader.
 
@@ -46,8 +53,9 @@ The tag isn't part of the exit's name: the exit is still called "Salt Flats".
 
 - **Hidden rooms**, such as staff areas and secret places, are left off for players. The map doesn't hint at how many rooms are hidden, either.
 - **Private places**, such as homes and buildings still being drafted, show only to the characters allowed to see them. A plane or floor with nothing you're allowed to see is left out entirely, name and all.
-- **Private scenes** are left out of the scene notes.
-- **Unfindable characters** aren't counted or named, unless your character is in the same room in game, where you'd see them anyway. Staff see everyone.
+- **Private scenes** are left out of the scene notes, and roleplay that's part of one doesn't count towards Active now or Recent activity.
+- **Unfindable characters** aren't counted or named, unless your character is in the same room in game, where you'd see them anyway. Their roleplay doesn't light a room either, and doesn't count towards Recent activity. Staff see everyone.
+- **Who is roleplaying.** Active now and Recent activity show that something is going on, never who.
 - **Lore your character hasn't learned** is listed without a link, and lore that can only be shared with you is counted, not named.
 
 :::insight[A map is a way of finding people]

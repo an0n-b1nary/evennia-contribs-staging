@@ -25,6 +25,8 @@ Use the map commands to preserve placement checks and cache invalidation. Keep p
 
 Mapped is not the same as public. Host room-visibility rules filter the website and feeds; a pin or a plane name does not hide a private room. With a property integration installed, check its map permissions as well as entry access before publishing a floor plan.
 
+The live map's Active now and Recent activity layers are filtered per viewer. Staff see every live scene and all tracked roleplay, including flagged sessions, sessions in private scenes and roleplay by unfindable characters, so a staff view can show activity a player's view does not. Check a player's view before telling a player what the map shows them.
+
 ## Review jobs
 
 Maps files no automatic review jobs. `+map/check` and the reflow report are its diagnostic lists. If someone reports a broken map through the game's request tools, record the room and plane, repair the underlying problem, and check the player's view before replying.
