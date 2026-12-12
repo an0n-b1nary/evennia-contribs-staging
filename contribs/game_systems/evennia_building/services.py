@@ -21,6 +21,7 @@ from evennia_links.transactions import atomic_objects
 
 from . import signals
 from .access import is_staff, ownership, require_revealed
+from .map_nesting import GENERATED_DIRECTION_CATEGORY, MANAGED_INWARD
 from .models import (
     BuildAudit,
     BuildProject,
@@ -188,8 +189,6 @@ def _exit(source, target, name=None, *, outward=False, aliases=(), generated_ali
         locks="traverse:all()" if outward else "traverse:building_entry()",
     )
     if generated_aliases:
-        from .map_nesting import GENERATED_DIRECTION_CATEGORY
-
         exit.aliases.batch_add(
             *((alias, GENERATED_DIRECTION_CATEGORY) for alias in generated_aliases)
         )
@@ -210,7 +209,11 @@ def _exit_data(exit):
         "source": actual["db_location_id"],
         "target": actual["db_destination_id"],
         "locks": actual["db_lock_storage"],
-        "aliases": sorted(exit.db_tags.filter(db_tagtype="alias").values_list("db_key", flat=True)),
+        "aliases": sorted(
+            exit.db_tags.filter(db_tagtype="alias")
+            .exclude(db_key=MANAGED_INWARD, db_category=GENERATED_DIRECTION_CATEGORY)
+            .values_list("db_key", flat=True)
+        ),
     }
     from .doors import FOLLOW
 
@@ -240,10 +243,13 @@ def _reserved_departure(project, source, name, aliases=()):
         entry = source.room_id == source.part.entry_id
     else:
         anchor, entry = project.anchor, source.entry and project.kind == "interior"
+    from .doors import synonyms
+
     if entry and {value.casefold() for value in [name, *aliases]} & {
         "out",
         "o",
         "outside",
+        *synonyms()[1],
         *((anchor.key.casefold(),) if anchor else ()),
     }:
         raise ValidationError(
@@ -337,7 +343,7 @@ def add_door(actor, project, source, target, name=None, *, expected_version=None
 @atomic_objects
 def set_door_aliases(actor, project, door, aliases, *, expected_version=None):
     """Edit one generated door's triggers without bypassing draft ownership."""
-    from .doors import aliases_for, check_names
+    from .doors import aliases_for, check_names, synonyms
     from .frontier import offsets
 
     project = _project(
@@ -347,9 +353,13 @@ def set_door_aliases(actor, project, door, aliases, *, expected_version=None):
     if not door.exit:
         raise ValidationError("That door is missing.")
     aliases = sorted({_text(value, 100) for value in aliases})
+    inward, outward = synonyms()
     for value in list(aliases):
-        if value.casefold() in offsets() or value.casefold() in {"in", "out", "o"}:
-            aliases.extend(aliases_for(value.casefold()))
+        word = value.casefold()
+        if word in offsets():
+            aliases.extend(aliases_for(word))
+        elif word in inward or word in outward:
+            aliases.extend(aliases_for("in" if word in inward else "out"))
     aliases = sorted(set(aliases))
     _reserved_departure(project, door.source, door.exit.key, aliases)
     check_names(door.source.room, door.exit.key, aliases, exclude=door.exit_id)
@@ -375,7 +385,17 @@ def set_entrance(actor, project, name, *, part=None, expected_version=None):
         from .frontier import offsets
 
         validate_name(name)
-        if name.casefold() in offsets() or name.casefold() in {"in", "out", "o", "outside"}:
+        from .doors import synonyms
+
+        if name.casefold() in {
+            *offsets(),
+            "in",
+            "out",
+            "o",
+            "outside",
+            *synonyms()[0],
+            *synonyms()[1],
+        }:
             raise ValidationError("Choose a named, non-compass interior entrance.")
         part.entrance_name = name
         part.save(update_fields=["entrance_name"])
@@ -499,7 +519,9 @@ def attach(actor, project, anchor, entrance_name, *, expected_version=None, pass
     from .doors import validate_name
 
     validate_name(name)
-    if name.casefold() in {
+    from .doors import synonyms
+
+    if name.casefold() in {*synonyms()[0], *synonyms()[1]} or name.casefold() in {
         "in",
         "out",
         "o",
@@ -653,10 +675,15 @@ def check_project(project):
         )
     doors = list(project.doors.select_related("exit"))
     generated = {door.object_id for door in doors}
+    from .doors import check_names
+
     for door in doors:
         if door.exit_id:
             data = _exit_data(door.exit)
             _reserved_departure(project, door.source, data["name"], data["aliases"])
+            # Drafts from before one-in-one-out may still share a trigger.
+            if door.source.room_id:
+                check_names(door.source.room, data["name"], data["aliases"], exclude=door.exit_id)
     # Staff-created or redirected exits cannot escape the reviewed object set.
     if (
         set(
@@ -991,7 +1018,7 @@ def promote(submission, actor):
         from .frontier import promote_frontier
 
         return promote_frontier(submission, actor, project, candidate, terrain, region_id)
-    from .map_nesting import attach_properties, property_boundary
+    from .map_nesting import attach_properties, property_boundary, reconcile_inward
 
     entry = project.rooms.get(entry=True).room
     entrance, departure, nesting = property_boundary(anchor, entry, project.entrance_name)
@@ -1042,6 +1069,7 @@ def promote(submission, actor):
     project.agreements.filter(pk__in=agreement_ids).update(state="consumed")
     audit(actor, "promoted", project=project, property=property, submission=submission.pk)
     attach_properties([(property, nesting)])
+    reconcile_inward([anchor.pk])
     signals.property_promoted.send(
         sender=Property, property=property, submission=submission, actor=actor
     )

@@ -784,6 +784,23 @@ class TestSeededMapWorld(SeededSandboxMixin, EvenniaTest):
             },
         )
 
+    def test_sample_home_is_the_courts_sole_interior_and_answers_in(self):
+        # The court is unmapped, so Maps cannot infer IN: Building keeps its
+        # fallback `in` on the court's only interior entrance.
+        from evennia_building.map_nesting import GENERATED_DIRECTION_CATEGORY
+        from evennia_building.models import Property
+
+        home = Property.objects.get(name="Sample Home")
+        court = self._room_named("Residential Court")
+        self.assertEqual(home.anchor, court)
+        self.assertEqual(
+            home.entrance.aliases.all(return_key_and_category=True),
+            [("in", GENERATED_DIRECTION_CATEGORY)],
+        )
+        self.char1.move_to(court, quiet=True, move_hooks=False)
+        self.char1.execute_cmd("in")
+        self.assertEqual(self.char1.location, home.entrance.destination)
+
     def test_sample_homes_upstairs_door_takes_up_from_the_map(self):
         # Building places a home's floors on a private stack at the same x/y,
         # so the undeclared `upstairs` door is UP from the map. Its bedroom is

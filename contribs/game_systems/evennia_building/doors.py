@@ -47,7 +47,9 @@ def canonical(value):
     """Ignore only the cosmetic name of explicitly destination-following exits.
 
     IDs, endpoints, aliases and locks remain part of the agreement. Explicitly
-    named doors retain their reviewed names. This also works on stored JSON,
+    named doors retain their reviewed names. Building's managed fallback ``in``
+    never reaches a stored record: services._exit_data leaves it out at the
+    source, because it moves as a room's interiors change. This also works on stored JSON,
     without querying or trusting the current database to interpret a receipt.
     """
     if isinstance(value, list):
@@ -71,18 +73,148 @@ def equivalent(left, right):
     return canonical(left) == canonical(right)
 
 
+def synonyms():
+    """Return the trigger sets that mean ``in`` and ``out`` in this game.
+
+    Without Maps these are the literal words, plus ``o`` for ``out``. With
+    Maps, each also holds its configured direction group's synonyms (for
+    example a game's ``enter``).
+    """
+    from .map_nesting import direction_names
+
+    return direction_names("in"), direction_names("out")
+
+
+def triggers(names, words=None):
+    """Return casefolded triggers, adding ``in``/``out`` for any of their synonyms.
+
+    Args:
+        names (iterable of str): An exit's key and aliases.
+        words (tuple, optional): The ``(in, out)`` sets from synonyms(), to
+            avoid rereading the direction table in a loop.
+
+    Returns:
+        set: The triggers, so that two exits clash when their sets intersect.
+    """
+    inward, outward = words or synonyms()
+    found = {str(value).casefold() for value in names}
+    if found & inward:
+        found.add("in")
+    if found & outward:
+        found.add("out")
+    return found
+
+
+def answers(names, *, maps_exit, words=None):
+    """Return the casefolded commands an exit with these names exposes.
+
+    A stock exit answers only its literal key and aliases. A Maps exit answers
+    every name in a direction group it declares, so its ``in`` also answers a
+    game's ``enter``, and its ``enter`` also answers ``in``.
+
+    Args:
+        names (iterable of str): The exit's key and aliases.
+        maps_exit (bool): Whether the exit builds its commands through Maps.
+        words (tuple, optional): The ``(in, out)`` sets from synonyms().
+
+    Returns:
+        set: Two exits share a command when their sets intersect.
+    """
+    found = {str(value).casefold() for value in names}
+    if maps_exit:
+        for group in words or synonyms():
+            if found & group:
+                found |= group
+    return found
+
+
+def maps_exit_class():
+    """Return MapsExitMixin when the installed Maps offers it, else None."""
+    from .map_nesting import _maps_nesting
+
+    if not _maps_nesting():
+        return None
+    from evennia_maps.typeclasses import MapsExitMixin
+
+    return MapsExitMixin
+
+
+def exposed(exit, names=None, words=None):
+    """Return the commands one exit exposes; see answers().
+
+    Args:
+        exit (ObjectDB): The exit.
+        names (iterable of str, optional): Its key and aliases, if already read.
+        words (tuple, optional): The ``(in, out)`` sets from synonyms().
+    """
+    mixin = maps_exit_class()
+    if names is None:
+        names = [exit.key, *exit.aliases.all()]
+    return answers(names, maps_exit=mixin is not None and isinstance(exit, mixin), words=words)
+
+
 def check_names(source, name, aliases=(), *, exclude=None):
-    """Check every new trigger against other door names and aliases."""
+    """Check every new trigger against other door names and aliases.
+
+    Every alias counts, Building's generated ones included: a room has at most
+    one exit answering ``in`` and one answering ``out``. ``o`` counts as
+    ``out``; with Maps installed, any ``in``/``out`` direction synonym counts
+    as that trigger.
+    """
     validate_name(name)
-    # Several independent homes may share an anchor. Their generic 'in'
-    # aliases may be ambiguous; each named entrance must still be unique.
-    triggers = {value.casefold() for value in [name, *aliases] if value.casefold() != "in"}
+    words = synonyms()
+    wanted = triggers([name, *aliases], words)
     for exit in ObjectDB.objects.filter(db_location=source, db_destination__isnull=False).exclude(
         pk=exclude
     ):
-        existing = {exit.key.casefold(), *(alias.casefold() for alias in exit.aliases.all())}
-        if triggers & existing:
+        if wanted & triggers([exit.key, *exit.aliases.all()], words):
             raise ValidationError("That door name or direction alias is already in use.")
+
+
+def claims(source, *, exclude=None, ignore_managed=True):
+    """Return what each exit in a room answers to, as reconcile and restore see it.
+
+    Args:
+        source (ObjectDB or int): The room.
+        exclude (int, optional): An exit ID to leave out.
+        ignore_managed (bool): Leave out the generated fallback ``in`` on the
+            entrances of properties anchored in ``source``: reconcile_inward
+            rewrites exactly those.
+
+    Returns:
+        dict: exit ID -> the set of commands it exposes (see answers()). A
+            literal ``in`` or ``out`` is present when claimed; a Maps exit also
+            claims ``in``/``out`` through any synonym of that direction group.
+    """
+    from .map_nesting import GENERATED_DIRECTION_CATEGORY, MANAGED_INWARD
+    from .models import Property
+
+    source_id = getattr(source, "pk", source)
+    managed = (
+        set(
+            Property.objects.filter(anchor_id=source_id)
+            .exclude(entrance=None)
+            .values_list("entrance_id", flat=True)
+        )
+        if ignore_managed
+        else set()
+    )
+    words = synonyms()
+    result = {}
+    for exit in ObjectDB.objects.filter(
+        db_location_id=source_id, db_destination__isnull=False
+    ).exclude(pk=exclude):
+        names = [exit.key]
+        for alias, category in exit.aliases.all(return_key_and_category=True):
+            if (
+                exit.pk in managed
+                and alias == MANAGED_INWARD
+                and category == GENERATED_DIRECTION_CATEGORY
+            ):
+                continue
+            names.append(alias)
+        result[exit.pk] = exposed(exit, names, words)
+    return result
 
 
 def follow_renames(sender, **kwargs):

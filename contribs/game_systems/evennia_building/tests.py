@@ -14,11 +14,36 @@ from evennia.web.urls import urlpatterns as evennia_default_urlpatterns
 
 from . import lifecycle, services, signals
 from .access import can_enter, can_teleport, owner_of, room_permission
+from .map_nesting import GENERATED_DIRECTION_CATEGORY, MANAGED_INWARD, reconcile_inward
 from .models import BuildAudit, BuildProject, BuildReview, BuildSubmission, Property, RoomOverride
 from .request_form import FORM, FORM_KEY
 from .visibility import room_visibility
 
 ACK = "My submitted content may be reused."
+# Tests that expect a stored fallback 'in' approve with stock exits: on a host
+# whose exits use the Maps mixin, Maps may own the inward trigger instead.
+STOCK_EXIT = "evennia.objects.objects.DefaultExit"
+
+
+def managed_in(exit):
+    """Return True when the exit holds Building's generated fallback 'in', in cache and DB."""
+    cached = exit.aliases.has(MANAGED_INWARD, category=GENERATED_DIRECTION_CATEGORY)
+    stored = exit.db_tags.filter(
+        db_key=MANAGED_INWARD, db_category=GENERATED_DIRECTION_CATEGORY
+    ).exists()
+    if cached != stored:
+        raise AssertionError(f"Alias cache and database disagree for exit #{exit.pk}.")
+    return stored
+
+
+def answering_in(room):
+    """Return the exits in a room that store an 'in' trigger, by key or alias."""
+    return [
+        exit
+        for exit in ObjectDB.objects.filter(db_location=room, db_destination__isnull=False)
+        if "in" in {exit.key.casefold(), *(alias.casefold() for alias in exit.aliases.all())}
+    ]
+
 
 # A contrib-only suite runs under a host URLconf that need not mount Building.
 # Evennia's routes come along because website/base.html reverses them.
@@ -62,6 +87,23 @@ class TestInteriors(EvenniaCommandTestMixin, EvenniaTest):
             reason="Fits the setting.",
         )
         return Property.objects.get(promotion=submission)
+
+    def neighbour(self, entrance, anchor=None):
+        """Submit another owner's home at the same anchor and return its submission."""
+        owner = create_object("evennia.objects.objects.DefaultCharacter", key=f"{entrance} owner")
+        project = services.new_project(owner, f"{entrance} project")
+        services.attach(owner, project, anchor or self.room1, entrance)
+        project.refresh_from_db()
+        return services.submit(
+            owner, project, expected_version=project.version, acknowledgement=ACK
+        )
+
+    def shared(self):
+        """Approve this home and a neighbour's at room1, both with stock exits."""
+        with override_settings(BASE_EXIT_TYPECLASS=STOCK_EXIT):
+            first = self.approve()
+            second = self.approve(self.neighbour("bakery"))
+        return first, second
 
     def extra(self):
         return services.dig(
@@ -301,6 +343,8 @@ class TestInteriors(EvenniaCommandTestMixin, EvenniaTest):
         categorize_boundary_aliases(apps, SimpleNamespace(connection=connection))
         for property, expected in zip((first, second), saved, strict=True):
             property.entrance.aliases.reset_cache()
+            # The moved token is now the managed fallback, which identity leaves out.
+            expected = {**expected, "aliases": [a for a in expected["aliases"] if a != "in"]}
             self.assertEqual(services._exit_data(property.entrance), expected)
             self.assertEqual(property.entrance.aliases.all(), ["in"])
             self.assertNotIn("in", built_triggers(property.entrance))
@@ -364,6 +408,13 @@ class TestInteriors(EvenniaCommandTestMixin, EvenniaTest):
         self.char2.execute_cmd("in")
         self.assertEqual(self.char2.location, self.entry.room)
         self.char2.execute_cmd("o")
+        self.assertEqual(self.char2.location, self.room1)
+        # A second interior in the same street: neither keeps the fallback.
+        with override_settings(BASE_EXIT_TYPECLASS=STOCK_EXIT):
+            second = self.approve(self.neighbour("bakery"))
+        for row in (property, second):
+            self.assertFalse(managed_in(row.entrance))
+        self.char2.execute_cmd("in")
         self.assertEqual(self.char2.location, self.room1)
 
     def test_deferred_upgrade_preserves_a_staff_clear_for_pending_property(self):
@@ -816,3 +867,414 @@ class TestInteriors(EvenniaCommandTestMixin, EvenniaTest):
         self.assertTrue(ObjectDB.objects.filter(pk=room_id).exists())
         self.project.refresh_from_db()
         self.assertEqual(self.project.state, "draft")
+
+    # One 'in' per room: the generated fallback belongs only to a sole interior.
+
+    def test_sole_interior_entrance_answers_to_in(self):
+        with override_settings(BASE_EXIT_TYPECLASS=STOCK_EXIT):
+            property = self.approve()
+        self.assertEqual(
+            property.entrance.aliases.all(return_key_and_category=True),
+            [(MANAGED_INWARD, GENERATED_DIRECTION_CATEGORY)],
+        )
+        self.char2.location = self.room1
+        self.char2.execute_cmd("in")
+        self.assertEqual(self.char2.location, self.entry.room)
+
+    def test_second_approval_strips_in_from_both(self):
+        first, second = self.shared()
+        self.assertFalse(managed_in(first.entrance))
+        self.assertFalse(managed_in(second.entrance))
+        self.assertEqual(answering_in(self.room1), [])
+        self.char2.location = self.room1
+        self.char2.execute_cmd("in")
+        self.assertEqual(self.char2.location, self.room1)
+        self.char2.execute_cmd("bakery")
+        self.assertEqual(self.char2.location, second.entrance.destination)
+        self.char2.execute_cmd("out")
+        self.char2.execute_cmd("garden home")
+        self.assertEqual(self.char2.location, self.entry.room)
+
+    def test_archive_and_restore_toggle_in(self):
+        first, second = self.shared()
+        lifecycle.archive(self.char1, second, reason="Seasonal closure")
+        second.refresh_from_db()
+        self.assertTrue(managed_in(first.entrance))
+        self.assertFalse(managed_in(second.entrance))
+        self.assertNotIn("in", second.archive_data["entrance"]["aliases"])
+        lifecycle.restore(self.char1, second, reason="Reopened")
+        self.assertFalse(managed_in(first.entrance))
+        self.assertFalse(managed_in(second.entrance))
+        lifecycle.archive(self.char1, first, reason="Moving out")
+        self.assertTrue(managed_in(second.entrance))
+        self.assertFalse(managed_in(first.entrance))
+        self.char2.location = self.room1
+        self.char2.execute_cmd("in")
+        self.assertEqual(self.char2.location, second.entrance.destination)
+
+    def test_reconcile_is_idempotent(self):
+        first, second = self.shared()
+        lifecycle.archive(self.char1, second, reason="Seasonal closure")
+
+        def state():
+            return sorted(
+                ObjectDB.objects.filter(db_tags__db_tagtype="alias").values_list(
+                    "pk", "db_tags__db_key", "db_tags__db_category"
+                ),
+                key=lambda row: tuple(str(value) for value in row),
+            )
+
+        before = state()
+        self.assertEqual(reconcile_inward([self.room1.pk, self.entry.room_id]), [])
+        self.assertEqual(state(), before)
+        self.assertTrue(managed_in(first.entrance))
+
+    def test_declared_in_claim_skips_fallback(self):
+        staff = create_object(STOCK_EXIT, key="in", location=self.room1, destination=self.room2)
+        with override_settings(BASE_EXIT_TYPECLASS=STOCK_EXIT):
+            property = self.approve()
+        self.assertFalse(managed_in(property.entrance))
+        self.assertEqual(answering_in(self.room1), [staff])
+        staff.delete()
+        lifecycle.archive(self.char1, property, reason="Check the doorway")
+        lifecycle.restore(self.char1, property, reason="Doorway clear")
+        self.assertTrue(managed_in(property.entrance))
+        # An entrance's own declared 'in' gets no generated duplicate.
+        property.entrance.aliases.add("in")
+        lifecycle.archive(self.char1, property, reason="Declare the doorway")
+        lifecycle.restore(self.char1, property, reason="Declared")
+        self.assertEqual(
+            property.entrance.aliases.all(return_key_and_category=True), [("in", None)]
+        )
+
+    def test_restore_refuses_alias_clash(self):
+        with override_settings(BASE_EXIT_TYPECLASS=STOCK_EXIT):
+            property = self.approve()
+        property.entrance.aliases.add("garden gate")
+        lifecycle.archive(self.char1, property, reason="Gate repairs")
+        create_object(STOCK_EXIT, key="garden gate", location=self.room1, destination=self.room2)
+        with self.assertRaisesMessage(ValidationError, "already in use"):
+            lifecycle.restore(self.char1, property, reason="Clash")
+
+    def test_restore_compares_commands_maps_and_stock_exits_expose(self):
+        if not apps.is_installed("evennia_maps"):
+            self.skipTest("Requires Maps direction synonyms")
+        from evennia_maps.test_exit_tags import MapsTestExit
+
+        with override_settings(
+            BASE_EXIT_TYPECLASS=MapsTestExit, MAPS_DIRECTION_OFFSETS={"enter": (0, 0, 0, "in")}
+        ):
+            property = self.approve()
+            self.assertIsInstance(property.entrance, MapsTestExit)
+            property.entrance.aliases.add("in")
+            lifecycle.archive(self.char1, property, reason="Doorway repairs")
+            # A stock 'enter' answers 'enter' only; the Maps entrance's 'in' answers it too.
+            create_object(STOCK_EXIT, key="enter", location=self.room1, destination=self.room2)
+            with self.assertRaisesMessage(ValidationError, "already in use"):
+                lifecycle.restore(self.char1, property, reason="Clash")
+        property.refresh_from_db()
+        self.assertEqual(property.state, "archived")
+        self.assertIsNone(property.entrance.location)
+
+    def test_restore_with_declared_in_takes_over_from_a_sole_fallback(self):
+        with override_settings(BASE_EXIT_TYPECLASS=STOCK_EXIT):
+            first = self.approve()
+        first.entrance.aliases.add("in")
+        lifecycle.archive(self.char1, first, reason="Renovation")
+        with override_settings(BASE_EXIT_TYPECLASS=STOCK_EXIT):
+            second = self.approve(self.neighbour("bakery"))
+        self.assertTrue(managed_in(second.entrance))
+        lifecycle.restore(self.char1, first, reason="Renovated")
+        self.assertFalse(managed_in(second.entrance))
+        self.assertFalse(managed_in(first.entrance))
+        self.assertIn("in", first.entrance.aliases.all())
+        self.assertEqual(answering_in(self.room1), [first.entrance])
+
+    def test_managed_in_excluded_from_exit_identity(self):
+        with override_settings(BASE_EXIT_TYPECLASS=STOCK_EXIT):
+            property = self.approve()
+        self.assertTrue(managed_in(property.entrance))
+        self.assertEqual(services._exit_data(property.entrance)["aliases"], [])
+        property.entrance.aliases.add("in")
+        self.assertEqual(services._exit_data(property.entrance)["aliases"], ["in"])
+
+    def test_legacy_draft_duplicate_in_refused(self):
+        upper = self.extra()
+        cellar = services.dig(
+            self.char2, self.project, self.entry, "Cellar", door="cellar", floor=-1
+        )
+        for target in (upper, cellar):
+            self.project.doors.get(source=self.entry, target=target).exit.aliases.add("in")
+        with self.assertRaisesMessage(ValidationError, "already in use"):
+            self.submit()
+
+    def test_failed_second_approval_keeps_the_first_in(self):
+        with override_settings(BASE_EXIT_TYPECLASS=STOCK_EXIT):
+            first = self.approve()
+        submission = self.neighbour("bakery")
+        # Build the command first: an eager rebuild inside the failed transaction
+        # would leave it stale (without 'in') after the rollback.
+        first.entrance.at_cmdset_get()
+        self.assertTrue(first.entrance.cmdset.has_cmdset("ExitCmdSet", must_be_default=True))
+
+        def fail(**kwargs):
+            raise ValidationError("Partner write failed")
+
+        signals.property_promoted.connect(fail, weak=False, dispatch_uid="test-inward-rollback")
+        try:
+            with (
+                override_settings(BASE_EXIT_TYPECLASS=STOCK_EXIT),
+                self.assertRaisesMessage(ValidationError, "Partner write failed"),
+            ):
+                self.approve(submission)
+        finally:
+            signals.property_promoted.disconnect(dispatch_uid="test-inward-rollback")
+        self.assertTrue(managed_in(first.entrance))
+        self.assertIn("in", first.entrance.aliases.all())
+        self.assertFalse(ObjectDB.objects.filter(db_location=self.room1, db_key="bakery").exists())
+        self.char2.location = self.room1
+        self.char2.execute_cmd("in")
+        self.assertEqual(self.char2.location, self.entry.room)
+
+    def test_failed_archive_keeps_shared_room_without_in(self):
+        from evennia_links.transactions import atomic_objects
+
+        first, second = self.shared()
+        # Built commands: an eager rebuild would give first a stale 'in' after rollback.
+        for row in (first, second):
+            row.entrance.at_cmdset_get()
+            self.assertTrue(row.entrance.cmdset.has_cmdset("ExitCmdSet", must_be_default=True))
+
+        @atomic_objects
+        def archive_then_fail():
+            lifecycle.archive(self.char1, second, reason="Part of a larger plan")
+            raise ValidationError("A later step failed")
+
+        with self.assertRaisesMessage(ValidationError, "A later step failed"):
+            archive_then_fail()
+        self.assertFalse(managed_in(first.entrance))
+        self.assertFalse(managed_in(second.entrance))
+        self.char2.location = self.room1
+        with patch.object(self.char2, "msg") as msg:
+            self.char2.execute_cmd("in")
+        self.assertEqual(self.char2.location, self.room1)
+        self.assertIn("not available", " ".join(str(call) for call in msg.call_args_list))
+
+    def test_second_approval_invalidates_the_built_in_command(self):
+        with override_settings(BASE_EXIT_TYPECLASS=STOCK_EXIT):
+            first = self.approve()
+        self.char2.location = self.room1
+        self.char2.execute_cmd("in")
+        self.assertEqual(self.char2.location, self.entry.room)
+        self.char2.location = self.room1
+        self.assertTrue(first.entrance.cmdset.has_cmdset("ExitCmdSet", must_be_default=True))
+        with override_settings(BASE_EXIT_TYPECLASS=STOCK_EXIT):
+            self.approve(self.neighbour("bakery"))
+        self.char2.execute_cmd("in")
+        self.assertEqual(self.char2.location, self.room1)
+
+    def test_every_interior_set_change_reconciles(self):
+        import ast
+        import re
+        from pathlib import Path
+
+        pattern = re.compile(
+            r"Property\.objects\.create\(|entrance\.location = |\b\w*exit\.location = "
+            r'|\b(target|property)\.state = "(live|archived)"'
+        )
+        root = Path(services.__file__).parent
+        found = {}
+        for module_path in sorted(root.rglob("*.py")):
+            relative = module_path.relative_to(root)
+            if "migrations" in relative.parts or module_path.name.startswith("test"):
+                continue
+            source = module_path.read_text()
+            lines = source.splitlines()
+            functions = [
+                node
+                for node in ast.parse(source).body
+                if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+            ]
+            module = ".".join(relative.with_suffix("").parts)
+            for number, line in enumerate(lines, start=1):
+                if not pattern.search(line):
+                    continue
+                owner = next(
+                    (node for node in functions if node.lineno <= number <= node.end_lineno),
+                    None,
+                )
+                name = f"{module}.{owner.name if owner else '<module>'}"
+                found[name] = ast.get_source_segment(source, owner) if owner else line
+        self.assertTrue(found)
+        self.assertEqual(
+            set(found),
+            {
+                "services.promote",
+                "frontier.promote_frontier",
+                "lifecycle.archive",
+                "lifecycle.restore",
+                "frontier_lifecycle.archive",
+                "frontier_lifecycle.restore",
+            },
+        )
+        for name, body in found.items():
+            self.assertIn("reconcile_inward(", body, name)
+
+    def test_mapped_sole_entrance_stores_no_in_and_legacy_token_is_removed(self):
+        if not apps.is_installed("evennia_maps"):
+            self.skipTest("Requires Maps to infer the inward trigger")
+        from evennia_maps.models import MapPlane
+        from evennia_maps.placement import place_tile
+        from evennia_maps.test_exit_tags import built_triggers
+
+        place_tile(self.room1, MapPlane.objects.create(name="Town"), 0, 0)
+        maps_exits = {
+            "BASE_EXIT_TYPECLASS": "test_exit_tags.MapsTestExit",
+            "TYPECLASS_PATHS": ["evennia_maps"],
+        }
+        with override_settings(**maps_exits):
+            first = self.approve()
+            self.assertEqual(first.entrance.aliases.all(), [])
+            self.assertIn("in", built_triggers(first.entrance))
+            # A 0.6 promotion stored the token even where Maps suppresses it.
+            first.entrance.aliases.add(MANAGED_INWARD, category=GENERATED_DIRECTION_CATEGORY)
+            with self.captureOnCommitCallbacks(execute=True):
+                second = self.approve(self.neighbour("bakery"))
+            for row in (first, second):
+                self.assertFalse(managed_in(row.entrance))
+                self.assertNotIn("in", built_triggers(row.entrance))
+            with self.captureOnCommitCallbacks(execute=True):
+                lifecycle.archive(self.char1, second, reason="Seasonal closure")
+            self.assertEqual(first.entrance.aliases.all(), [])
+            self.assertIn("in", built_triggers(first.entrance))
+
+    def test_remapped_in_still_occupies_its_compass_port(self):
+        if not apps.is_installed("evennia_maps"):
+            self.skipTest("Requires Maps to remap the inward trigger")
+        from evennia_maps.models import MapPlane
+        from evennia_maps.placement import place_tile
+
+        from . import frontier_lifecycle
+
+        street = MapPlane.objects.create(name="Street")
+        place_tile(self.room1, street, 0, 0)
+        place_tile(self.room2, street, 0, 1)
+        self.room2.db.room_type = "ic"
+        self.room2.db.allow_teleport = "public"
+        with override_settings(
+            BASE_EXIT_TYPECLASS=STOCK_EXIT, MAPS_DIRECTION_OFFSETS={"in": (0, 1, 0, "planar")}
+        ):
+            property = self.approve()
+            self.assertTrue(managed_in(property.entrance))
+            with self.assertRaisesMessage(ValidationError, "occupied"):
+                frontier_lifecycle.replacement_endpoints(
+                    {"source": self.room1.pk, "target": self.room2.pk, "direction": "north"},
+                    set(),
+                )
+
+    def test_maps_in_synonym_exit_claims_the_room_trigger(self):
+        if not apps.is_installed("evennia_maps"):
+            self.skipTest("Requires Maps direction synonyms")
+        from evennia_maps.test_exit_tags import MapsTestExit
+
+        create_object(MapsTestExit, key="enter", location=self.room1, destination=self.room2)
+        with override_settings(
+            BASE_EXIT_TYPECLASS=STOCK_EXIT, MAPS_DIRECTION_OFFSETS={"enter": (0, 0, 0, "in")}
+        ):
+            property = self.approve()
+        self.assertFalse(managed_in(property.entrance))
+
+    def test_maps_remapped_in_group_exit_claims_the_room_trigger(self):
+        if not apps.is_installed("evennia_maps"):
+            self.skipTest("Requires Maps direction synonyms")
+        from evennia_maps.test_exit_tags import MapsTestExit
+
+        create_object(MapsTestExit, key="north", location=self.room1, destination=self.room2)
+        with override_settings(
+            BASE_EXIT_TYPECLASS=STOCK_EXIT, MAPS_DIRECTION_OFFSETS={"in": (0, 1, 0, "planar")}
+        ):
+            property = self.approve()
+        self.assertFalse(managed_in(property.entrance))
+
+    def two_entry_doors(self):
+        upper = self.extra()
+        cellar = services.dig(
+            self.char2, self.project, self.entry, "Cellar", door="cellar", floor=-1
+        )
+        return [
+            self.project.doors.get(source=self.entry, target=target) for target in (upper, cellar)
+        ]
+
+    def test_maps_in_and_out_synonyms_are_reserved_at_creation(self):
+        if not apps.is_installed("evennia_maps"):
+            self.skipTest("Requires Maps direction synonyms")
+        first, second = self.two_entry_doors()
+        with override_settings(
+            MAPS_DIRECTION_OFFSETS={"enter": (0, 0, 0, "in"), "leave": (0, 0, 0, "out")}
+        ):
+            with self.assertRaisesMessage(ValidationError, "non-compass"):
+                services.attach(self.char2, self.project, self.room1, "enter")
+            services.set_door_aliases(self.char2, self.project, first, ["in"])
+            with self.assertRaisesMessage(ValidationError, "already in use"):
+                services.set_door_aliases(self.char2, self.project, second, ["enter"])
+            # The entry reserves every out synonym for its departure.
+            with self.assertRaisesMessage(ValidationError, "reserves"):
+                services.set_door_aliases(self.char2, self.project, second, ["leave"])
+
+    def test_in_synonyms_are_ordinary_names_without_maps(self):
+        if apps.is_installed("evennia_maps"):
+            self.skipTest("Maps is installed")
+        first, second = self.two_entry_doors()
+        services.set_door_aliases(self.char2, self.project, first, ["in"])
+        services.set_door_aliases(self.char2, self.project, second, ["enter"])
+        second.exit.aliases.reset_cache()
+        self.assertEqual(second.exit.aliases.all(), ["enter"])
+        services.attach(self.char2, self.project, self.room1, "enter")
+
+    def test_o_alias_expands_to_the_out_family_without_maps(self):
+        from contextlib import nullcontext
+
+        upper = self.extra()
+        # Away from the entry, which reserves the out family for its departure.
+        back = self.project.doors.get(source=upper, target=self.entry)
+        # Without Maps (also simulated on a Maps host), as 0.6 did, and with Maps.
+        for absent in (True, False):
+            with (
+                self.subTest(maps_absent=absent),
+                patch("evennia_building.map_nesting._maps_nesting", return_value=False)
+                if absent
+                else nullcontext(),
+            ):
+                self.project.refresh_from_db()
+                services.set_door_aliases(self.char2, self.project, back, ["o"])
+                back.exit.aliases.reset_cache()
+                self.assertEqual(sorted(back.exit.aliases.all()), ["o", "out", "outside"])
+
+    def test_maps_synonyms_count_in_check_names_and_the_reserved_departure(self):
+        if not apps.is_installed("evennia_maps"):
+            self.skipTest("Requires Maps direction synonyms")
+        from . import doors
+
+        create_object(STOCK_EXIT, key="in", location=self.room1, destination=self.room2)
+        synonyms = {"enter": (0, 0, 0, "in"), "leave": (0, 0, 0, "out")}
+        # Without the synonyms both names are ordinary.
+        doors.check_names(self.room1, "enter")
+        services._reserved_departure(self.project, self.entry, "door", ["leave"])
+        with override_settings(MAPS_DIRECTION_OFFSETS=synonyms):
+            with self.assertRaisesMessage(ValidationError, "already in use"):
+                doors.check_names(self.room1, "enter")
+            with self.assertRaisesMessage(ValidationError, "reserves"):
+                services._reserved_departure(self.project, self.entry, "door", ["leave"])
+
+    def test_moved_foreign_entrance_keeps_its_claim_on_in(self):
+        self.room2.db.room_type = "ic"
+        self.room2.db.allow_teleport = "public"
+        with override_settings(BASE_EXIT_TYPECLASS=STOCK_EXIT):
+            elsewhere = self.approve(self.neighbour("bakery", anchor=self.room2))
+        self.assertTrue(managed_in(elsewhere.entrance))
+        # Staff move the entrance; only entrances anchored here are reconciled here.
+        elsewhere.entrance.location = self.room1
+        with override_settings(BASE_EXIT_TYPECLASS=STOCK_EXIT):
+            property = self.approve()
+        self.assertFalse(managed_in(property.entrance))
+        self.assertEqual(answering_in(self.room1), [elsewhere.entrance])

@@ -1,5 +1,6 @@
 """Apartments retain independent rights while protecting only agreed passage."""
 
+from contextlib import nullcontext
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -14,7 +15,7 @@ from evennia.objects.models import ObjectDB
 from evennia.utils.create import create_object
 from evennia.utils.test_resources import EvenniaCommandTestMixin, EvenniaTest
 
-from . import attachments, lifecycle, services
+from . import attachments, doors, lifecycle, services
 from .access import can_enter, can_teleport, room_permission
 from .models import (
     AttachmentAgreement,
@@ -26,7 +27,7 @@ from .models import (
     QuietFlag,
 )
 from .request_form import FORM, FORM_KEY
-from .tests import ACK
+from .tests import ACK, STOCK_EXIT, managed_in
 from .visibility import room_visibility
 
 
@@ -42,6 +43,9 @@ from .visibility import room_visibility
     BUILDING_ACTIVITY_PROVIDER="evennia_building.lifecycle.last_played",
 )
 class TestApartments(EvenniaCommandTestMixin, EvenniaTest):
+    # These expect the parent's stored fallback 'in', which a host's Maps exits may own.
+    STOCK_PARENT_TESTS = frozenset({"test_unrelated_anchor_approval_keeps_agreed_passage"})
+
     def setUp(self):
         super().setUp()
         self.room1.db.room_type = "ic"
@@ -61,7 +65,12 @@ class TestApartments(EvenniaCommandTestMixin, EvenniaTest):
             self.char2, self.parent_project, self.hall, "Parent bedroom", door="bedroom", x=2
         )
         services.attach(self.char2, self.parent_project, self.room1, "parent home")
-        self.parent = self.approve(self.char2, self.parent_project)
+        with (
+            override_settings(BASE_EXIT_TYPECLASS=STOCK_EXIT)
+            if self._testMethodName in self.STOCK_PARENT_TESTS
+            else nullcontext()
+        ):
+            self.parent = self.approve(self.char2, self.parent_project)
         self.project = services.new_project(self.tenant, "Independent apartment")
         self.child_entry = self.project.rooms.get(entry=True)
         services.attach(self.tenant, self.project, self.hall.room, "apartment")
@@ -708,3 +717,38 @@ class TestApartments(EvenniaCommandTestMixin, EvenniaTest):
         child = self.approve(self.tenant, self.project)
         self.assertTrue(can_enter(self.tenant, self.hall.room))
         self.assertEqual(child.owner_id, self.tenant.pk)
+
+    def test_unrelated_anchor_approval_keeps_agreed_passage(self):
+        self.assertTrue(managed_in(self.parent.entrance))
+        child = self.apartment()
+        services.set_locked(self.char2, self.parent, True)
+        neighbour = create_object(self.character_typeclass, key="Neighbour")
+        project = services.new_project(neighbour, "Neighbouring home")
+        services.attach(neighbour, project, self.room1, "neighbouring home")
+        with override_settings(BASE_EXIT_TYPECLASS=STOCK_EXIT):
+            other = self.approve(neighbour, project)
+        self.assertFalse(managed_in(self.parent.entrance))
+        self.assertFalse(managed_in(other.entrance))
+        self.assertTrue(attachments.route_valid(self.agreement))
+        self.assertTrue(can_enter(self.tenant, self.hall.room))
+        invitation = services.invite(self.tenant, child, self.guest, entry=True, maps=False)
+        services.answer_invitation(self.guest, invitation, accept=True)
+        self.assertTrue(can_enter(self.guest, self.hall.room))
+        lifecycle.archive(self.char1, child, reason="Pause")
+        lifecycle.restore(self.char1, child, reason="Resume")
+        self.assertTrue(attachments.route_valid(self.agreement))
+        lifecycle.archive(self.char1, other, reason="Neighbour leaves")
+        self.assertTrue(managed_in(self.parent.entrance))
+        self.assertTrue(attachments.route_valid(self.agreement))
+        self.assertTrue(can_enter(self.tenant, self.hall.room))
+
+    def test_departure_rename_to_in_is_flagged(self):
+        services.attach(self.tenant, self.project, self.entry.room, "apartment")
+        self.consent()
+        with override_settings(BASE_EXIT_TYPECLASS=STOCK_EXIT):
+            child = self.approve(self.tenant, self.project)
+        self.assertTrue(managed_in(child.entrance))
+        old = self.parent.departure.key
+        self.room1.key = "In"
+        self.assertEqual(self.parent.departure.key, old)
+        self.assertEqual(self.parent.departure.attributes.get(doors.CLASH), "In")

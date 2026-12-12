@@ -10,12 +10,17 @@ class BuildingConfig(AppConfig):
         from evennia.server.signals import SIGNAL_TYPED_OBJECT_POST_RENAME
 
         from .doors import follow_renames
+        from .map_nesting import reconcile_after_upgrade
         from .migrations._nesting_upgrade import complete_nesting
         from .runtime import register
 
         register()
         post_migrate.connect(
             complete_nesting, sender=self, dispatch_uid="building.initialize_map_nesting"
+        )
+        # After complete_nesting, so Maps ownership reflects the attached spaces.
+        post_migrate.connect(
+            reconcile_after_upgrade, sender=self, dispatch_uid="building.reconcile_inward"
         )
         SIGNAL_TYPED_OBJECT_POST_RENAME.connect(
             follow_renames, dispatch_uid="building.destination_names", weak=False
