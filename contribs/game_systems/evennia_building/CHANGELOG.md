@@ -5,7 +5,7 @@
 ### Breaking
 
 - Entrances that share a room no longer answer `in`. Building keeps its fallback `in` only on a room's sole live interior entrance, where Maps does not infer one: approving a second interior removes it, archiving one of two restores it, and restoring a property re-evaluates the room instead of reinstating the archived alias.
-- A room has at most one exit answering `in` and one answering `out`. Door aliases, approvals, frontier connections and restores refuse a second; submission also refuses drafts that already hold one. With Maps installed, a game's `in`/`out` direction synonyms count as those triggers.
+- A room has at most one exit answering `in` and one answering `out`. Door aliases, approvals, frontier connections and restores refuse a second; submission also refuses drafts that already hold one. With Maps installed, a game's `in`/`out` direction synonyms count as those triggers; without Maps, `o` counts as `out`.
 - Restore now also refuses an archived entrance whose aliases clash with another exit, not only its name.
 - Migration 0007 removes the generated `in` from shared, claimed and archived entrances and drops it from stored archives, routes, agreements, consents and submissions, re-binding their fingerprints and linked Jobs answers. Stored exit records no longer include the managed `in`.
 

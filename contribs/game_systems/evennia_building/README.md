@@ -328,16 +328,19 @@ of its entry room toward the anchor, keeps `out` and `o` on the same hosts.
 These generated aliases are stored in the
 `building_generated_direction` category, still returned by `aliases.all()`.
 Entrance names and draft door aliases also treat a game's Maps `in`/`out`
-synonyms (such as a configured `enter`) as `in`/`out`.
+synonyms (such as a configured `enter`) as `in`/`out`; without Maps, `o`
+counts as `out`.
 
 Known limit: a room with one Maps-nested interior and one unmapped interior
 stores no fallback `in`, but Maps may still infer `IN` for the mapped one, as
 it does not see the other. There is still never more than one `in` exit
 (#343 tracks this).
 
+The 0.6 upgrade preserves alias keys, custom names and reviewed history, and
+initializes existing mapped properties when both schemas are available. Staff
+can map previously unmapped properties and explicitly set their nesting with
+`+map/nest`.
+
 The 0.7 data migration removes the generated `in` from entrances that share a
 room, are archived or have another `in` beside them, and drops it from stored
-archives, routes, agreements and submissions, re-binding their fingerprints. The upgrade preserves alias keys, custom names and reviewed
-history, and initializes existing mapped properties when both schemas are
-available. Staff can map previously unmapped properties and explicitly set
-their nesting with `+map/nest`.
+archives, routes, agreements and submissions, re-binding their fingerprints.
