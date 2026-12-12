@@ -377,10 +377,10 @@
    lavender portal edge. Contrast of the colours (levels 1-4, opacity .6-.9),
    on the sandbox palette: the glow is 4.7-9.3:1 on the map's dark ground and
    6.4:1 or more against its casing; the casing is 7.5:1 on light tan scrub
-   and 2.2-3.3:1 on mid-tone terrain. The casing is drawn crisp, so a 1x
-   screen shows its 1px line as one full-strength pixel rather than two
-   half-strength ones. The tooltip, room list and Activity key say the same
-   in text. */
+   and 2.2-3.3:1 on mid-tone terrain. At 1x pixel ratio the 1px casing is
+   antialiased across two pixels at about half strength (about 2.7:1 on scrub
+   as drawn); on 2x screens it is one solid line. The tooltip, room list and
+   Activity key say the same in text. */
 .evennia-maps-now {
   stroke: var(--evennia-maps-now, #00e5ff);
   fill: none;
@@ -391,7 +391,6 @@
   stroke: var(--evennia-maps-canvas, #1b1b1b);
   fill: none;
   stroke-linejoin: round;
-  shape-rendering: crispEdges;
 }
 
 .evennia-maps-now-1 { stroke-opacity: 0.6; }

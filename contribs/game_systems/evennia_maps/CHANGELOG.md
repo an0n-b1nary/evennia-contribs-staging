@@ -21,8 +21,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   above the tiles, scales with zoom and sits outside the cell's edge. Tooltips and
   the room list say "RP happening now".
 - An activity key, stacked above the terrain key, that says, as text, what each
-  activity layer that is on measures. On a narrow or short screen both keys start
-  closed, so they stay clear of the layer control.
+  activity layer that is on measures. On a narrow or short screen, or on any
+  screen where, open, they would reach the layer control (a map with many floors
+  or terrains), both keys start closed, so they stay clear of it.
 - The live map refreshes its tiles every minute while the tab is visible and once
   when it regains focus or becomes visible, updating tooltips, badges, overlays and
   the room list in place. The open room panel, the map position and keyboard focus

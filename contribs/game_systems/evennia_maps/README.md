@@ -317,8 +317,9 @@ The live map's layer control lists four overlays:
 - **Lore pins** and **Hangouts** (off).
 
 An activity key, stacked above the terrain key, says what each activity layer that
-is on measures, as text. On a narrow or short screen both keys start closed, so
-they stay clear of the layer control.
+is on measures, as text. On a narrow or short screen, or on any screen where, open,
+they would reach the layer control (a map with many floors or terrains), both keys
+start closed, so they stay clear of it.
 
 The live map fetches the tiles of the floor on show again every minute while its tab
 is visible, and once when the tab regains focus or becomes visible. Nothing is
