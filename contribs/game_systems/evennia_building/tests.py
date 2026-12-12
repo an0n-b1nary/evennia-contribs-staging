@@ -920,7 +920,8 @@ class TestInteriors(EvenniaCommandTestMixin, EvenniaTest):
             return sorted(
                 ObjectDB.objects.filter(db_tags__db_tagtype="alias").values_list(
                     "pk", "db_tags__db_key", "db_tags__db_category"
-                )
+                ),
+                key=lambda row: tuple(str(value) for value in row),
             )
 
         before = state()
