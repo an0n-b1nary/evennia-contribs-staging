@@ -4,6 +4,14 @@ All notable changes to `evennia_social` are documented here.
 
 ## [Unreleased]
 
+## 0.12.0 — 2026-12-11
+
+- Add `presence.web_viewer(viewer)`, the one rule for whether a web visitor's
+  character is there for the same-room exception (connected in game), and
+  `presence.findable_among(characters, viewer)`, a batch `is_findable` that asks
+  the room visibility policy once per room. The map's who's-here overlay now
+  uses `web_viewer`; its output is unchanged.
+
 ## 0.11.2 — 2026-11-18
 
 - Route offline playable-character pages through the optional Inbox, with generic

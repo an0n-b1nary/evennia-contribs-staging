@@ -51,12 +51,9 @@ def provide(sender, room_ids, staff, viewer=None, **kwargs):
     from evennia_social import presence
     from evennia_social.social import get_connected_characters
 
-    # The same-room exception is for someone who is there. Evennia moves a
-    # character out of the world when it goes offline, but a game may leave
-    # offline characters standing in rooms; browsing the website as one of
-    # those is not being there.
-    if viewer is not None and not viewer.sessions.count():
-        viewer = None
+    # The same-room exception is for someone who is there: a viewer not
+    # connected in game is treated as the public (presence.web_viewer).
+    viewer = presence.web_viewer(viewer)
     present = {}
     seen = set()
     for character in get_connected_characters():

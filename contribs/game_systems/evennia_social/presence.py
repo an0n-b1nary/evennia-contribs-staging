@@ -22,7 +22,10 @@ with a marker.
 Every presence surface asks this module, so the settings can't disagree:
 ``is_findable(character, viewer)`` for location surfaces and
 ``is_listed(character, viewer)`` for online lists. Web code with no
-in-game viewer uses ``is_publicly_findable`` / ``is_publicly_listed``.
+in-game viewer uses ``is_publicly_findable`` / ``is_publicly_listed``; web
+code with a viewer passes it through ``web_viewer`` first. Surfaces that
+check many characters at once use ``findable_among``, which asks the room
+visibility policy once per room rather than once per character.
 """
 
 from evennia_links.travel import room_visibility
@@ -76,6 +79,62 @@ def is_findable(character, viewer=None):
     if room is not None and room_visibility(room, viewer) is False:
         return False
     return visibility(character) == FINDABLE
+
+
+def findable_among(characters, viewer=None):
+    """
+    The pks of ``characters`` that ``viewer`` may see the whereabouts of.
+
+    The batch form of ``is_findable``, with the same answer for each
+    character. The room visibility policy (``LINKS_ROOM_VISIBILITY``) may
+    query the database, so it is asked once per distinct room rather than
+    once per character.
+
+    Args:
+        characters: Iterable of characters.
+        viewer: As for ``is_findable``.
+
+    Returns:
+        set: Primary keys of the findable characters.
+    """
+    visible_rooms = {}
+    found = set()
+    for character in characters:
+        if character is None:
+            continue
+        if _sees_through(character, viewer):
+            found.add(character.pk)
+            continue
+        room = getattr(character, "location", None)
+        if room is not None:
+            if room.pk not in visible_rooms:
+                visible_rooms[room.pk] = room_visibility(room, viewer) is not False
+            if not visible_rooms[room.pk]:
+                continue
+        if visibility(character) == FINDABLE:
+            found.add(character.pk)
+    return found
+
+
+def web_viewer(viewer):
+    """
+    The viewer a web surface should pass to ``is_findable``.
+
+    The same-room exception is for someone who is there. A web visitor's
+    character counts as there only while it is connected in game: Evennia
+    moves a character out of the world when it goes offline, but a game may
+    leave offline characters standing in rooms, and browsing the website as
+    one of those is not being there.
+
+    Args:
+        viewer: The character the visitor plays on the website, or None.
+
+    Returns:
+        The viewer when it is connected in game, else None (the public rule).
+    """
+    if viewer is None or not viewer.sessions.count():
+        return None
+    return viewer
 
 
 def is_listed(character, viewer=None):
