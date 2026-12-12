@@ -26,7 +26,8 @@ def direction_names(kind):
 
     Returns:
         frozenset: The literal trigger, plus its Maps direction group's synonyms
-            when Maps is installed.
+            when Maps is installed. Without Maps, ``o`` belongs to ``out``, as
+            Building's own departure aliases treat it.
     """
     names = {kind}
     if _maps_nesting():
@@ -35,6 +36,8 @@ def direction_names(kind):
         group = lookup(kind)
         if group is not None:
             names.update(group.names)
+    elif kind == "out":
+        names.add("o")
     return frozenset(names)
 
 
