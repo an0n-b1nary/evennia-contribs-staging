@@ -76,8 +76,9 @@ def equivalent(left, right):
 def synonyms():
     """Return the trigger sets that mean ``in`` and ``out`` in this game.
 
-    Without Maps these are the literal words. With Maps, each also holds its
-    configured direction group's synonyms (for example a game's ``enter``).
+    Without Maps these are the literal words, plus ``o`` for ``out``. With
+    Maps, each also holds its configured direction group's synonyms (for
+    example a game's ``enter``).
     """
     from .map_nesting import direction_names
 
@@ -108,8 +109,9 @@ def check_names(source, name, aliases=(), *, exclude=None):
     """Check every new trigger against other door names and aliases.
 
     Every alias counts, Building's generated ones included: a room has at most
-    one exit answering ``in`` and one answering ``out``. With Maps installed,
-    an ``in``/``out`` direction synonym counts as that trigger.
+    one exit answering ``in`` and one answering ``out``. ``o`` counts as
+    ``out``; with Maps installed, any ``in``/``out`` direction synonym counts
+    as that trigger.
     """
     validate_name(name)
     words = synonyms()
