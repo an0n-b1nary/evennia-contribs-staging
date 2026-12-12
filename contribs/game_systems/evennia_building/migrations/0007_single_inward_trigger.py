@@ -5,17 +5,20 @@
 import hashlib
 import json
 
-from django.db import migrations
+from django.db import migrations, models
 
 GENERATED_DIRECTION_CATEGORY = "building_generated_direction"
 INWARD = "in"
+JOBS_TABLE = "evennia_jobs_requestsubmission"
 
 
 def single_inward_trigger(apps, schema_editor):
     """Keep the generated 'in' only on sole interiors; drop it from stored exit records.
 
     Frozen: no live Building or Maps code. Maps-free, so only a literal 'in'
-    counts as another exit's claim; runtime reconciliation handles synonyms.
+    counts as another exit's claim here. Building's post_migrate hook
+    (map_nesting.reconcile_after_upgrade) then re-evaluates every property room
+    with the live rules, including a game's Maps direction synonyms.
     """
     db = schema_editor.connection.alias
     Object = apps.get_model("objects", "ObjectDB")
@@ -37,6 +40,18 @@ def single_inward_trigger(apps, schema_editor):
     by_anchor = {}
     for anchor, entrance, state in rows:
         by_anchor.setdefault(anchor, []).append((entrance, state))
+
+    # A stored 'in' is Building's own only where the exit still carries the
+    # generated tag. Read this before step 1 removes any: anything else in a
+    # stored record is a declaration, or evidence of a later staff edit that
+    # restore must keep seeing.
+    generated_before = {}
+    for exit in Object.objects.using(db).filter(pk__in=entrances):
+        generated_before[exit.pk] = sum(
+            1
+            for key, category in alias_pairs(exit)
+            if key == INWARD and category == GENERATED_DIRECTION_CATEGORY
+        )
 
     # 1. Tags: the generated 'in' stays only on a room's sole, unclaimed live interior.
     keep = set()
@@ -76,14 +91,6 @@ def single_inward_trigger(apps, schema_editor):
         exit.db_tags.remove(*generated)
 
     # 2. Stored exit records omit the generated 'in'; a declared 'in' remains.
-    declared = {}
-    for exit in Object.objects.using(db).filter(pk__in=entrances):
-        declared[exit.pk] = sum(
-            1
-            for key, category in alias_pairs(exit)
-            if key == INWARD and category != GENERATED_DIRECTION_CATEGORY
-        )
-
     def rewrite(value):
         if isinstance(value, list):
             return [rewrite(item) for item in value]
@@ -92,11 +99,11 @@ def single_inward_trigger(apps, schema_editor):
             aliases = value.get("aliases")
             if (
                 {"id", "source", "target", "locks", "aliases"} <= value.keys()
-                and value["id"] in declared
+                and value["id"] in generated_before
                 and isinstance(aliases, list)
             ):
                 count = aliases.count(INWARD)
-                wanted = min(count, declared[value["id"]])
+                wanted = count - min(count, generated_before[value["id"]])
                 if wanted != count:
                     value["aliases"] = sorted(
                         [alias for alias in aliases if alias != INWARD] + [INWARD] * wanted
@@ -172,18 +179,44 @@ def single_inward_trigger(apps, schema_editor):
             model.objects.using(db).filter(pk=row.pk).update(
                 fingerprint=fingerprints[row.fingerprint]
             )
-    # Jobs may not be installed, or its tables may be created later in this
-    # same migration run. Never add an optional migration dependency.
-    if fingerprints and apps.is_installed("evennia_jobs"):
-        Request = apps.get_model("evennia_jobs", "RequestSubmission")
-        if Request._meta.db_table in schema_editor.connection.introspection.table_names():
-            Submission = apps.get_model("evennia_building", "BuildSubmission")
-            for row in Submission.objects.using(db).exclude(jobs_submission_id=None):
-                linked = Request.objects.using(db).filter(pk=row.jobs_submission_id).first()
-                if linked:
-                    answers = rebind(linked.answers)
-                    if answers != linked.answers:
-                        Request.objects.using(db).filter(pk=linked.pk).update(answers=answers)
+    if fingerprints:
+        rebind_jobs(apps, schema_editor, rebind)
+
+
+def rebind_jobs(apps, schema_editor, rebind):
+    """Rebind linked Jobs answers whenever Jobs' table exists.
+
+    Jobs may be disabled during the upgrade with its rows intact, absent, or
+    created later in this same run. Use its table rather than its historical
+    model, which exists only while Jobs is installed, so a disabled Jobs
+    doesn't strand pending tickets when it returns. Never add an optional
+    migration dependency.
+    """
+    connection = schema_editor.connection
+    db = connection.alias
+    if JOBS_TABLE not in connection.introspection.table_names():
+        return
+    Submission = apps.get_model("evennia_building", "BuildSubmission")
+    linked = list(
+        Submission.objects.using(db)
+        .exclude(jobs_submission_id=None)
+        .values_list("jobs_submission_id", flat=True)
+    )
+    table = connection.ops.quote_name(JOBS_TABLE)
+    field = models.JSONField()
+    with connection.cursor() as cursor:
+        for pk in linked:
+            cursor.execute(f"SELECT answers FROM {table} WHERE id = %s", [pk])  # noqa: S608
+            row = cursor.fetchone()
+            if row is None:
+                continue
+            answers = json.loads(row[0]) if isinstance(row[0], (str, bytes)) else row[0]
+            value = rebind(answers)
+            if value != answers:
+                cursor.execute(
+                    f"UPDATE {table} SET answers = %s WHERE id = %s",  # noqa: S608
+                    [field.get_db_prep_value(value, connection), pk],
+                )
 
 
 class Migration(migrations.Migration):

@@ -8,6 +8,8 @@ from django.apps import apps
 from django.conf import settings
 from evennia.utils.utils import class_from_module
 
+from evennia_links.transactions import atomic_objects
+
 GENERATED_DIRECTION_CATEGORY = "building_generated_direction"
 MANAGED_INWARD = "in"
 """The fallback trigger Building keeps only on a room's sole interior entrance."""
@@ -182,3 +184,32 @@ def reconcile_inward(anchor_ids):
             exit.cmdset.remove_default()
     refresh_property_anchors(ids)
     return changed
+
+
+UPGRADE_MIGRATION = ("evennia_building", "0007_single_inward_trigger")
+
+
+def reconcile_after_upgrade(sender, *, plan=None, using="default", **kwargs):
+    """Re-evaluate every property room with the live rules once 0007 has run.
+
+    Migration 0007 is frozen and Maps-free, so it sees only a literal ``in``.
+    This post_migrate receiver applies what only live code can read: a game's
+    Maps direction synonyms and Maps ownership. It runs only in the migrate
+    run that applies 0007, so later migrations never rewrite aliases.
+    """
+    if not any(
+        not backward and (migration.app_label, migration.name) == UPGRADE_MIGRATION
+        for migration, backward in plan or ()
+    ):
+        return
+    _reconcile_all()
+
+
+@atomic_objects
+def _reconcile_all():
+    from .attachments import lock_rooms
+    from .models import Property
+
+    rooms = sorted(set(Property.objects.exclude(anchor=None).values_list("anchor_id", flat=True)))
+    lock_rooms(rooms)
+    return reconcile_inward(rooms)

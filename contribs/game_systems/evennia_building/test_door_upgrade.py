@@ -6,6 +6,7 @@ from importlib import import_module
 from unittest.mock import patch
 
 from django.apps import apps
+from django.core.exceptions import ValidationError
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 from django.test import override_settings
@@ -364,3 +365,91 @@ class InwardTriggerUpgradeTests(UpgradeHelpers, EvenniaTest):
             reason="Approve upgraded pending apartment",
         )
         self.assertTrue(Property.objects.filter(promotion=pending).exists())
+
+    def legacy_patches(self):
+        from contextlib import ExitStack
+
+        stack = ExitStack()
+        stack.enter_context(patch.object(services, "_exit_data", legacy_exit_data))
+        stack.enter_context(patch.object(map_nesting, "reconcile_inward", legacy_reconcile))
+        stack.enter_context(patch.object(lifecycle, "reconcile_inward", legacy_reconcile))
+        return stack
+
+    def open_street(self):
+        self.room1.db.room_type = "ic"
+        self.room1.db.allow_teleport = "public"
+
+    def test_upgrade_keeps_evidence_of_a_staff_edit_to_an_archived_entrance(self):
+        self.open_street()
+        with self.legacy_patches():
+            home = self.home(self.owner("Edited Owner"), self.room1, "edited home")
+            home.entrance.aliases.add("in")
+            lifecycle.archive(self.char1, home, reason="Repairs")
+        home.refresh_from_db()
+        self.assertEqual(home.archive_data["entrance"]["aliases"], ["in", "in"])
+        # While it is archived, staff remove the declared 'in'; restore must notice.
+        home.entrance.aliases.remove("in")
+        with self.assertRaisesMessage(ValidationError, "preserved connection changed"):
+            lifecycle.restore(self.char1, home, reason="Before upgrade")
+
+        self.migrate()
+        home.refresh_from_db()
+        # Only the generated 'in' the exit still carries is Building's to drop.
+        self.assertEqual(home.archive_data["entrance"]["aliases"], ["in"])
+        with self.assertRaisesMessage(ValidationError, "preserved connection changed"):
+            lifecycle.restore(self.char1, home, reason="After upgrade")
+
+    def test_upgrade_rebinds_jobs_answers_while_jobs_is_disabled(self):
+        if not apps.is_installed("evennia_jobs"):
+            self.skipTest("Requires Jobs ticket rows")
+        from evennia_jobs.models import RequestSubmission
+
+        from .jobs import _binding
+
+        with self.legacy_patches():
+            self.build_legacy_world()
+        old_fingerprint = self.pending.fingerprint
+
+        historical = MigrationExecutor(connection).loader.project_state().apps
+
+        class JobsDisabled:
+            """The upgrade's app registry while Jobs is out of INSTALLED_APPS."""
+
+            def is_installed(self, label):
+                return label != "evennia_jobs" and historical.is_installed(label)
+
+            def get_model(self, app_label, model_name=None):
+                if app_label.split(".")[0] == "evennia_jobs":
+                    raise LookupError("No installed app with label 'evennia_jobs'.")
+                return historical.get_model(app_label, model_name)
+
+        migration = import_module("evennia_building.migrations.0007_single_inward_trigger")
+        migration.single_inward_trigger(JobsDisabled(), connection.schema_editor())
+        reset_object_caches()
+
+        pending = BuildSubmission.objects.get(pk=self.pending.pk)
+        self.assertNotEqual(pending.fingerprint, old_fingerprint)
+        # When Jobs returns, the ticket is still bound to its rewritten snapshot.
+        self.assertEqual(
+            _binding(RequestSubmission.objects.get(pk=pending.jobs_submission_id)), pending
+        )
+
+    def test_post_migrate_applies_maps_synonym_claims(self):
+        if not apps.is_installed("evennia_maps"):
+            self.skipTest("Requires Maps direction synonyms")
+        from evennia_maps.test_exit_tags import MapsTestExit
+
+        self.open_street()
+        with self.legacy_patches():
+            home = self.home(self.owner("Lone Owner"), self.room1, "lone home")
+        create_object(MapsTestExit, key="enter", location=self.room1, destination=self.room2)
+        upgrade = MigrationExecutor(connection).loader.get_migration(*map_nesting.UPGRADE_MIGRATION)
+        with override_settings(MAPS_DIRECTION_OFFSETS={"enter": (0, 0, 0, "in")}):
+            self.migrate()
+            # The frozen migration sees only a literal 'in', so it keeps the token.
+            self.assertTrue(managed_in(home.entrance))
+            # A later migrate run that doesn't apply 0007 leaves aliases alone.
+            map_nesting.reconcile_after_upgrade(None, plan=[])
+            self.assertTrue(managed_in(home.entrance))
+            map_nesting.reconcile_after_upgrade(None, plan=[(upgrade, False)])
+            self.assertFalse(managed_in(home.entrance))
