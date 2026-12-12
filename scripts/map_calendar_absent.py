@@ -82,6 +82,21 @@ Scene.objects.create(title="Recent partner scene", room=hall, status=Scene.Statu
 entry = LoreEntry.objects.create(entry_number=1, title="Partner lore",
                                  status=LoreEntry.Status.PUBLISHED)
 LoreRegionLink.objects.create(entry=entry, region_id=region.pk)
+from django.apps import apps
+if apps.is_installed("evennia_rptracker"):
+    # One tracked hour in the hall, findable throughout, for Recent activity.
+    from datetime import timedelta
+    from evennia_rptracker.models import RPSession, RPSessionPartner
+    partner = create_object(settings.BASE_CHARACTER_TYPECLASS, key="Partner poser", location=hall)
+    session = RPSession.objects.create(character=author, character_name=author.key, room=hall,
+                                       room_name=hall.key, status=RPSession.Status.COMPLETED,
+                                       findable=True)
+    now = timezone.now()
+    RPSession.objects.filter(pk=session.pk).update(
+        activated_at=now - timedelta(hours=2), last_activity_at=now - timedelta(hours=1),
+        ended_at=now - timedelta(minutes=30))
+    RPSessionPartner.objects.create(session=session, partner=partner, partner_name=partner.key,
+                                    findable=True)
 print("SEEDED", plane.pk)
 """
 
@@ -261,7 +276,7 @@ def browse(base, viewer, out):
                 "Hangouts",
             ]
             # Recent activity weighs tracked RP hours when the feed has them
-            # (none are tracked here), else scene counts.
+            # (the seed tracks an hour in the hall), else scene counts.
             heated = sum(
                 1
                 for tile in tiles
@@ -271,6 +286,7 @@ def browse(base, viewer, out):
                     else tile["recent_rp_seconds"]
                 )
             )
+            assert heated >= 1, tiles
             for name, selector, expected in (
                 ("Recent activity", "path.evennia-maps-heatmap-marker", heated),
                 ("Lore pins", ".evennia-maps-lore-marker", None),

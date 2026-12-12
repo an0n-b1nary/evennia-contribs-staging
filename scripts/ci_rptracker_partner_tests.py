@@ -207,4 +207,4 @@ class TestTileFeed(EvenniaTest):
             # No provider answered a player's RP weight (no tracker, or the
             # tracker without Social): the map falls back to scenes.
             self.assertIsNone(tile["recent_rp_seconds"])
-            self.assertIn("recent_scene_count", tile)
+            self.assertEqual(tile["recent_scene_count"], 0)  # no scenes here

@@ -25,6 +25,8 @@ DEFAULT_ON = {"Active now"}
 # Map overlays with pins PINS_JS measures, and the kind it files them under.
 PINNED = {"Recent activity": "heatmap", "Lore pins": "lore", "Hangouts": "hangouts"}
 GARDEN = "Garden Walk"
+# An overworld room with no scene, where someone can stand without posing.
+QUIET = "Harbor Steps"
 # Lore and hangout pins are this many pixels square at a fixed cell corner
 # (PIN_PX in evennia_maps.js).
 PIN_PX = 16
@@ -53,6 +55,9 @@ PINS_JS = """() => {
           hangouts: all('.evennia-maps-hangout-marker'), portal: all('.evennia-maps-portal-marker')};
 }"""
 
+
+KEYS = (".evennia-maps-activity-key", ".evennia-maps-terrain-key")
+KEY_SUMMARIES = ", ".join(f"{key} summary" for key in KEYS)
 
 # The Active now glows, with the pane that draws them and their stroke width.
 GLOWS_JS = """() => [...document.querySelectorAll('#evennia-maps-live path.evennia-maps-now')]
@@ -948,6 +953,8 @@ class MapSuite:
             ".leaflet-control-zoom-in",
             ".leaflet-control-layers",
             "#evennia-maps-list-toggle",
+            ".evennia-maps-activity-key summary",
+            ".evennia-maps-terrain-key summary",
         ):
             control = narrow.locator(selector).first
             control.scroll_into_view_if_needed()
@@ -957,9 +964,36 @@ class MapSuite:
                 " return {inside: r.left >= 0 && r.right <= innerWidth, reachable: node.contains(hit)}; }"
             )
         assert all(c["inside"] and c["reachable"] for c in controls.values()), controls
+        # On a phone both keys start closed; closed or open, they never overlap.
+        keys = {"narrow closed": self.keys_apart(narrow)}
+        assert not any(keys["narrow closed"]["open"]), keys
+        for summary in narrow.locator(KEY_SUMMARIES).all():
+            summary.click()
+        keys["narrow open"] = self.keys_apart(narrow)
+        assert all(keys["narrow open"]["open"]), keys
+        keys["desktop"] = self.keys_apart(page)
+        assert all(keys["desktop"]["open"]), keys
         self.shot(narrow, "live-narrow-overview", full_page=True)
         sheet["controls"] = controls
+        sheet["keys"] = keys
         self.note("narrow", sheet)
+
+    def keys_apart(self, page):
+        """Both map keys are shown and their boxes don't intersect."""
+        boxes = [page.locator(selector).bounding_box() for selector in KEYS]
+        assert all(boxes), boxes
+        a, b = boxes
+        apart = (
+            a["x"] + a["width"] <= b["x"]
+            or b["x"] + b["width"] <= a["x"]
+            or a["y"] + a["height"] <= b["y"]
+            or b["y"] + b["height"] <= a["y"]
+        )
+        assert apart, boxes
+        opened = [
+            page.locator(f"{selector} details").evaluate("node => node.open") for selector in KEYS
+        ]
+        return {"boxes": boxes, "open": opened}
 
     def anonymous(self):
         overworld = self.ids[OVERWORLD]
@@ -1167,10 +1201,19 @@ class MapSuite:
         bob = self.host.credentials["bob"]["name"]
         self.session.send("bob", "+unfindable off")
         self.roleplay_in(GARDEN)
+        # Someone simply standing in a room, with no scene or roleplay, never
+        # lights it (D7).
+        observer = self.host.credentials["browser-observer"]["name"]
+        self.session.connect("browser-observer")
+        result = self.session.send("staff", f"tel {observer}={QUIET}")
+        assert "Traceback" not in result["output"], result
         page = self.player
         self.live(page, self.ids[OVERWORLD])
         feed = {t["room_name"]: t for t in self.tiles(page, self.ids[OVERWORLD])}
         assert feed[GARDEN]["rp_now"] and not feed[GARDEN]["has_active_scene"], feed[GARDEN]
+        quiet = feed[QUIET]
+        assert quiet["present"] == [observer], quiet
+        assert not quiet["rp_now"] and not quiet["has_active_scene"], quiet
         lit = {name for name, tile in feed.items() if tile["rp_now"] or tile["has_active_scene"]}
         assert lit == {GARDEN, "Consulate Hall"}, lit
 
@@ -1232,9 +1275,12 @@ class MapSuite:
                 assert glow_at < min(tiles_at), (side, stack)
         assert over_tiles, painted
 
+        assert QUIET not in glows, sorted(glows)
         page.locator("#evennia-maps-list-toggle").click()
         item = page.locator("#evennia-maps-list li", has_text=GARDEN).inner_text()
         assert "RP happening now" in item, item
+        quiet_item = page.locator("#evennia-maps-list li", has_text=QUIET).inner_text()
+        assert "1 here" in quiet_item and "RP happening now" not in quiet_item, quiet_item
         page.locator("#evennia-maps-list-toggle").click()
         self.shot(page, "live-active-now")
 
@@ -1267,6 +1313,7 @@ class MapSuite:
             assert GARDEN in staff, sorted(staff)
         finally:
             self.session.send("bob", "+unfindable off")
+            self.session.send("browser-observer", "home")
         self.note(
             "active_now",
             {
@@ -1367,7 +1414,55 @@ class MapSuite:
         page.wait_for_timeout(500)
         seen["focus again at once"] = len(requests)
         assert len(requests) == base + 3, (seen, requests)
+
+        # Keyboard focus on the Activity key's heading survives a refresh too:
+        # the key is redrawn only when its text changes.
+        page.locator(".evennia-maps-activity-key summary").focus()
+        refreshed(lambda: page.clock.run_for(60_000))
+        assert page.evaluate(
+            "document.activeElement.matches('.evennia-maps-activity-key summary')"
+        ), page.evaluate("document.activeElement.outerHTML")
         self.shot(page, "live-refresh-after")
+
+        # A floor switch while a refresh is in flight: the late Overworld
+        # answer only fills its cache, and the Undercroft is drawn.
+        held = []
+
+        def hold_first(route):
+            if held:
+                route.continue_()
+            else:
+                held.append(route)
+
+        page.route(TILE_FEED, hold_first)
+        overworld, undercroft = self.ids[OVERWORLD], self.ids[UNDERCROFT]
+        page.clock.run_for(60_000)
+        for _ in range(50):
+            if held:
+                break
+            page.wait_for_timeout(100)
+        assert held and f"/planes/{overworld}/tiles/" in held[0].request.url, held
+        self.base_layer(page, UNDERCROFT)
+        with page.expect_response(lambda response: TILE_FEED.search(response.url)):
+            held[0].continue_()
+        page.unroute(TILE_FEED, hold_first)
+        page.wait_for_timeout(500)
+        listed = page.locator("#evennia-maps-list").inner_text()
+        assert "The Cistern" in listed and GARDEN not in listed, listed
+        below = self.tiles(page, undercroft)
+        lit_below = sum(1 for tile in below if tile["rp_now"] or tile["has_active_scene"])
+        assert page.locator("path.evennia-maps-now").count() == lit_below, lit_below
+        # Back up a minute later: the Overworld's cache is stale, so one fetch.
+        page.clock.run_for(61_000)
+        page.wait_for_timeout(500)
+        before = sum(f"/planes/{overworld}/tiles/" in url for url in requests)
+        self.base_layer(page, OVERWORLD)
+        page.wait_for_timeout(500)
+        after = sum(f"/planes/{overworld}/tiles/" in url for url in requests)
+        assert after - before == 1, (before, after, requests)
+        listed = page.locator("#evennia-maps-list").inner_text()
+        assert GARDEN in listed and "The Cistern" not in listed, listed
+        seen["floor switch"] = {"lit_below": lit_below, "overworld_fetches": after - before}
         self.note("refresh", {"requests": seen, "panel_title": title})
 
     # -- run ---------------------------------------------------------------
