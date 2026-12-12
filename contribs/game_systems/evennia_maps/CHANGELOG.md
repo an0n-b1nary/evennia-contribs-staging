@@ -20,14 +20,15 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   roleplay happening now, stronger the more people are there. It has its own pane
   above the tiles, scales with zoom and sits outside the cell's edge. Tooltips and
   the room list say "RP happening now".
-- An activity key in the corner that says, as text, what each activity layer that
-  is on measures.
+- An activity key, stacked above the terrain key, that says, as text, what each
+  activity layer that is on measures. On a narrow screen both keys start closed.
 - The live map refreshes its tiles every minute while the tab is visible and once
   when it regains focus or becomes visible, updating tooltips, badges, overlays and
   the room list in place. The open room panel, the map position and keyboard focus
   stay put; nothing is fetched while the tab is hidden. Tiles are fetched 500 to a
   page.
-- The `--evennia-maps-now` colour property.
+- The `--evennia-maps-now` colour property, cyan (`#00e5ff`) by default so the
+  glow never hides the amber live-scene border inside it.
 
 ### Changed
 

@@ -369,9 +369,12 @@
    cell's edge so a live scene's border stays visible inside it. The stroke
    width comes from the script (it scales with zoom); the level sets how
    strong it looks. A stroke rather than a CSS filter, which SVG paths don't
-   reliably support. No animation. */
+   reliably support. No animation. Cyan by default: a different hue from the
+   amber live-scene border (and the lavender portal edge), so the border still
+   reads as its own line inside the glow at every strength; about 11:1 on the
+   map's dark ground and 3:1 or more on mid-tone terrain. */
 .evennia-maps-now {
-  stroke: var(--evennia-maps-now, #ffce54);
+  stroke: var(--evennia-maps-now, #00e5ff);
   fill: none;
   stroke-linejoin: round;
 }

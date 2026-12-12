@@ -947,6 +947,10 @@
     });
   }
 
+  // On a phone the two keys start closed so they don't cover the map; the
+  // player's choice is kept after that. Read once, for the first render only.
+  var KEYS_START_OPEN = !(window.matchMedia && window.matchMedia("(max-width: 640px)").matches);
+
   function renderLegend(box, tiles) {
     // A refresh re-renders the key only when the terrains changed; keep the
     // player's open/closed choice when it does.
@@ -958,7 +962,7 @@
       return;
     }
     var details = document.createElement("details");
-    details.open = previous ? previous.open : true;
+    details.open = previous ? previous.open : KEYS_START_OPEN;
     var summary = document.createElement("summary");
     summary.textContent = "Terrain";
     details.appendChild(summary);
@@ -1066,7 +1070,7 @@
     // Plain text, so it reads the same to a screen reader as it looks; hidden
     // while neither activity layer is on. Keeps its open/closed state.
     var previous = box.querySelector("details");
-    var wasOpen = previous ? previous.open : true;
+    var wasOpen = previous ? previous.open : KEYS_START_OPEN;
     box.textContent = "";
     box.hidden = !lines.length;
     if (!lines.length) {
@@ -1205,7 +1209,9 @@
     };
     legend.addTo(map);
 
-    var activityKey = L.control({ position: "bottomleft" });
+    // Same corner as the terrain key, so Leaflet stacks the two rather than
+    // letting them overlap on a narrow screen.
+    var activityKey = L.control({ position: "bottomright" });
     activityKey.onAdd = function () {
       var box = L.DomUtil.create("div", "evennia-maps-activity-key");
       L.DomEvent.disableClickPropagation(box);
@@ -1215,15 +1221,22 @@
     };
     activityKey.addTo(map);
 
+    var shownActivityKey = null;
+
     function updateActivityKey() {
-      renderActivityKey(
-        activityKey.getContainer(),
-        activityKeyLines(
-          map.hasLayer(overlayGroups.now),
-          map.hasLayer(overlayGroups.heatmap),
-          rpMode
-        )
+      // Re-rendered only when its text changes, so a refresh doesn't take
+      // keyboard focus off its summary.
+      var lines = activityKeyLines(
+        map.hasLayer(overlayGroups.now),
+        map.hasLayer(overlayGroups.heatmap),
+        rpMode
       );
+      var key = lines.join("\n");
+      if (key === shownActivityKey) {
+        return;
+      }
+      shownActivityKey = key;
+      renderActivityKey(activityKey.getContainer(), lines);
     }
 
     var listToggle = document.getElementById("evennia-maps-list-toggle");

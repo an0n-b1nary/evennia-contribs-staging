@@ -315,7 +315,7 @@ The live map's layer control lists four overlays:
   the scenes logged there in that time (`recent_scene_count`).
 - **Lore pins** and **Hangouts** (off).
 
-A key in the corner says what each activity layer that is on measures, as text.
+An activity key, stacked above the terrain key, says what each activity layer that is on measures, as text. On a narrow screen both keys start closed.
 
 The live map fetches the tiles of the floor on show again every minute while its tab
 is visible, and once when the tab regains focus or becomes visible. Nothing is
@@ -609,7 +609,7 @@ script rather than CSS, so the script reads `tile`, `edge`, `hover`, `active`,
 | `--evennia-maps-frame` | `rgba(255, 255, 255, 0.15)` | the border around either map |
 | `--evennia-maps-hover` | `#ffffff` | the edge of the cell under the pointer |
 | `--evennia-maps-active` | `#ffce54` | the edge of a cell with a scene running, portal cells included |
-| `--evennia-maps-now` | `#ffce54` | the Active now glow around a cell |
+| `--evennia-maps-now` | `#00e5ff` | the Active now glow around a cell; keep its hue apart from `--evennia-maps-active` so a live scene's border still shows inside the glow |
 | `--evennia-maps-portal` | `#b39ddb` | a portal cell's edge and arrow |
 | `--evennia-maps-portal-fill` | `#2b2536` | a portal cell's fill (script only) |
 | `--evennia-maps-swatch-edge` | `rgba(255, 255, 255, 0.35)` | legend swatch borders |
