@@ -296,10 +296,13 @@ room plan: `/dig <name>`, `/x`, `/y`, `/floor`, `/doorname`, `/back`, `/finish`.
 `+build/room <room>` moves between draft spaces, including settlement interiors.
 
 Automatic door names follow their destination's renames; custom names remain
-fixed. Entrances gain `in`, and departures are named after the anchor with
-`out`, `o`, `outside`. Rename clashes keep the old label and appear in review
-warnings. Route and lifecycle checks retain exit IDs, endpoints, aliases and
-locks while ignoring automatic label changes. The one-way 0.4 data migration
+fixed. An entrance gains `in` only while it is the only live interior in its
+room, and departures are named after the anchor with `out`, `o`, `outside`. A
+room has at most one exit answering `in` and one answering `out`: door names,
+aliases, approvals and restores that would add a second are refused. Rename
+clashes keep the old label and appear in review warnings. Route and lifecycle
+checks retain exit IDs, endpoints, aliases and locks while ignoring automatic
+label changes and the managed fallback `in`. The one-way 0.4 data migration
 renames existing defaults and updates stored candidates, agreements, archives
 and linked Jobs fingerprints. It preserves object identities and migration
 history. Direction aliases and names work without Maps; tagged display belongs
@@ -314,10 +317,27 @@ maps and visibility rules.
 
 Use the entrance's displayed name. A single eligible mapped entrance can
 answer to `in`. Doors sharing a street retain their names. `outside` remains
-available for property departures. Unmapped properties and stock exit
-typeclasses retain the Building directional aliases. Those generated aliases
-are stored in the `building_generated_direction` category, still returned by
-`aliases.all()`. The upgrade preserves alias keys, custom names and reviewed
+available for property departures. Where Maps cannot infer `in` (Maps absent,
+an unmapped endpoint, or an exit typeclass without the Maps mixin), Building
+stores a fallback `in` only on the entrance of the room's sole live interior,
+and only when no other exit there answers `in` (with Maps, any `in` synonym of
+a Maps exit counts). Approving a second interior removes it; archiving one of
+two restores it on the other; restoring an archived property re-evaluates the
+room rather than reinstating the archived alias. A departure, the only exit
+of its entry room toward the anchor, keeps `out` and `o` on the same hosts.
+These generated aliases are stored in the
+`building_generated_direction` category, still returned by `aliases.all()`.
+Entrance names and draft door aliases also treat a game's Maps `in`/`out`
+synonyms (such as a configured `enter`) as `in`/`out`.
+
+Known limit: a room with one Maps-nested interior and one unmapped interior
+stores no fallback `in`, but Maps may still infer `IN` for the mapped one, as
+it does not see the other. There is still never more than one `in` exit
+(#343 tracks this).
+
+The 0.7 data migration removes the generated `in` from entrances that share a
+room, are archived or have another `in` beside them, and drops it from stored
+archives, routes, agreements and submissions, re-binding their fingerprints. The upgrade preserves alias keys, custom names and reviewed
 history, and initializes existing mapped properties when both schemas are
 available. Staff can map previously unmapped properties and explicitly set
 their nesting with `+map/nest`.

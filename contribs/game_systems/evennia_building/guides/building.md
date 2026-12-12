@@ -25,7 +25,7 @@ A draft starts as one room. Directional digging accepts compass names and abbrev
 
 To set explicit coordinates or custom door names, start a room plan with `+build/dig Quiet Study`. Set its fields one command at a time: `+build/x 2`, `+build/y 0`, `+build/floor 1`, `+build/doorname a narrow staircase`, and `+build/back the landing`. Coordinates initially match the source room; `+build/direction north` instead picks its neighbouring cell and direction aliases. Finish with `+build/finish`, or abandon the plan with `+build/cancel`. The plan survives a reconnect. If someone edits the project, cancel the stale plan and start again.
 
-`+build/door Kitchen` joins the current draft room to an existing draft room, using its destination name. `+build/door Kitchen=a serving hatch` sets a custom name. `+build/aliases Kitchen=n,north` sets a door's aliases; commas list aliases only. Door names and aliases must be unambiguous. The entry room reserves the world anchor's name and `out`, `o`, `outside` for its eventual departure.
+`+build/door Kitchen` joins the current draft room to an existing draft room, using its destination name. `+build/door Kitchen=a serving hatch` sets a custom name. `+build/aliases Kitchen=n,north` sets a door's aliases; commas list aliases only. Door names and aliases must be unambiguous, and a room has at most one door answering `in` and one answering `out`. The entry room reserves the world anchor's name and `out`, `o`, `outside` for its eventual departure.
 
 `+build/purpose shop` proposes a shop instead of a home. Whether it can sell depends on your game. `+build/terrain urban,garden` and `+build/region <region>` request environment changes for staff to approve. `+build/region none` requests no region; `+build/inherit terrain` or `+build/inherit region` restores inheritance for that field.
 
@@ -41,7 +41,7 @@ Staff review the exact candidate you acknowledged. Changes require withdrawal, a
 
 ## Your home
 
-Approval adds your named entrance from the world with an `in` alias. The departure is named after its destination, such as Market Street, and responds to `out`, `o` and `outside`. `+property` lists the homes whose rooms you may inspect. Stand inside a property to manage it:
+Approval adds your named entrance from the world. While it is the only home or shop entered from that room, it also answers `in`; when several share the room, use their names. The departure is named after its destination, such as Market Street, and responds to `out`, `o` and `outside`. `+property` lists the homes whose rooms you may inspect. Stand inside a property to manage it:
 
 - **Descriptions:** `+property/name <text>` and `+property/desc <text>` change the current room.
 - **Locking:** `+property/lock` keeps out anyone you have not admitted. `+property/unlock` reopens it. A lock never prevents departure.
