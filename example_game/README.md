@@ -1488,8 +1488,9 @@ Three mechanisms, for three different needs:
     controls: the Consulate Hall shows the active-scene highlight (its portal
     border takes the active colour) and an upcoming event, the Archive shows
     the heaviest Recent activity circle (3 hours of tracked RP against
-    Market Row's 1) and recent logs, three rooms show different hangout letters, and tiles are
-    labelled `The Commons` *or* `The Waterfront` rather than all the same.
+    Market Row's 1) and recent logs, three rooms show different hangout
+    letters, and tiles are labelled `The Commons` *or* `The Waterfront`
+    rather than all the same.
     Click a tile to open its room panel, and click through to the region,
     the scene log and the event page. Open Market Row's panel
     and check its lore, plot and gathering sections, then narrow the window

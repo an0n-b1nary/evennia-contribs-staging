@@ -68,6 +68,10 @@ GLOWS_JS = """() => [...document.querySelectorAll('#evennia-maps-live path.evenn
             weight: parseFloat(el.getAttribute('stroke-width')),
             pane: el.closest('.leaflet-pane').className}; })"""
 
+# The Active now pane's paths in paint order: c for a casing, g for a glow.
+NOW_ORDER_JS = """() => [...document.querySelectorAll('.leaflet-evennia-maps-now-pane path')]
+  .map((el) => el.classList.contains('evennia-maps-now-casing') ? 'c' : 'g').join('')"""
+
 # The glows' dark casings: their boxes, and whether they take the pointer.
 CASINGS_JS = """() => [...document.querySelectorAll('#evennia-maps-live path.evennia-maps-now-casing')]
   .map((el) => { const r = el.getBoundingClientRect();
@@ -1008,6 +1012,18 @@ class MapSuite:
         ]
         return {"boxes": boxes, "open": opened}
 
+    def layers_reachable(self, page):
+        """Layer label -> whether its checkbox is the element hit at its centre."""
+        reachable = {}
+        for box in page.locator(".leaflet-control-layers label").all():
+            box.scroll_into_view_if_needed()
+            reachable[box.inner_text().strip()] = box.locator("input").evaluate(
+                "node => { const r = node.getBoundingClientRect();"
+                " return document.elementFromPoint(r.left + r.width / 2,"
+                " r.top + r.height / 2) === node; }"
+            )
+        return reachable
+
     def short_windows(self):
         found = {}
         for label, viewport in SHORT.items():
@@ -1017,14 +1033,7 @@ class MapSuite:
             # clear of the layer control above it, and every layer is reachable.
             opened = [page.locator(f"{key} details").evaluate("node => node.open") for key in KEYS]
             boxes = {key: self.apart(page, ".leaflet-control-layers", key) for key in KEYS}
-            reachable = {}
-            for box in page.locator(".leaflet-control-layers label").all():
-                box.scroll_into_view_if_needed()
-                reachable[box.inner_text().strip()] = box.locator("input").evaluate(
-                    "node => { const r = node.getBoundingClientRect();"
-                    " return document.elementFromPoint(r.left + r.width / 2,"
-                    " r.top + r.height / 2) === node; }"
-                )
+            reachable = self.layers_reachable(page)
             assert set(OVERLAYS) <= set(reachable), (label, reachable)
             assert len(reachable) == len(OVERLAYS) + 2, (label, reachable)  # two floors
             assert all(reachable.values()), (label, reachable)
@@ -1052,9 +1061,12 @@ class MapSuite:
         opened = [page.locator(f"{key} details").evaluate("node => node.open") for key in KEYS]
         assert not any(opened), ("tall layer control", opened)
         boxes = {key: self.apart(page, ".leaflet-control-layers", key) for key in KEYS}
+        reachable = self.layers_reachable(page)
+        assert set(OVERLAYS) <= set(reachable), ("tall layer control", reachable)
+        assert all(reachable.values()), ("tall layer control", reachable)
         self.shot(page, "live-tall-layers")
         page.close()
-        self.note("tall_layers", {"open": opened, "boxes": boxes})
+        self.note("tall_layers", {"open": opened, "boxes": boxes, "reachable": reachable})
 
     def anonymous(self):
         overworld = self.ids[OVERWORLD]
@@ -1301,7 +1313,12 @@ class MapSuite:
         self.overlay(page, "Recent activity", False)
         assert self.activity_key(page) == "", "the key shows with no activity layer on"
         self.overlay(page, "Active now", True)
+        # Every casing is painted before any glow, also after the layer is
+        # added back, so a neighbour's casing never crosses a glow.
+        order = page.evaluate(NOW_ORDER_JS)
+        assert order == "c" * len(lit) + "g" * len(lit), order
         # The player's open/closed choice survives the key being hidden.
+        assert page.locator(".evennia-maps-activity-key details").evaluate("n => n.open")
         page.locator(".evennia-maps-activity-key summary").click()
         self.overlay(page, "Active now", False)
         self.overlay(page, "Active now", True)
@@ -1335,6 +1352,8 @@ class MapSuite:
             ring["y"] + ring["h"] - hall["y"] - hall["h"],
         )
         assert all(inset >= need for inset in insets), (insets, need, ring, hall)
+        # ...and stays just outside: at most w/2 + 1.5 px out.
+        assert all(inset <= ring["weight"] / 2 + 1.5 + 0.01 for inset in insets), insets
 
         # Each glow has its dark casing, which never takes the pointer and
         # surrounds the glow.
@@ -1396,6 +1415,9 @@ class MapSuite:
                 weights,
             )
             widths[label] = {"pitch_px": pitch, "glow_px": weights}
+            # A zoom refits glows and casings in place; the order holds.
+            order = page.evaluate(NOW_ORDER_JS)
+            assert order == "c" * len(lit) + "g" * len(lit), (label, order)
             self.shot(page, f"live-active-now-zoom-{label}")
 
         # One of the two turns unfindable: the glow goes for a player
