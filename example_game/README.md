@@ -283,16 +283,22 @@ Scenes and calendar would earn their mounts even if nothing else did:
 and silently drops whichever does not resolve, so without those two includes
 the tile popups would list recent logs and upcoming events as plain text.
 
-**Eight tile overlays, zero overlay settings.** `evennia_maps` knows where
+**Ten tile overlays, zero overlay settings.** `evennia_maps` knows where
 rooms are and nothing else. Once per map render it sends `collect_tile_overlays`.
-Five contribs each answer for the rooms they know about, from providers they
+Six contribs each answer for the rooms they know about, from providers they
 connect themselves in their own `AppConfig.ready()`:
 - `evennia_regions`: `primary_region`;
 - `evennia_scenes`: `has_active_scene`, `active_scenes`, `recent_scene_count`
   and `recent_scenes`;
 - `evennia_lore`: `has_lore`;
 - `evennia_calendar`: `upcoming_events`;
-- `evennia_social`: `present`, who's here.
+- `evennia_social`: `present`, who's here;
+- `evennia_rptracker`: `rp_now` (roleplay happening now, for the live map's
+  "Active now" layer) and `recent_rp_seconds` (hours of roleplay over 90 days,
+  for "Recent activity"). The seed records tracked sessions in The Archive
+  (3 hours, two overlapping sessions) and Market Row (1 hour), plus a flagged
+  one in The Overlook that only staff see. Without the tracker, "Recent
+  activity" counts scenes instead.
 
 Nothing in `settings.py` configures this. Uninstall a partner and its layer is
 simply absent. `world/sandbox/tests.py` (`TestMapOverlaySeam`) is the

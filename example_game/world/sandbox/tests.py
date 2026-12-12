@@ -1002,11 +1002,30 @@ class TestMapOverlaySeam(SeededSandboxMixin, EvenniaTest):
         self.plane = self.tiles[0].plane
         self.room_ids = [tile.room_id for tile in self.tiles]
         self.tile_by_name = {tile.room_name: tile for tile in self.tiles}
+        from django.apps import apps
+
+        if apps.is_installed("evennia_rptracker"):
+            # The tracker's live state is process-global and test transactions
+            # reuse primary keys; start every test with none and leave none.
+            from evennia_rptracker import tracker
+
+            isolated = mock.patch.dict(tracker._active_sessions, {}, clear=True)
+            isolated.start()
+            self.addCleanup(isolated.stop)
 
     def _overlays(self, *, staff=False):
         from evennia_maps.overlays import collect_overlays
 
         return collect_overlays(self.room_ids, staff=staff)
+
+    def _rp_in(self, name):
+        """char1 and char2 roleplay in room ``name`` until both sessions activate."""
+        room = self._room(name)
+        self.char1.location = room
+        self.char2.location = room
+        for character in (self.char2, self.char1, self.char1, self.char2):
+            character.record_pose(f"{character.key} keeps the scene going.")
+        return room
 
     def _connected(self, *characters):
         """Stand in for the live sessions social's who's-here provider reads."""
@@ -1019,7 +1038,7 @@ class TestMapOverlaySeam(SeededSandboxMixin, EvenniaTest):
 
         return ObjectDB.objects.get(pk=self.tile_by_name[name].room_id)
 
-    def test_all_nine_overlay_keys_are_answered(self):
+    def test_all_eleven_overlay_keys_are_answered(self):
         # The standard Maps keys plus Building's public frontier metadata.
         # A provider that failed
         # to connect degrades to an absent key rather than an error, which is
@@ -1039,6 +1058,8 @@ class TestMapOverlaySeam(SeededSandboxMixin, EvenniaTest):
                 "upcoming_events",
                 "present",
                 "frontier",
+                "rp_now",
+                "recent_rp_seconds",
             },
         )
         from evennia_building.models import DraftRoom, FrontierRoom
@@ -1115,6 +1136,56 @@ class TestMapOverlaySeam(SeededSandboxMixin, EvenniaTest):
                         tile["room_id"]: tile["present"] for tile in response.json()["results"]
                     }
                     self.assertEqual(present[market.pk], expected)
+
+    def test_tracked_rp_weighs_recent_activity_in_hours(self):
+        # The seed's Archive sessions overlap by an hour: 3 hours, not 4.
+        # Market Row has 1. The flagged Overlook session is staff-only.
+        archive = self.tile_by_name["The Archive"].room_id
+        market = self.tile_by_name["Market Row"].room_id
+        overlook = self.tile_by_name["The Overlook"].room_id
+        self.assertEqual(self._overlays()["recent_rp_seconds"], {archive: 10800, market: 3600})
+        self.assertEqual(
+            self._overlays(staff=True)["recent_rp_seconds"],
+            {archive: 10800, market: 3600, overlook: 3600},
+        )
+
+    @override_settings(ROOT_URLCONF=__name__)
+    def test_real_poses_light_rp_now_on_the_map(self):
+        from django.urls import reverse
+
+        from evennia_rptracker.models import RPSession
+        from evennia_social import presence
+
+        archive = self._rp_in("The Archive")
+        self.assertEqual(
+            RPSession.objects.filter(room=archive, status="active").count(),
+            2,
+        )
+        self.assertEqual(self._overlays()["rp_now"], {archive.pk: True})
+        self.client.force_login(self.account2)
+        response = self.client.get(reverse("api-plane-tiles", args=[self.plane.pk]))
+        self.assertEqual(response.status_code, 200)
+        lit = {tile["room_name"] for tile in response.json()["results"] if tile["rp_now"]}
+        self.assertEqual(lit, {"The Archive"})
+
+        # One of the two turns unfindable: players elsewhere lose the marker,
+        # staff keep it.
+        presence.set_visibility(self.char1, presence.UNFINDABLE)
+        self.assertEqual(self._overlays()["rp_now"], {})
+        self.assertEqual(self._overlays(staff=True)["rp_now"], {archive.pk: True})
+
+    def test_every_recent_window_is_ninety_days(self):
+        # The legend and tooltips say "in the last 90 days"; both providers
+        # must count over the same window.
+        from django.contrib.staticfiles import finders
+
+        from evennia_rptracker.integrations import maps as rptracker_maps
+        from evennia_scenes.integrations import maps as scenes_maps
+
+        self.assertEqual(scenes_maps._HEATMAP_WINDOW_DAYS, 90)
+        self.assertEqual(rptracker_maps.RECENT_ACTIVITY_DAYS, 90)
+        with open(finders.find("evennia_maps/js/evennia_maps.js"), encoding="utf-8") as script:
+            self.assertIn("var RECENT_DAYS = 90;", script.read())
 
     def test_regions_names_every_tile(self):
         from world.sandbox import content
@@ -1247,10 +1318,14 @@ class TestMapOverlaySeam(SeededSandboxMixin, EvenniaTest):
 
         from evennia_maps.overlays import collect_overlays
 
+        # The Archive also has roleplay happening now, so the tracker's RP-now
+        # queries run in both requests.
+        self._rp_in("The Archive")
         with_data = [
             self.tile_by_name["The Archive"].room_id,
             self.tile_by_name["Consulate Hall"].room_id,
         ]
+        collect_overlays(self.room_ids, staff=False)  # warm attribute caches
         with CaptureQueriesContext(connection) as ctx:
             collect_overlays(with_data, staff=False)
         few = len(ctx.captured_queries)

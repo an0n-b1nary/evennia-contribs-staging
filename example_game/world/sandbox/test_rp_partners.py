@@ -273,6 +273,35 @@ class TestRPPartners(RPSeedMixin, EvenniaTest):
         for label in ("evennia_rp_rules", "evennia_rp_chargen", "evennia_rp_contest"):
             self.assertEqual(label in html, apps.is_installed(label))
 
+    def test_map_activity_follows_the_installed_tracker(self):
+        # With the tracker, it answers RP now and the Recent activity hours.
+        # Without it, the tile feed sends rp_now False and a null RP weight,
+        # and the map sizes Recent activity by scene counts instead.
+        from rest_framework.test import APIClient
+
+        from evennia_maps.models import MapPlane, RoomTile
+        from evennia_maps.overlays import collect_overlays
+
+        surface = MapPlane.objects.get(name=content.PLANE_NAME)
+        room_ids = list(RoomTile.objects.filter(plane=surface).values_list("room_id", flat=True))
+        tracked = apps.is_installed("evennia_rptracker")
+        keys = set(collect_overlays(room_ids, staff=False))
+        self.assertEqual({"rp_now", "recent_rp_seconds"} <= keys, tracked)
+        self.assertEqual(bool(keys & {"rp_now", "recent_rp_seconds"}), tracked)
+        client = APIClient()
+        client.force_authenticate(user=self.account2)
+        response = client.get(f"/api/v1/planes/{surface.pk}/tiles/", format="json")
+        self.assertEqual(response.status_code, 200)
+        tiles = {tile["room_name"]: tile for tile in response.data["results"]}
+        archive = tiles["The Archive"]
+        self.assertFalse(any(tile["rp_now"] for tile in tiles.values()))
+        if tracked:
+            self.assertEqual(archive["recent_rp_seconds"], 10800)
+        else:
+            self.assertIsNone(archive["recent_rp_seconds"])
+        if apps.is_installed("evennia_scenes"):
+            self.assertEqual(archive["recent_scene_count"], 3)
+
     def test_start_and_stop_with_real_installed_partners(self):
         from django.conf import settings
         from django.utils.module_loading import import_string
