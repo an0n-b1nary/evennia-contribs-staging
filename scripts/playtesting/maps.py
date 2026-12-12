@@ -68,6 +68,12 @@ GLOWS_JS = """() => [...document.querySelectorAll('#evennia-maps-live path.evenn
             weight: parseFloat(el.getAttribute('stroke-width')),
             pane: el.closest('.leaflet-pane').className}; })"""
 
+# The glows' dark casings: their boxes, and whether they take the pointer.
+CASINGS_JS = """() => [...document.querySelectorAll('#evennia-maps-live path.evennia-maps-now-casing')]
+  .map((el) => { const r = el.getBoundingClientRect();
+    return {x: r.left, y: r.top, w: r.width, h: r.height,
+            pointer: getComputedStyle(el).pointerEvents !== 'none'}; })"""
+
 # The elements painted at a point, top first. The glow pane never takes the
 # pointer, so hit testing is switched on for the glows just for this question.
 PAINTED_AT_JS = """([x, y]) => {
@@ -1019,6 +1025,8 @@ class MapSuite:
                     " return document.elementFromPoint(r.left + r.width / 2,"
                     " r.top + r.height / 2) === node; }"
                 )
+            assert set(OVERLAYS) <= set(reachable), (label, reachable)
+            assert len(reachable) == len(OVERLAYS) + 2, (label, reachable)  # two floors
             assert all(reachable.values()), (label, reachable)
             assert not any(opened), (label, opened)
             self.shot(page, f"live-short-{label}")
@@ -1029,6 +1037,24 @@ class MapSuite:
                 "reachable": reachable,
             }
         self.note("short_windows", found)
+
+        # A host with more floors or terrains than the screen-size rule
+        # expects: a taller layer control on a desktop screen still finds the
+        # keys closed, clear of it, and every layer reachable.
+        page = self.open(self.browser, "alice")
+        page.add_init_script(
+            "document.addEventListener('DOMContentLoaded', () => {"
+            " const s = document.createElement('style');"
+            " s.textContent = '.leaflet-control-layers-base label{min-height:140px}';"
+            " document.head.appendChild(s); });"
+        )
+        self.live(page, self.ids[OVERWORLD])
+        opened = [page.locator(f"{key} details").evaluate("node => node.open") for key in KEYS]
+        assert not any(opened), ("tall layer control", opened)
+        boxes = {key: self.apart(page, ".leaflet-control-layers", key) for key in KEYS}
+        self.shot(page, "live-tall-layers")
+        page.close()
+        self.note("tall_layers", {"open": opened, "boxes": boxes})
 
     def anonymous(self):
         overworld = self.ids[OVERWORLD]
@@ -1275,6 +1301,13 @@ class MapSuite:
         self.overlay(page, "Recent activity", False)
         assert self.activity_key(page) == "", "the key shows with no activity layer on"
         self.overlay(page, "Active now", True)
+        # The player's open/closed choice survives the key being hidden.
+        page.locator(".evennia-maps-activity-key summary").click()
+        self.overlay(page, "Active now", False)
+        self.overlay(page, "Active now", True)
+        closed = page.locator(".evennia-maps-activity-key details").evaluate("n => n.open")
+        assert closed is False, "the Activity key reopened after its layer came back"
+        page.locator(".evennia-maps-activity-key summary").click()
 
         labelled = self.label_cells(page)
         glows = self.glows(page, labelled)
@@ -1291,17 +1324,41 @@ class MapSuite:
         # (the portal cell's active stroke) stays visible inside it.
         assert hall["active"], hall
         ring = glows["Consulate Hall"]
-        assert ring["w"] > hall["w"] and ring["x"] < hall["x"], (ring, hall)
+        # On every side the stroke's inner edge clears the 1px border, which
+        # straddles the cell's edge. GLOWS_JS boxes are the path without its
+        # stroke, so they sit on the stroke's centre line.
+        need = ring["weight"] / 2 + 0.5 - 0.01
+        insets = (
+            hall["x"] - ring["x"],
+            ring["x"] + ring["w"] - hall["x"] - hall["w"],
+            hall["y"] - ring["y"],
+            ring["y"] + ring["h"] - hall["y"] - hall["h"],
+        )
+        assert all(inset >= need for inset in insets), (insets, need, ring, hall)
+
+        # Each glow has its dark casing, which never takes the pointer and
+        # surrounds the glow.
+        casings = page.evaluate(CASINGS_JS)
+        assert len(casings) == len(glows), (casings, glows)
+        assert all(not c["pointer"] for c in casings), casings
+        for glow in glows.values():
+            assert any(
+                c["x"] <= glow["x"]
+                and c["y"] <= glow["y"]
+                and c["x"] + c["w"] >= glow["x"] + glow["w"]
+                and c["y"] + c["h"] >= glow["y"] + glow["h"]
+                for c in casings
+            ), (glow, casings)
 
         # Painted above the sprite tiles: on the stroke, just outside the
         # Garden's cell, over a neighbouring tile, the glow comes first.
-        weight = glows[GARDEN]["weight"]
+        line = glows[GARDEN]
         middle = (garden["x"] + garden["w"] / 2, garden["y"] + garden["h"] / 2)
         sides = {
-            "west": [garden["x"] - weight / 2, middle[1]],
-            "east": [garden["x"] + garden["w"] + weight / 2, middle[1]],
-            "north": [middle[0], garden["y"] - weight / 2],
-            "south": [middle[0], garden["y"] + garden["h"] + weight / 2],
+            "west": [line["x"], middle[1]],
+            "east": [line["x"] + line["w"], middle[1]],
+            "north": [middle[0], line["y"]],
+            "south": [middle[0], line["y"] + line["h"]],
         }
         painted = {side: page.evaluate(PAINTED_AT_JS, point) for side, point in sides.items()}
         over_tiles = 0
@@ -1514,7 +1571,8 @@ class MapSuite:
         # once when the refresh settles.
         held.clear()
         page.route(TILE_FEED, hold_first)
-        # The Undercroft was last fetched a minute ago; 65 s leaves it stale.
+        # The timer last refreshed the Undercroft just before we left it; 65 s
+        # leaves it stale.
         page.clock.run_for(65_000)
         for _ in range(50):
             if held:
@@ -1615,7 +1673,10 @@ class MapSuite:
                 self.host.evidence.write("maps/diagnostics.json", self.diagnostics)
                 self.host.evidence.write(
                     "maps/browser.json",
-                    {"chromium": self.browser.version, "viewports": [DESKTOP, NARROW]},
+                    {
+                        "chromium": self.browser.version,
+                        "viewports": [DESKTOP, NARROW, *SHORT.values()],
+                    },
                 )
                 self.browser.close()
         return self.results
