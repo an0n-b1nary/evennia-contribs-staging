@@ -21,17 +21,24 @@ from unittest import skipUnless
 from unittest.mock import patch
 
 from django.apps import apps
+from django.test import override_settings
 from django.utils import timezone
 from evennia.utils.test_resources import EvenniaCommandTest, EvenniaTest
 
 from evennia_rptracker.models import RPSession, RPSessionPartner, RPSessionSceneLink
 
 
-def _clear_tracker():
-    """Clear in-memory tracker state between tests."""
+def _clear_tracker(test=None):
+    """Clear in-memory tracker state, and again after ``test`` if given.
+
+    The dict is process-global and test transactions reuse primary keys, so
+    a state left behind can name another test's rooms and sessions.
+    """
     from evennia_rptracker import tracker
 
     tracker._active_sessions.clear()
+    if test is not None:
+        test.addCleanup(tracker._active_sessions.clear)
 
 
 # ---------------------------------------------------------------------------
@@ -42,7 +49,7 @@ def _clear_tracker():
 class TestRPSessionModel(EvenniaTest):
     def setUp(self):
         super().setUp()
-        _clear_tracker()
+        _clear_tracker(self)
 
     def _make_session(self, **kwargs):
         defaults = dict(
@@ -167,7 +174,7 @@ class TestRPSessionModel(EvenniaTest):
 class TestRPSessionPartnerModel(EvenniaTest):
     def setUp(self):
         super().setUp()
-        _clear_tracker()
+        _clear_tracker(self)
 
     def test_create_partner(self):
         session = RPSession.objects.create(
@@ -200,13 +207,13 @@ class TestRPSessionPartnerModel(EvenniaTest):
 class TestTrackerRecordRpActivity(EvenniaTest):
     def setUp(self):
         super().setUp()
-        _clear_tracker()
+        _clear_tracker(self)
         self.room1.room_type = "ic"
         self.char2.last_pose_time = time.time()
 
     def tearDown(self):
         super().tearDown()
-        _clear_tracker()
+        _clear_tracker(self)
 
     def test_skip_ooc_room(self):
         from evennia_rptracker import tracker
@@ -338,13 +345,13 @@ class TestStaleSessionStateSelfHeals(EvenniaTest):
 
     def setUp(self):
         super().setUp()
-        _clear_tracker()
+        _clear_tracker(self)
         self.room1.room_type = "ic"
         self.char2.last_pose_time = time.time()
 
     def tearDown(self):
         super().tearDown()
-        _clear_tracker()
+        _clear_tracker(self)
 
     def test_flush_drops_stale_state_without_writing_partner_rows(self):
         from evennia_rptracker import tracker
@@ -399,6 +406,173 @@ class TestStaleSessionStateSelfHeals(EvenniaTest):
         state = tracker.get_session_state(self.char1.id)
         self.assertNotEqual(state["session_id"], session_id)
         self.assertGreater(state["pose_count"], 0)
+
+
+def _queried_visibility(room, viewer=None):
+    """A LINKS_ROOM_VISIBILITY policy that costs one query, as a real one may."""
+    from evennia.objects.models import ObjectDB
+
+    ObjectDB.objects.filter(pk=room.pk).exists()
+    return None
+
+
+@skipUnless(apps.is_installed("evennia_social"), "findability is recorded from Social")
+class TestFindabilityRecording(EvenniaTest):
+    """Sessions record whether their people were findable while they ran."""
+
+    def setUp(self):
+        super().setUp()
+        from evennia_rptracker import tracker
+
+        _clear_tracker(self)
+        self.tracker = tracker
+        self.addCleanup(
+            setattr, tracker, "SESSION_ACTIVATION_POSES", tracker.SESSION_ACTIVATION_POSES
+        )
+        tracker.SESSION_ACTIVATION_POSES = 2
+        self.room1.room_type = "ic"
+        self.room2.room_type = "ic"
+        self.char2.last_pose_time = time.time()
+
+    def _hide(self, character, hidden=True):
+        from evennia_social import presence
+
+        presence.set_visibility(character, presence.UNFINDABLE if hidden else presence.FINDABLE)
+
+    def _pose(self, times=1, character=None, room=None):
+        for _ in range(times):
+            self.tracker.record_rp_activity(character or self.char1, room or self.room1)
+
+    def _session(self):
+        state = self.tracker.get_session_state(self.char1.id)
+        return RPSession.objects.get(pk=state["session_id"])
+
+    def _partner(self, session, partner=None):
+        return RPSessionPartner.objects.get(session=session, partner=partner or self.char2)
+
+    def test_activation_records_findable_owner_and_partner(self):
+        self._pose(2)
+        session = self._session()
+        self.assertIs(session.findable, True)
+        self.assertIs(self._partner(session).findable, True)
+        self.assertIsNotNone(session.last_activity_at)
+
+    def test_unfindable_is_written_through_before_the_batch_flush(self):
+        self._pose(2)
+        self._hide(self.char2)
+        self._pose()
+        state = self.tracker.get_session_state(self.char1.id)
+        self.assertLess(state["pending_pose_count"], self.tracker.POSE_FLUSH_THRESHOLD)
+        self.assertIs(self._partner(self._session()).findable, False)
+        self._hide(self.char1)
+        self._pose()
+        self.assertIs(self._session().findable, False)
+
+    def test_unfindable_is_sticky(self):
+        self._pose(2)
+        self._hide(self.char1)
+        self._pose()
+        self._hide(self.char1, hidden=False)
+        self._pose(self.tracker.POSE_FLUSH_THRESHOLD)
+        session = self._session()
+        self.tracker.end_session(self.char1.id)
+        session.refresh_from_db()
+        self.assertIs(session.findable, False)
+
+    def test_unfindable_before_activation_is_recorded_at_activation(self):
+        self._hide(self.char1)
+        self._pose()
+        self._hide(self.char1, hidden=False)
+        self._pose()
+        self.assertIs(self._session().findable, False)
+
+    def test_a_partner_joining_later_is_sampled_from_their_first_pose(self):
+        from evennia.utils import create
+
+        self._pose(2)
+        late = create.create_object(
+            self.character_typeclass, key="Late", location=self.room1, home=self.room1
+        )
+        self._hide(late)
+        late.last_pose_time = time.time()
+        self._pose()
+        self.assertIs(self._partner(self._session(), late).findable, False)
+        self.assertIs(self._partner(self._session()).findable, True)
+
+    def test_without_social_nothing_is_recorded(self):
+        with patch("evennia_rptracker.findability.presence", return_value=None):
+            self._pose(2 + self.tracker.POSE_FLUSH_THRESHOLD)
+        session = self._session()
+        self.assertIsNone(session.findable)
+        self.assertIsNone(self._partner(session).findable)
+
+    def test_a_room_change_starts_fresh_flags_and_closes_at_the_last_pose(self):
+        self._pose(2)
+        self._hide(self.char1)
+        self._pose()
+        first = self._session()
+        last_pose_in_room1 = self.tracker.get_session_state(self.char1.id)["last_pose_at"]
+        self._hide(self.char1, hidden=False)
+        self.char1.location = self.room2
+        self.char2.location = self.room2
+        self._pose(room=self.room2)
+        first.refresh_from_db()
+        self.assertEqual(first.status, RPSession.Status.COMPLETED)
+        self.assertIs(first.findable, False)
+        self.assertAlmostEqual(first.last_activity_at.timestamp(), last_pose_in_room1, places=3)
+        state = self.tracker.get_session_state(self.char1.id)
+        self.assertEqual(state["status"], "pending")
+        self.assertIs(state["findable"], True)
+        self._pose(room=self.room2)
+        self.assertIs(self._session().findable, True)
+
+    def test_last_activity_is_the_last_pose_on_flush_and_end(self):
+        self._pose(2 + self.tracker.POSE_FLUSH_THRESHOLD)
+        session = self._session()
+        state = self.tracker.get_session_state(self.char1.id)
+        self.assertAlmostEqual(
+            session.last_activity_at.timestamp(), state["last_pose_at"], places=3
+        )
+        self._pose()
+        last = self.tracker.get_session_state(self.char1.id)["last_pose_at"]
+        self.tracker.end_session(self.char1.id)
+        session.refresh_from_db()
+        self.assertAlmostEqual(session.last_activity_at.timestamp(), last, places=3)
+        self.assertGreaterEqual(session.ended_at, session.last_activity_at)
+
+    @override_settings(
+        LINKS_ROOM_VISIBILITY="evennia_rptracker.tests._queried_visibility",
+    )
+    def test_pose_cost_does_not_grow_with_partners(self):
+        # Partner detection already reads tags per partner; what findability
+        # sampling adds must be one room check, however many partners pose.
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        from evennia.utils import create
+
+        def pose_queries():
+            self._pose()  # warm attribute and tag caches for anyone new
+            with CaptureQueriesContext(connection) as captured:
+                self._pose()
+            return len(captured)
+
+        def sampling_cost():
+            with_social = pose_queries()
+            with patch("evennia_rptracker.findability.presence", return_value=None):
+                without = pose_queries()
+            return with_social - without
+
+        flush_never = patch.object(self.tracker, "POSE_FLUSH_THRESHOLD", 1000)
+        flush_never.start()
+        self.addCleanup(flush_never.stop)
+        self._pose(2)
+        self.assertEqual(sampling_cost(), 1)
+        for key in ("Third", "Fourth", "Fifth"):
+            extra = create.create_object(
+                self.character_typeclass, key=key, location=self.room1, home=self.room1
+            )
+            extra.last_pose_time = time.time()
+        self.assertEqual(sampling_cost(), 1)
 
 
 # ---------------------------------------------------------------------------
@@ -545,11 +719,11 @@ class TestCmdActivityNoProjection(EvenniaTest):
 
     def setUp(self):
         super().setUp()
-        _clear_tracker()
+        _clear_tracker(self)
 
     def tearDown(self):
         super().tearDown()
-        _clear_tracker()
+        _clear_tracker(self)
 
     def test_activity_no_projection(self):
         from evennia.commands.default.tests import BaseEvenniaCommandTest
@@ -650,7 +824,7 @@ class TestIdleCheckScript(EvenniaTest):
 
         from evennia_rptracker import tracker
 
-        _clear_tracker()
+        _clear_tracker(self)
         self.room1.room_type = "ic"
         self.char2.last_pose_time = time.time()
         tracker.SESSION_ACTIVATION_POSES = 2
@@ -666,7 +840,7 @@ class TestIdleCheckScript(EvenniaTest):
 
         self.assertNotIn(self.char1.id, tracker._active_sessions)
         self.assertEqual(RPSession.objects.get(pk=session_id).status, RPSession.Status.COMPLETED)
-        _clear_tracker()
+        _clear_tracker(self)
 
 
 # ---------------------------------------------------------------------------
@@ -679,13 +853,13 @@ class TestSceneBridgeListener(EvenniaTest):
 
     def setUp(self):
         super().setUp()
-        _clear_tracker()
+        _clear_tracker(self)
         self.room1.room_type = "ic"
         self.char2.last_pose_time = time.time()
 
     def tearDown(self):
         super().tearDown()
-        _clear_tracker()
+        _clear_tracker(self)
 
     def test_listener_creates_link_when_scene_active(self):
         """Setting room.active_scene_id causes an RPSessionSceneLink to be created."""
