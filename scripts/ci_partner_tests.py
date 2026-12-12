@@ -120,6 +120,9 @@ class TestPartnerIntegration(EvenniaTest):
             "recent_scenes",
             "has_lore",
             "present",
+            # evennia_rptracker: with Social installed, players get both.
+            "rp_now",
+            "recent_rp_seconds",
         }
         if settings.PARTNER_TEST_CALENDAR:
             expected.add("upcoming_events")

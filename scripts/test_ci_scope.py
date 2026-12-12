@@ -112,6 +112,20 @@ class SelectJobsTests(unittest.TestCase):
             self.select("scripts/ci_run_boards_notices_upgrade.py"), ["notices-sources"]
         )
 
+    def test_rptracker_runner_and_fixture_select_their_job(self):
+        for path in (
+            "scripts/ci_run_rptracker_tests.py",
+            "scripts/ci_rptracker_partner_tests.py",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(self.select(path), ["rptracker-partners"])
+
+    def test_the_tracker_runs_with_its_map_partners(self):
+        selected = self.select("contribs/game_systems/evennia_rptracker/integrations/maps.py")
+        for job in ("rptracker-partners", "calendar-partners"):
+            with self.subTest(job=job):
+                self.assertIn(job, selected)
+
     def test_plots_upgrade_runner_selects_notices_sources(self):
         self.assertEqual(
             self.select("scripts/ci_run_plots_notices_upgrade.py"), ["notices-sources"]
