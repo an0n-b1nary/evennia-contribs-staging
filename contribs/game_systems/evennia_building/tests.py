@@ -956,6 +956,26 @@ class TestInteriors(EvenniaCommandTestMixin, EvenniaTest):
         with self.assertRaisesMessage(ValidationError, "already in use"):
             lifecycle.restore(self.char1, property, reason="Clash")
 
+    def test_restore_compares_commands_maps_and_stock_exits_expose(self):
+        if not apps.is_installed("evennia_maps"):
+            self.skipTest("Requires Maps direction synonyms")
+        from evennia_maps.test_exit_tags import MapsTestExit
+
+        with override_settings(
+            BASE_EXIT_TYPECLASS=MapsTestExit, MAPS_DIRECTION_OFFSETS={"enter": (0, 0, 0, "in")}
+        ):
+            property = self.approve()
+            self.assertIsInstance(property.entrance, MapsTestExit)
+            property.entrance.aliases.add("in")
+            lifecycle.archive(self.char1, property, reason="Doorway repairs")
+            # A stock 'enter' answers 'enter' only; the Maps entrance's 'in' answers it too.
+            create_object(STOCK_EXIT, key="enter", location=self.room1, destination=self.room2)
+            with self.assertRaisesMessage(ValidationError, "already in use"):
+                lifecycle.restore(self.char1, property, reason="Clash")
+        property.refresh_from_db()
+        self.assertEqual(property.state, "archived")
+        self.assertIsNone(property.entrance.location)
+
     def test_restore_with_declared_in_takes_over_from_a_sole_fallback(self):
         with override_settings(BASE_EXIT_TYPECLASS=STOCK_EXIT):
             first = self.approve()

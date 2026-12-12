@@ -187,14 +187,16 @@ def restore(actor, property, *, reason):
                 "An internal door changed; repair usable interior access before restore."
             )
     exits = ObjectDB.objects.filter(db_location=anchor, db_destination__isnull=False)
-    from .doors import claims, triggers
+    from .doors import claims, exposed
 
     declared = [
         alias
         for alias, category in property.entrance.aliases.all(return_key_and_category=True)
         if (alias, category) != (MANAGED_INWARD, GENERATED_DIRECTION_CATEGORY)
     ]
-    wanted = triggers([property.entrance.key, *declared])
+    # Compare the commands each exit will actually expose: a Maps entrance
+    # declaring 'in' also answers a stock exit's 'enter', and vice versa.
+    wanted = exposed(property.entrance, [property.entrance.key, *declared])
     if any(wanted & found for found in claims(anchor, exclude=property.entrance.pk).values()):
         raise ValidationError("The entrance name or one of its aliases is already in use.")
     if get("BUILDING_DOOR_LIMIT_HARD") and exits.count() + 1 > get("BUILDING_DOOR_LIMIT"):

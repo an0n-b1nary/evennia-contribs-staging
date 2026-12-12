@@ -105,6 +105,54 @@ def triggers(names, words=None):
     return found
 
 
+def answers(names, *, maps_exit, words=None):
+    """Return the casefolded commands an exit with these names exposes.
+
+    A stock exit answers only its literal key and aliases. A Maps exit answers
+    every name in a direction group it declares, so its ``in`` also answers a
+    game's ``enter``, and its ``enter`` also answers ``in``.
+
+    Args:
+        names (iterable of str): The exit's key and aliases.
+        maps_exit (bool): Whether the exit builds its commands through Maps.
+        words (tuple, optional): The ``(in, out)`` sets from synonyms().
+
+    Returns:
+        set: Two exits share a command when their sets intersect.
+    """
+    found = {str(value).casefold() for value in names}
+    if maps_exit:
+        for group in words or synonyms():
+            if found & group:
+                found |= group
+    return found
+
+
+def maps_exit_class():
+    """Return MapsExitMixin when the installed Maps offers it, else None."""
+    from .map_nesting import _maps_nesting
+
+    if not _maps_nesting():
+        return None
+    from evennia_maps.typeclasses import MapsExitMixin
+
+    return MapsExitMixin
+
+
+def exposed(exit, names=None, words=None):
+    """Return the commands one exit exposes; see answers().
+
+    Args:
+        exit (ObjectDB): The exit.
+        names (iterable of str, optional): Its key and aliases, if already read.
+        words (tuple, optional): The ``(in, out)`` sets from synonyms().
+    """
+    mixin = maps_exit_class()
+    if names is None:
+        names = [exit.key, *exit.aliases.all()]
+    return answers(names, maps_exit=mixin is not None and isinstance(exit, mixin), words=words)
+
+
 def check_names(source, name, aliases=(), *, exclude=None):
     """Check every new trigger against other door names and aliases.
 
@@ -134,11 +182,11 @@ def claims(source, *, exclude=None, ignore_managed=True):
             rewrites exactly those.
 
     Returns:
-        dict: exit ID -> set of casefolded triggers. A literal ``in`` or ``out``
-            is always present when claimed; a Maps exit also claims ``in``/``out``
-            through any synonym of that direction group.
+        dict: exit ID -> the set of commands it exposes (see answers()). A
+            literal ``in`` or ``out`` is present when claimed; a Maps exit also
+            claims ``in``/``out`` through any synonym of that direction group.
     """
-    from .map_nesting import GENERATED_DIRECTION_CATEGORY, MANAGED_INWARD, _maps_nesting
+    from .map_nesting import GENERATED_DIRECTION_CATEGORY, MANAGED_INWARD
     from .models import Property
 
     source_id = getattr(source, "pk", source)
@@ -151,12 +199,7 @@ def claims(source, *, exclude=None, ignore_managed=True):
         if ignore_managed
         else set()
     )
-    mixin = None
     words = synonyms()
-    if _maps_nesting():
-        from evennia_maps.typeclasses import MapsExitMixin
-
-        mixin = MapsExitMixin
     result = {}
     for exit in ObjectDB.objects.filter(
         db_location_id=source_id, db_destination__isnull=False
@@ -170,11 +213,7 @@ def claims(source, *, exclude=None, ignore_managed=True):
             ):
                 continue
             names.append(alias)
-        result[exit.pk] = (
-            triggers(names, words)
-            if mixin is not None and isinstance(exit, mixin)
-            else {value.casefold() for value in names}
-        )
+        result[exit.pk] = exposed(exit, names, words)
     return result
 
 

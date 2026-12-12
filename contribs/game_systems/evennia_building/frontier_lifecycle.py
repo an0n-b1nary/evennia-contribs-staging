@@ -281,7 +281,7 @@ def transaction_frontier_changed(frontier, actor, signals):
 @atomic_objects
 def restore(actor, frontier, *, reason):
     from . import signals
-    from .doors import declared, equivalent
+    from .doors import claims, declared, equivalent, exposed
     from .frontier import _free, direction, public_room
     from .services import _exit_data, _text, audit
 
@@ -312,10 +312,22 @@ def restore(actor, frontier, *, reason):
         for pk, count in additions.items()
     ):
         raise ValidationError("Restoring the frontier would exceed the hard door limit.")
+    returning = {}
     for data in saved["exits"]:
         exit = ObjectDB.objects.filter(pk=data["id"]).first()
         if not exit or not equivalent(_exit_data(exit), {**data, "source": None}):
             raise ValidationError("A preserved route changed; staff repair is required.")
+        # No command may answer two exits in one room, against live exits or
+        # another exit returning in this batch. A managed fallback 'in' is left
+        # to reconcile_inward below.
+        if data["source"] not in returning:
+            returning[data["source"]] = list(claims(data["source"]).values())
+        commands = exposed(exit)
+        if any(commands & found for found in returning[data["source"]]):
+            raise ValidationError(
+                f"A restored exit's name or alias is already in use at room #{data['source']}."
+            )
+        returning[data["source"]].append(commands)
         for endpoint in (data["source"], data["target"]):
             if endpoint not in room_ids:
                 public_room(ObjectDB.objects.filter(pk=endpoint).first())

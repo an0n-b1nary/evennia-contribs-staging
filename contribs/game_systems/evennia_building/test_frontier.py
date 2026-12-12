@@ -1014,6 +1014,43 @@ class TestFrontier(EvenniaCommandTestMixin, EvenniaTest):
         for home in homes:
             self.assertFalse(managed_in(home.entrance))
 
+    def test_restore_refuses_an_in_claimed_while_retired(self):
+        result = self.approve()
+        staff = create_object(
+            STOCK_EXIT,
+            key="in",
+            location=self.room2,
+            destination=self.entry.room,
+            locks="traverse:perm(Builder)",
+        )
+        frontier_lifecycle.archive(self.char1, result, reason="Retire the trail")
+        self.assertIsNone(staff.location)
+        later = create_object(STOCK_EXIT, key="in", location=self.room2, destination=self.room1)
+        with self.assertRaisesMessage(ValidationError, "already in use"):
+            frontier_lifecycle.restore(self.char1, result, reason="Trail returns")
+        self.assertIsNone(staff.location)
+        self.assertEqual(answering_in(self.room2), [later])
+
+    def test_restore_refuses_an_in_claimed_twice_by_returning_exits(self):
+        result = self.approve()
+        staff = [
+            create_object(
+                STOCK_EXIT,
+                key=key,
+                location=self.room2,
+                destination=self.entry.room,
+                locks="traverse:perm(Builder)",
+            )
+            for key in ("in", "gate")
+        ]
+        # A staff duplicate made outside Building: both returning exits answer 'in'.
+        staff[1].aliases.add("in")
+        frontier_lifecycle.archive(self.char1, result, reason="Retire the trail")
+        with self.assertRaisesMessage(ValidationError, "already in use"):
+            frontier_lifecycle.restore(self.char1, result, reason="Trail returns")
+        for exit in staff:
+            self.assertIsNone(exit.location)
+
     def test_frontier_retirement_and_restore_move_a_claimed_in(self):
         result = self.approve()
         staff = create_object(
