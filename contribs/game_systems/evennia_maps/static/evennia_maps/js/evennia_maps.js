@@ -705,21 +705,33 @@
     return Math.max(0.5, Math.min(GLOW_PX[level], cellPx / 4));
   }
 
-  function glowBounds(tile, weight, zoom) {
-    // Drawn just outside the cell, so its inner edge meets the cell's edge
-    // and a live scene's 1px border stays visible inside it.
-    var half = weight / 2 / Math.pow(2, zoom);
+  function outsetBounds(tile, px, zoom) {
+    // The cell's bounds pushed out by px screen pixels on every side.
+    var out = px / Math.pow(2, zoom);
     var bounds = cellBounds(tile);
     return [
-      [bounds[0][0] - half, bounds[0][1] - half],
-      [bounds[1][0] + half, bounds[1][1] + half],
+      [bounds[0][0] - out, bounds[0][1] - out],
+      [bounds[1][0] + out, bounds[1][1] + out],
     ];
   }
 
+  function glowOffset(weight) {
+    // Leaflet rounds path points to whole pixels, so the glow's centre line
+    // goes a whole number of pixels out: far enough that the stroke's inner
+    // edge stays clear of the cell's 1px border on all four sides.
+    return Math.ceil(weight / 2 + 0.5);
+  }
+
+  function glowBounds(tile, weight, zoom) {
+    // Drawn just outside the cell, so a live scene's 1px border stays visible
+    // inside it.
+    return outsetBounds(tile, glowOffset(weight), zoom);
+  }
+
   function casingBounds(tile, weight, zoom) {
-    // A thin dark line just outside the glow, so it stands out on light
-    // terrain as well as on the dark ground.
-    return glowBounds(tile, 2 * weight + CASING_PX, zoom);
+    // A thin dark line against the glow's outer edge, so it stands out on
+    // light terrain as well as on the dark ground.
+    return outsetBounds(tile, glowOffset(weight) + weight / 2 + CASING_PX / 2, zoom);
   }
 
   function nowMarker(tile, renderer, zoom) {
@@ -867,11 +879,14 @@
     groups.heatmap.clearLayers();
     groups.lore.clearLayers();
     groups.hangouts.clearLayers();
+    // Every casing before any glow, so a neighbour's casing never crosses a
+    // glow already drawn.
+    var glows = [];
     tiles.forEach(function (tile) {
-      var glow = nowMarker(tile, nowRenderer, zoom);
-      if (glow) {
-        groups.now.addLayer(glow[0]);
-        groups.now.addLayer(glow[1]);
+      var marker = nowMarker(tile, nowRenderer, zoom);
+      if (marker) {
+        groups.now.addLayer(marker[0]);
+        glows.push(marker[1]);
       }
       var heatmap = heatmapMarker(tile, rpMode);
       if (heatmap) {
@@ -885,6 +900,9 @@
       if (hangout) {
         groups.hangouts.addLayer(hangout);
       }
+    });
+    glows.forEach(function (glow) {
+      groups.now.addLayer(glow);
     });
     return rpMode;
   }
@@ -979,8 +997,13 @@
 
   function renderLegend(box, tiles) {
     // A refresh re-renders the key only when the terrains changed; keep the
-    // player's open/closed choice when it does.
+    // player's open/closed choice when it does, even across a floor with no
+    // terrain rows.
     var previous = box.querySelector("details");
+    if (previous) {
+      box.dataset.open = String(previous.open);
+    }
+    var wasOpen = box.dataset.open ? box.dataset.open === "true" : KEYS_START_OPEN;
     box.textContent = "";
     var rows = terrainRows(tiles);
     box.hidden = !rows.length;
@@ -988,7 +1011,7 @@
       return;
     }
     var details = document.createElement("details");
-    details.open = previous ? previous.open : KEYS_START_OPEN;
+    details.open = wasOpen;
     var summary = document.createElement("summary");
     summary.textContent = "Terrain";
     details.appendChild(summary);
@@ -1443,10 +1466,39 @@
     groupsById[currentPlaneId].addTo(map);
     overlayGroups.now.addTo(map);
     load(currentPlaneId, true).then(function () {
+      closeKeysClearOfLayers();
       inFlight = false;
       lastRefreshAt = Date.now();
       scheduleNext();
     });
+
+    function closeKeysClearOfLayers() {
+      // The screen-size rule above fits the usual floors and terrains. A host
+      // with more of them can still grow the layer control down into the open
+      // keys, so close both once, after the first draw, if they would reach
+      // it. The player's later choice stands.
+      var layersBox = container.querySelector(".leaflet-control-layers");
+      var keyTops = [activityKey.getContainer(), legend.getContainer()]
+        .filter(function (box) {
+          return !box.hidden;
+        })
+        .map(function (box) {
+          return box.getBoundingClientRect().top;
+        });
+      if (
+        layersBox &&
+        keyTops.length &&
+        Math.min.apply(null, keyTops) < layersBox.getBoundingClientRect().bottom + 10
+      ) {
+        container
+          .querySelectorAll(
+            ".evennia-maps-terrain-key details, .evennia-maps-activity-key details"
+          )
+          .forEach(function (details) {
+            details.open = false;
+          });
+      }
+    }
 
     document.addEventListener("visibilitychange", function () {
       if (document.hidden) {
