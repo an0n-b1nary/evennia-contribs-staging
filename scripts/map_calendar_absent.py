@@ -254,15 +254,35 @@ def browse(base, viewer, out):
             observations["layout"] = layout
             overlays = page.locator(".leaflet-control-layers-overlays label").all_inner_texts()
             observations["overlay_controls"] = [text.strip() for text in overlays]
-            assert observations["overlay_controls"] == ["Activity heatmap", "Lore pins", "Hangouts"]
-            for name, selector in (
-                ("Activity heatmap", "path.evennia-maps-heatmap-marker"),
-                ("Lore pins", ".evennia-maps-lore-marker"),
+            assert observations["overlay_controls"] == [
+                "Active now",
+                "Recent activity",
+                "Lore pins",
+                "Hangouts",
+            ]
+            # Recent activity weighs tracked RP hours when the feed has them
+            # (none are tracked here), else scene counts.
+            heated = sum(
+                1
+                for tile in tiles
+                if (
+                    tile["recent_scene_count"]
+                    if tile["recent_rp_seconds"] is None
+                    else tile["recent_rp_seconds"]
+                )
+            )
+            for name, selector, expected in (
+                ("Recent activity", "path.evennia-maps-heatmap-marker", heated),
+                ("Lore pins", ".evennia-maps-lore-marker", None),
             ):
                 page.locator(".leaflet-control-layers-overlays label", has_text=name).locator(
                     "input"
                 ).check()
-                assert page.locator(f"#evennia-maps-live {selector}").count() >= 1, name
+                count = page.locator(f"#evennia-maps-live {selector}").count()
+                if expected is None:
+                    assert count >= 1, name
+                else:
+                    assert count == expected, (name, count, expected)
             page.screenshot(path=str(out / "live-map-overlays.png"))
 
         def panel():

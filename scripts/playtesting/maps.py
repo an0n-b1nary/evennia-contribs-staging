@@ -19,7 +19,12 @@ NARROW = {"width": 390, "height": 844}
 OVERWORLD = "Sandbox Overworld"
 UNDERCROFT = "Sandbox Undercroft"
 INTERIOR = "Consulate Interior"
-OVERLAYS = ("Activity heatmap", "Lore pins", "Hangouts")
+OVERLAYS = ("Active now", "Recent activity", "Lore pins", "Hangouts")
+# Overlays the live map turns on by itself.
+DEFAULT_ON = {"Active now"}
+# Map overlays with pins PINS_JS measures, and the kind it files them under.
+PINNED = {"Recent activity": "heatmap", "Lore pins": "lore", "Hangouts": "hangouts"}
+GARDEN = "Garden Walk"
 # Lore and hangout pins are this many pixels square at a fixed cell corner
 # (PIN_PX in evennia_maps.js).
 PIN_PX = 16
@@ -47,6 +52,50 @@ PINS_JS = """() => {
   return {heatmap: all('path.evennia-maps-heatmap-marker'), lore: all('.evennia-maps-lore-marker'),
           hangouts: all('.evennia-maps-hangout-marker'), portal: all('.evennia-maps-portal-marker')};
 }"""
+
+
+# The Active now glows, with the pane that draws them and their stroke width.
+GLOWS_JS = """() => [...document.querySelectorAll('#evennia-maps-live path.evennia-maps-now')]
+  .map((el) => { const r = el.getBoundingClientRect();
+    return {x: r.left, y: r.top, w: r.width, h: r.height, cls: el.getAttribute('class'),
+            weight: parseFloat(el.getAttribute('stroke-width')),
+            pane: el.closest('.leaflet-pane').className}; })"""
+
+# The elements painted at a point, top first. The glow pane never takes the
+# pointer, so hit testing is switched on for the glows just for this question.
+PAINTED_AT_JS = """([x, y]) => {
+  const pane = document.querySelector('.leaflet-evennia-maps-now-pane');
+  const glows = [...document.querySelectorAll('path.evennia-maps-now')];
+  const tiles = [...document.querySelectorAll('img.evennia-maps-tile')];
+  pane.style.pointerEvents = 'auto';
+  glows.forEach((el) => { el.style.pointerEvents = 'visibleStroke'; });
+  tiles.forEach((el) => { el.style.pointerEvents = 'auto'; });
+  try {
+    return document.elementsFromPoint(x, y).map((el) => el.tagName.toLowerCase() + '.'
+      + (el.getAttribute('class') || '').trim().split(/\\s+/).join('.'));
+  } finally {
+    pane.style.pointerEvents = 'none';
+    glows.forEach((el) => { el.style.pointerEvents = ''; });
+    tiles.forEach((el) => { el.style.pointerEvents = ''; });
+  }
+}"""
+
+SET_HIDDEN_JS = """(hidden) => {
+  Object.defineProperty(document, 'hidden', {configurable: true, get: () => hidden});
+  Object.defineProperty(document, 'visibilityState',
+    {configurable: true, get: () => (hidden ? 'hidden' : 'visible')});
+  document.dispatchEvent(new Event('visibilitychange'));
+}"""
+
+# The tile feed itself, not a room detail under it.
+TILE_FEED = re.compile(r"/api/v1/planes/\d+/tiles/(\?|$)")
+
+
+def heat_weight(tile):
+    """The Recent activity weight: RP seconds when the feed has them, else scenes."""
+    if tile["recent_rp_seconds"] is not None:
+        return tile["recent_rp_seconds"]
+    return tile["recent_scene_count"]
 
 
 def place_cells(cells, box, tiles, label="grid"):
@@ -404,7 +453,7 @@ class MapSuite:
                 tile = feed[name]
                 x0, y0 = left + column * pitch, top + row * pitch
                 centre = (x0 + pitch / 2, y0 + pitch / 2)
-                if tile["recent_scene_count"]:
+                if heat_weight(tile):
                     expected["heatmap"].append(centre)
                 if tile["portals"]:
                     expected["portal"].append(centre)
@@ -436,7 +485,7 @@ class MapSuite:
             self.note(f"overworld_zoom_{label}", zoom)
             self.shot(page, f"live-overworld-zoom-{label}")
         for overlay in OVERLAYS:
-            self.overlay(page, overlay, False)
+            self.overlay(page, overlay, overlay in DEFAULT_ON)
 
     def terrain(self):
         page = self.player
@@ -524,28 +573,28 @@ class MapSuite:
         bases = page.locator(".leaflet-control-layers-base label").all_inner_texts()
         bases = [text.strip() for text in bases]
         assert bases == [UNDERCROFT, OVERWORLD] or bases == [OVERWORLD, UNDERCROFT], bases
-        self.overlay(page, "Activity heatmap", True)
+        self.overlay(page, "Recent activity", True)
         assert page.locator("path.evennia-maps-heatmap-marker").count() == 2
-        self.overlay(page, "Activity heatmap", False)
+        self.overlay(page, "Recent activity", False)
         self.base_layer(page, UNDERCROFT)
         under, _ = self.grid_check(page, self.feed[UNDERCROFT], "undercroft")
         page.locator("#evennia-maps-list-toggle").click()
         listing = page.locator("#evennia-maps-list").inner_text()
         assert "The Cistern" in listing and "Market Row" not in listing, listing
         page.locator("#evennia-maps-list-toggle").click()
-        self.overlay(page, "Activity heatmap", True)
+        self.overlay(page, "Recent activity", True)
         assert page.locator("path.evennia-maps-heatmap-marker").count() == 0
         self.shot(page, "live-undercroft-player")
-        self.overlay(page, "Activity heatmap", False)
+        self.overlay(page, "Recent activity", False)
         self.base_layer(page, OVERWORLD)
         back, self.labelled = self.grid_check(page, self.feed[OVERWORLD], "overworld again")
         page.locator("#evennia-maps-list-toggle").click()
         listing = page.locator("#evennia-maps-list").inner_text()
         assert "Market Row" in listing and "The Cistern" not in listing, listing
         page.locator("#evennia-maps-list-toggle").click()
-        self.overlay(page, "Activity heatmap", True)
+        self.overlay(page, "Recent activity", True)
         assert page.locator("path.evennia-maps-heatmap-marker").count() == 2
-        self.overlay(page, "Activity heatmap", False)
+        self.overlay(page, "Recent activity", False)
         self.note("floors", {"base_layers": bases, "undercroft": under, "overworld": back})
 
     def go_to_links(self, contents):
@@ -679,7 +728,7 @@ class MapSuite:
                 ),
             )
 
-        for overlay, kind in zip(OVERLAYS, ("heatmap", "lore", "hangouts"), strict=True):
+        for overlay, kind in PINNED.items():
             self.overlay(page, overlay, True)
             pins = page.evaluate(PINS_JS)[kind]
             found[overlay] = [
@@ -695,7 +744,7 @@ class MapSuite:
             self.overlay(page, overlay, False)
             assert not page.evaluate(PINS_JS)[kind], f"{overlay} did not clear"
         self.note("overlays", found)
-        heat = {pin["room"]: pin["size"][0] for pin in found["Activity heatmap"]}
+        heat = {pin["room"]: pin["size"][0] for pin in found["Recent activity"]}
         assert set(heat) == {"The Archive", "Market Row"}, heat
         assert heat["The Archive"] > heat["Market Row"], heat
         lore_rooms = {tile["room_name"] for tile in self.feed[OVERWORLD] if tile["has_lore"]}
@@ -752,7 +801,7 @@ class MapSuite:
         assert tile["has_active_scene"] and tile["upcoming_events"], tile
         cell, tooltip = self.labelled["Consulate Hall"]
         assert cell["kind"] == "portal" and cell["active"], cell
-        assert "Scene now" in tooltip and "Event soon" in tooltip, tooltip
+        assert "Live scene" in tooltip and "Event soon" in tooltip, tooltip
         panel = self.open_room(page, self.labelled, "Consulate Hall")
         assert panel["items"].get("Happening now") == ["Kickoff Rehearsal"], panel
         assert any("Sandbox Kickoff" in item for item in panel["items"]["Upcoming events"]), panel
@@ -1055,7 +1104,7 @@ class MapSuite:
         # active colour; opening a second scene shows it on an ordinary tile.
         hall, hall_text = self.labelled["Consulate Hall"]
         assert hall["kind"] == "portal" and hall["active"], hall
-        assert "Scene now" in hall_text, hall_text
+        assert "Live scene" in hall_text, hall_text
         alice = self.host.credentials["alice"]["name"]
         self.session.send("staff", f"tel {alice}=Market Row")
         result = self.session.send("alice", "+scene/open Map acceptance")
@@ -1065,7 +1114,7 @@ class MapSuite:
         labelled = self.label_cells(page)
         market, text = labelled["Market Row"]
         assert market["active"], market
-        assert "Scene now" in text, text
+        assert "Live scene" in text, text
         panel = self.open_room(page, labelled, "Market Row")
         assert "Happening now" in panel["sections"], panel
         self.links_resolve(page, panel["links"])
@@ -1080,6 +1129,246 @@ class MapSuite:
             "active_scene",
             {"consulate_hall": hall, "market_row": market, "tooltip": text, "panel": panel},
         )
+
+    # -- activity --------------------------------------------------------
+
+    def roleplay_in(self, room):
+        """Alice and Bob pose in `room` until both their tracker sessions activate."""
+        for actor in ("alice", "bob"):
+            # Log in first: connecting expects the character's home room.
+            self.session.connect(actor)
+            name = self.host.credentials[actor]["name"]
+            result = self.session.send("staff", f"tel {name}={room}")
+            assert "Traceback" not in result["output"], result
+        for index in range(3):
+            for actor in ("alice", "bob"):
+                result = self.session.send(actor, f"pose keeps the map busy {index}.")
+                assert "Traceback" not in result["output"], result
+
+    def glows(self, page, labelled):
+        """Room name -> the Active now glow drawn around its cell."""
+        centres = {
+            name: (cell["x"] + cell["w"] / 2, cell["y"] + cell["h"] / 2)
+            for name, (cell, _) in labelled.items()
+        }
+        found = {}
+        for glow in page.evaluate(GLOWS_JS):
+            cx, cy = glow["x"] + glow["w"] / 2, glow["y"] + glow["h"] / 2
+            room = min(centres, key=lambda n: (centres[n][0] - cx) ** 2 + (centres[n][1] - cy) ** 2)
+            assert room not in found, ("two glows on one cell", room)
+            found[room] = glow
+        return found
+
+    def activity_key(self, page):
+        box = page.locator(".evennia-maps-activity-key")
+        return box.inner_text() if box.is_visible() else ""
+
+    def active_now(self):
+        bob = self.host.credentials["bob"]["name"]
+        self.session.send("bob", "+unfindable off")
+        self.roleplay_in(GARDEN)
+        page = self.player
+        self.live(page, self.ids[OVERWORLD])
+        feed = {t["room_name"]: t for t in self.tiles(page, self.ids[OVERWORLD])}
+        assert feed[GARDEN]["rp_now"] and not feed[GARDEN]["has_active_scene"], feed[GARDEN]
+        lit = {name for name, tile in feed.items() if tile["rp_now"] or tile["has_active_scene"]}
+        assert lit == {GARDEN, "Consulate Hall"}, lit
+
+        # Layer control and the key: Active now starts on, the rest off.
+        labels = page.locator(".leaflet-control-layers-overlays label")
+        names = [text.strip() for text in labels.all_inner_texts()]
+        assert names == list(OVERLAYS), names
+        checked = [label.locator("input").is_checked() for label in labels.all()]
+        assert checked == [name in DEFAULT_ON for name in OVERLAYS], checked
+        key = self.activity_key(page)
+        assert "Active now:" in key and "Recent activity" not in key, key
+        self.overlay(page, "Recent activity", True)
+        both = self.activity_key(page)
+        assert "hours of roleplay here in the last 90 days" in both, both
+        self.overlay(page, "Active now", False)
+        assert not page.locator("path.evennia-maps-now").count()
+        self.overlay(page, "Recent activity", False)
+        assert self.activity_key(page) == "", "the key shows with no activity layer on"
+        self.overlay(page, "Active now", True)
+
+        labelled = self.label_cells(page)
+        glows = self.glows(page, labelled)
+        assert set(glows) == lit, sorted(glows)
+        garden, garden_tip = labelled[GARDEN]
+        assert garden["kind"] == "sprite", garden
+        # Alice and Bob are both there: two people, the second strength.
+        assert "evennia-maps-now-2" in glows[GARDEN]["cls"], glows[GARDEN]
+        assert "evennia-maps-now-pane" in glows[GARDEN]["pane"], glows[GARDEN]
+        assert "RP happening now" in garden_tip and "2 here" in garden_tip, garden_tip
+        hall, hall_tip = labelled["Consulate Hall"]
+        assert "Live scene" in hall_tip and "RP happening now" not in hall_tip, hall_tip
+        # The glow sits just outside the cell, so the live scene's border
+        # (the portal cell's active stroke) stays visible inside it.
+        assert hall["active"], hall
+        ring = glows["Consulate Hall"]
+        assert ring["w"] > hall["w"] and ring["x"] < hall["x"], (ring, hall)
+
+        # Painted above the sprite tiles: on the stroke, just outside the
+        # Garden's cell, over a neighbouring tile, the glow comes first.
+        weight = glows[GARDEN]["weight"]
+        middle = (garden["x"] + garden["w"] / 2, garden["y"] + garden["h"] / 2)
+        sides = {
+            "west": [garden["x"] - weight / 2, middle[1]],
+            "east": [garden["x"] + garden["w"] + weight / 2, middle[1]],
+            "north": [middle[0], garden["y"] - weight / 2],
+            "south": [middle[0], garden["y"] + garden["h"] + weight / 2],
+        }
+        painted = {side: page.evaluate(PAINTED_AT_JS, point) for side, point in sides.items()}
+        over_tiles = 0
+        for side, stack in painted.items():
+            glow_at = next(i for i, el in enumerate(stack) if "evennia-maps-now" in el)
+            tiles_at = [
+                i
+                for i, el in enumerate(stack)
+                if el.startswith("img.") and "evennia-maps-tile" in el.split(".")
+            ]
+            if tiles_at:
+                over_tiles += 1
+                assert glow_at < min(tiles_at), (side, stack)
+        assert over_tiles, painted
+
+        page.locator("#evennia-maps-list-toggle").click()
+        item = page.locator("#evennia-maps-list li", has_text=GARDEN).inner_text()
+        assert "RP happening now" in item, item
+        page.locator("#evennia-maps-list-toggle").click()
+        self.shot(page, "live-active-now")
+
+        widths = {}
+        for direction, label in (("out", "min"), ("in", "max")):
+            self.zoom_to_limit(page, direction)
+            pitch = self.layout(page, self.feed[OVERWORLD], f"active now zoom {label}")[0][
+                "pitch_px"
+            ]
+            weights = [glow["weight"] for glow in page.evaluate(GLOWS_JS)]
+            assert weights and all(w <= max(0.5, pitch / 4) + 0.01 for w in weights), (
+                label,
+                pitch,
+                weights,
+            )
+            widths[label] = {"pitch_px": pitch, "glow_px": weights}
+            self.shot(page, f"live-active-now-zoom-{label}")
+
+        # One of the two turns unfindable: the glow goes for a player
+        # elsewhere, and stays for staff.
+        result = self.session.send("bob", "+unfindable on")
+        assert "Traceback" not in result["output"], result
+        try:
+            observer = self.open(self.browser, "browser-observer")
+            self.live(observer, self.ids[OVERWORLD])
+            hidden = self.glows(observer, self.label_cells(observer))
+            assert GARDEN not in hidden, sorted(hidden)
+            self.live(self.staff, self.ids[OVERWORLD])
+            staff = self.glows(self.staff, self.label_cells(self.staff))
+            assert GARDEN in staff, sorted(staff)
+        finally:
+            self.session.send("bob", "+unfindable off")
+        self.note(
+            "active_now",
+            {
+                "lit": sorted(lit),
+                "garden": {"cell": garden, "glow": glows[GARDEN], "tooltip": garden_tip},
+                "consulate_hall": {"cell": hall, "glow": ring},
+                "painted_on_stroke": painted,
+                "zoom_widths": widths,
+                "unfindable": {"observer": sorted(hidden), "staff": sorted(staff), "bob": bob},
+            },
+        )
+
+    def refresh(self):
+        self.session.send("bob", "+unfindable off")
+        self.roleplay_in(GARDEN)
+        context_page = self.open(self.browser, "browser-observer")
+        page = context_page
+        requests = []
+        page.on(
+            "request",
+            lambda request: requests.append(request.url) if TILE_FEED.search(request.url) else None,
+        )
+        page.clock.install()
+        self.live(page, self.ids[OVERWORLD])
+        assert len(requests) == 1 and "page_size=500" in requests[0], requests
+        page.clock.pause_at(page.evaluate("Date.now()") + 1000)
+        labelled = self.label_cells(page)
+        assert GARDEN in self.glows(page, labelled)
+
+        def refreshed(action):
+            with page.expect_response(lambda response: TILE_FEED.search(response.url)):
+                action()
+            page.wait_for_timeout(300)
+
+        # The keyboard focus on a room-list button and an open panel both
+        # survive a refresh, and the map doesn't move.
+        page.locator("#evennia-maps-list-toggle").click()
+        page.locator("#evennia-maps-list button", has_text="Harbor Steps").click()
+        title = self.panel_contents(page)["title"]
+        page.locator("#evennia-maps-list button", has_text="Market Row").focus()
+        view = page.evaluate(
+            "document.querySelector('.leaflet-map-pane').style.transform"
+            " + '|' + document.querySelector('img.evennia-maps-tile').style.transform"
+        )
+        # The browser's own first focus may already have refreshed once (more
+        # than five seconds after the load); count from here.
+        page.wait_for_timeout(500)
+        base = len(requests)
+        seen = {"before": base}
+
+        # Bob turns unfindable: the next minute's refresh takes the glow away
+        # without a reload.
+        self.session.send("bob", "+unfindable on")
+        refreshed(lambda: page.clock.run_for(60_000))
+        seen["after one minute"] = len(requests)
+        assert len(requests) == base + 1, (seen, requests)
+        page.wait_for_function(
+            "() => document.querySelectorAll('path.evennia-maps-now').length === 1"
+        )
+        # The open room list redraws with the new data too.
+        item = page.locator("#evennia-maps-list li", has_text=GARDEN).inner_text()
+        assert "RP happening now" not in item, item
+        assert self.panel_contents(page)["title"] == title
+        assert page.evaluate("document.activeElement.textContent").startswith("Market Row")
+        assert view == page.evaluate(
+            "document.querySelector('.leaflet-map-pane').style.transform"
+            " + '|' + document.querySelector('img.evennia-maps-tile').style.transform"
+        )
+
+        # Hidden: nothing for five minutes. Visible again: one request at once.
+        page.evaluate(SET_HIDDEN_JS, True)
+        page.clock.run_for(5 * 60_000)
+        page.wait_for_timeout(300)
+        seen["hidden five minutes"] = len(requests)
+        assert len(requests) == base + 1, (seen, requests)
+        self.session.send("bob", "+unfindable off")
+        refreshed(lambda: page.evaluate(SET_HIDDEN_JS, False))
+        seen["visible again"] = len(requests)
+        assert len(requests) == base + 2, (seen, requests)
+        page.wait_for_function(
+            "() => document.querySelectorAll('path.evennia-maps-now').length === 2"
+        )
+
+        # Focus and visibility together, a while later: one request, the
+        # second event finding the first in flight.
+        page.clock.run_for(6_000)
+        refreshed(
+            lambda: page.evaluate(
+                "() => { window.dispatchEvent(new Event('focus'));"
+                " document.dispatchEvent(new Event('visibilitychange')); }"
+            )
+        )
+        page.wait_for_timeout(500)
+        seen["focus and visible together"] = len(requests)
+        assert len(requests) == base + 3, (seen, requests)
+        # Focus again within a few seconds: nothing.
+        page.evaluate("() => window.dispatchEvent(new Event('focus'))")
+        page.wait_for_timeout(500)
+        seen["focus again at once"] = len(requests)
+        assert len(requests) == base + 3, (seen, requests)
+        self.shot(page, "live-refresh-after")
+        self.note("refresh", {"requests": seen, "panel_title": title})
 
     # -- run ---------------------------------------------------------------
 
@@ -1128,6 +1417,15 @@ class MapSuite:
                     (
                         "§5 player and staff views of private rooms, floors and portals",
                         self.privacy,
+                    ),
+                    (
+                        "§6 Active now glow, tooltips, key, default layers and unfindable",
+                        self.active_now,
+                    ),
+                    (
+                        "§6 refresh without reload: interval, hidden, focus, in-flight, "
+                        "panel, position and focus kept",
+                        self.refresh,
                     ),
                     ("§5 presence follows viewer permissions and +unfindable", self.presence),
                     (
