@@ -15,6 +15,8 @@ from playwright.sync_api import expect, sync_playwright
 
 DESKTOP = {"width": 1440, "height": 900}
 NARROW = {"width": 390, "height": 844}
+# Short windows: a 1366x768 laptop's browser, and a phone held sideways.
+SHORT = {"laptop": {"width": 1366, "height": 657}, "landscape": {"width": 844, "height": 390}}
 
 OVERWORLD = "Sandbox Overworld"
 UNDERCROFT = "Sandbox Undercroft"
@@ -978,10 +980,10 @@ class MapSuite:
         sheet["keys"] = keys
         self.note("narrow", sheet)
 
-    def keys_apart(self, page):
-        """Both map keys are shown and their boxes don't intersect."""
-        boxes = [page.locator(selector).bounding_box() for selector in KEYS]
-        assert all(boxes), boxes
+    def apart(self, page, first, second):
+        """The two elements are shown and their boxes don't intersect."""
+        boxes = [page.locator(selector).bounding_box() for selector in (first, second)]
+        assert all(boxes), (first, second, boxes)
         a, b = boxes
         apart = (
             a["x"] + a["width"] <= b["x"]
@@ -989,11 +991,44 @@ class MapSuite:
             or a["y"] + a["height"] <= b["y"]
             or b["y"] + b["height"] <= a["y"]
         )
-        assert apart, boxes
+        assert apart, (first, second, boxes)
+        return boxes
+
+    def keys_apart(self, page):
+        """Both map keys are shown and their boxes don't intersect."""
+        boxes = self.apart(page, *KEYS)
         opened = [
             page.locator(f"{selector} details").evaluate("node => node.open") for selector in KEYS
         ]
         return {"boxes": boxes, "open": opened}
+
+    def short_windows(self):
+        found = {}
+        for label, viewport in SHORT.items():
+            page = self.open(self.browser, "alice", viewport)
+            self.live(page, self.ids[OVERWORLD])
+            # The keys start closed, so the stack in the lower corner stays
+            # clear of the layer control above it, and every layer is reachable.
+            opened = [page.locator(f"{key} details").evaluate("node => node.open") for key in KEYS]
+            boxes = {key: self.apart(page, ".leaflet-control-layers", key) for key in KEYS}
+            reachable = {}
+            for box in page.locator(".leaflet-control-layers label").all():
+                box.scroll_into_view_if_needed()
+                reachable[box.inner_text().strip()] = box.locator("input").evaluate(
+                    "node => { const r = node.getBoundingClientRect();"
+                    " return document.elementFromPoint(r.left + r.width / 2,"
+                    " r.top + r.height / 2) === node; }"
+                )
+            assert all(reachable.values()), (label, reachable)
+            assert not any(opened), (label, opened)
+            self.shot(page, f"live-short-{label}")
+            found[label] = {
+                "viewport": viewport,
+                "open": opened,
+                "boxes": boxes,
+                "reachable": reachable,
+            }
+        self.note("short_windows", found)
 
     def anonymous(self):
         overworld = self.ids[OVERWORLD]
@@ -1198,15 +1233,22 @@ class MapSuite:
         return box.inner_text() if box.is_visible() else ""
 
     def active_now(self):
-        bob = self.host.credentials["bob"]["name"]
         self.session.send("bob", "+unfindable off")
         self.roleplay_in(GARDEN)
         # Someone simply standing in a room, with no scene or roleplay, never
-        # lights it (D7).
+        # lights it (D7). Sent home whatever happens, so later cases find the
+        # observer where they expect.
         observer = self.host.credentials["browser-observer"]["name"]
         self.session.connect("browser-observer")
-        result = self.session.send("staff", f"tel {observer}={QUIET}")
-        assert "Traceback" not in result["output"], result
+        try:
+            result = self.session.send("staff", f"tel {observer}={QUIET}")
+            assert "Traceback" not in result["output"], result
+            self.active_now_checks(observer)
+        finally:
+            self.session.send("browser-observer", "home")
+
+    def active_now_checks(self, observer):
+        bob = self.host.credentials["bob"]["name"]
         page = self.player
         self.live(page, self.ids[OVERWORLD])
         feed = {t["room_name"]: t for t in self.tiles(page, self.ids[OVERWORLD])}
@@ -1313,7 +1355,6 @@ class MapSuite:
             assert GARDEN in staff, sorted(staff)
         finally:
             self.session.send("bob", "+unfindable off")
-            self.session.send("browser-observer", "home")
         self.note(
             "active_now",
             {
@@ -1329,6 +1370,10 @@ class MapSuite:
     def refresh(self):
         self.session.send("bob", "+unfindable off")
         self.roleplay_in(GARDEN)
+        # Bob turning unfindable must hide the Garden from this viewer, which
+        # holds only if the observer isn't standing in the Garden too.
+        result = self.session.send("browser-observer", "look")
+        assert not result["output"].lstrip().startswith(GARDEN), result["output"]
         context_page = self.open(self.browser, "browser-observer")
         page = context_page
         requests = []
@@ -1463,6 +1508,34 @@ class MapSuite:
         listed = page.locator("#evennia-maps-list").inner_text()
         assert GARDEN in listed and "The Cistern" not in listed, listed
         seen["floor switch"] = {"lit_below": lit_below, "overworld_fetches": after - before}
+
+        # Switching to a floor whose cache has gone stale while a refresh is in
+        # flight: nothing extra is asked at once, and the stale floor is fetched
+        # once when the refresh settles.
+        held.clear()
+        page.route(TILE_FEED, hold_first)
+        # The Undercroft was last fetched a minute ago; 65 s leaves it stale.
+        page.clock.run_for(65_000)
+        for _ in range(50):
+            if held:
+                break
+            page.wait_for_timeout(100)
+        assert held and f"/planes/{overworld}/tiles/" in held[0].request.url, held
+
+        def fetches(plane):
+            return sum(f"/planes/{plane}/tiles/" in url for url in requests)
+
+        below_before = fetches(undercroft)
+        self.base_layer(page, UNDERCROFT)
+        assert fetches(undercroft) == below_before, requests
+        with page.expect_response(lambda response: f"/planes/{undercroft}/tiles/" in response.url):
+            held[0].continue_()
+        page.unroute(TILE_FEED, hold_first)
+        page.wait_for_timeout(500)
+        assert fetches(undercroft) == below_before + 1, requests
+        listed = page.locator("#evennia-maps-list").inner_text()
+        assert "The Cistern" in listed and GARDEN not in listed, listed
+        seen["stale switch in flight"] = {"undercroft_fetches": fetches(undercroft) - below_before}
         self.note("refresh", {"requests": seen, "panel_title": title})
 
     # -- run ---------------------------------------------------------------
@@ -1508,6 +1581,10 @@ class MapSuite:
                     ),
                     ("§4 keyboard room list, panel focus and Escape", self.keyboard),
                     ("§4 narrow bottom sheet, reachability and screenshots", self.narrow),
+                    (
+                        "§4 short windows: the keys stay clear of the layer control",
+                        self.short_windows,
+                    ),
                     ("§5 anonymous redirect and hidden-plane 404s", self.anonymous),
                     (
                         "§5 player and staff views of private rooms, floors and portals",
