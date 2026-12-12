@@ -283,9 +283,9 @@ Scenes and calendar would earn their mounts even if nothing else did:
 and silently drops whichever does not resolve, so without those two includes
 the tile popups would list recent logs and upcoming events as plain text.
 
-**Ten tile overlays, zero overlay settings.** `evennia_maps` knows where
+**Eleven tile overlays, zero overlay settings.** `evennia_maps` knows where
 rooms are and nothing else. Once per map render it sends `collect_tile_overlays`.
-Six contribs each answer for the rooms they know about, from providers they
+Seven contribs each answer for the rooms they know about, from providers they
 connect themselves in their own `AppConfig.ready()`:
 - `evennia_regions`: `primary_region`;
 - `evennia_scenes`: `has_active_scene`, `active_scenes`, `recent_scene_count`
@@ -293,6 +293,8 @@ connect themselves in their own `AppConfig.ready()`:
 - `evennia_lore`: `has_lore`;
 - `evennia_calendar`: `upcoming_events`;
 - `evennia_social`: `present`, who's here;
+- `evennia_building`: `frontier`, a growth room's public metadata, for staff or
+  once building is revealed;
 - `evennia_rptracker`: `rp_now` (roleplay happening now, for the live map's
   "Active now" layer) and `recent_rp_seconds` (hours of roleplay over 90 days,
   for "Recent activity"). The seed records tracked sessions in The Archive

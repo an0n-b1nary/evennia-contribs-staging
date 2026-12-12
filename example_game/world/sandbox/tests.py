@@ -1006,7 +1006,8 @@ class TestMapOverlaySeam(SeededSandboxMixin, EvenniaTest):
 
         if apps.is_installed("evennia_rptracker"):
             # The tracker's live state is process-global and test transactions
-            # reuse primary keys; start every test with none and leave none.
+            # reuse primary keys; start every test with none and restore what
+            # was there.
             from evennia_rptracker import tracker
 
             isolated = mock.patch.dict(tracker._active_sessions, {}, clear=True)
@@ -1147,6 +1148,36 @@ class TestMapOverlaySeam(SeededSandboxMixin, EvenniaTest):
         self.assertEqual(
             self._overlays(staff=True)["recent_rp_seconds"],
             {archive: 10800, market: 3600, overlook: 3600},
+        )
+
+    def test_reseeding_replaces_the_rp_sessions_rather_than_adding_to_them(self):
+        from django.apps import apps
+        from django.core.management import call_command
+
+        if not apps.is_installed("evennia_rptracker"):
+            self.skipTest("the tracker is not installed")
+        from evennia_maps.models import RoomTile
+        from evennia_rptracker.models import RPSession
+        from world.sandbox import content
+
+        call_command("seed_sandbox", verbosity=0)
+        sessions = RPSession.objects.filter(character_name__in=content.SCENE_SPEAKERS)
+        self.assertEqual(sessions.count(), len(content.RP_SESSIONS))
+        self.assertFalse(RPSession.objects.filter(character__isnull=True).exists())
+        self.assertEqual(
+            set(sessions.values_list("xp_awarded", "xp_week")),
+            {(True, content.RP_SESSION_XP_WEEK)},
+        )
+        # The rooms are recreated, so read their ids again.
+        rooms = dict(
+            RoomTile.objects.filter(plane__name=content.PLANE_NAME).values_list(
+                "room_name", "room_id"
+            )
+        )
+        self.room_ids = list(rooms.values())
+        self.assertEqual(
+            self._overlays()["recent_rp_seconds"],
+            {rooms["The Archive"]: 10800, rooms["Market Row"]: 3600},
         )
 
     @override_settings(ROOT_URLCONF=__name__)
