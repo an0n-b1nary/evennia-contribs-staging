@@ -18,6 +18,21 @@ class EvenniaRptrackerConfig(AppConfig):
 
         from evennia_rptracker import signals  # noqa: F401 — registers signal objects
 
+        # --- maps: offer the RP-now and recent-activity tile overlays ---
+        maps_label = getattr(settings, "RPTRACKER_MAPS_APP_LABEL", "evennia_maps")
+        if apps.is_installed(maps_label) or any(
+            cfg.label == maps_label for cfg in apps.get_app_configs()
+        ):
+            # Imported inside the branch so a game without the map never
+            # imports evennia_maps; dispatch_uid keeps a reloaded module from
+            # registering the receiver twice.
+            from evennia_maps.signals import collect_tile_overlays
+            from evennia_rptracker.integrations import maps as maps_overlays
+
+            collect_tile_overlays.connect(
+                maps_overlays.provide, dispatch_uid="evennia_rptracker.tile_overlays"
+            )
+
         label = getattr(settings, "RPTRACKER_SCENES_APP_LABEL", "evennia_scenes")
         if apps.is_installed(label) or any(cfg.label == label for cfg in apps.get_app_configs()):
             from evennia_links import connect_soft_ref_cleanup

@@ -505,6 +505,47 @@ def get_session_state(character_id):
     return dict(state)
 
 
+def recent_posers(room_ids, window, *, now=None):
+    """Who has posed recently in each room, from in-memory state only.
+
+    Read by the map's "RP happening now" overlay. No query and no change to
+    the state: each entry is copied once, and an entry missing any field
+    is skipped. Only activated sessions count; a pending entry has no
+    session row, so the flagged and private-scene rules couldn't apply to it.
+
+    The web server runs in the Evennia Server process, so a web request
+    reads the same dict the pose hook writes. A web server in another
+    process sees nothing here.
+
+    Args:
+        room_ids: Room pks to answer for.
+        window (float): Seconds; a pose exactly ``window`` ago still counts.
+        now (float, optional): Unix time; defaults to the current time.
+
+    Returns:
+        dict: ``{room_id: {character_id: session_id}}``; rooms with no
+        recent poser are absent.
+    """
+    now = time.time() if now is None else now
+    wanted = set(room_ids or ())
+    found = {}
+    if not wanted:
+        return found
+    # list() takes the items in one step, so a pose on the reactor thread
+    # can't change the dict's size mid-iteration.
+    for char_id, state in list(_active_sessions.items()):
+        state = dict(state)
+        if state.get("status") != "active" or not state.get("session_id"):
+            continue
+        room_id = state.get("room_id")
+        last_pose_at = state.get("last_pose_at")
+        if room_id not in wanted or last_pose_at is None:
+            continue
+        if now - last_pose_at <= window:
+            found.setdefault(room_id, {})[char_id] = state["session_id"]
+    return found
+
+
 # ---------------------------------------------------------------------------
 # Idle check
 # ---------------------------------------------------------------------------
