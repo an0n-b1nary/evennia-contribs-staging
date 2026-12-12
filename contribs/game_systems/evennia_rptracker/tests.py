@@ -416,6 +416,11 @@ def _queried_visibility(room, viewer=None):
     return None
 
 
+def hides_hidden_rooms(room, viewer=None):
+    """A LINKS_ROOM_VISIBILITY policy hiding rooms whose name starts "Hidden"."""
+    return False if room.key.startswith("Hidden") else None
+
+
 @skipUnless(apps.is_installed("evennia_social"), "findability is recorded from Social")
 class TestFindabilityRecording(EvenniaTest):
     """Sessions record whether their people were findable while they ran."""
@@ -456,6 +461,15 @@ class TestFindabilityRecording(EvenniaTest):
         self.assertIs(session.findable, True)
         self.assertIs(self._partner(session).findable, True)
         self.assertIsNotNone(session.last_activity_at)
+
+    @override_settings(LINKS_ROOM_VISIBILITY="evennia_rptracker.tests.hides_hidden_rooms")
+    def test_a_room_hidden_from_the_public_records_unfindable(self):
+        # Even if the room is published later, this session never counts.
+        self.room1.key = "Hidden study"
+        self._pose(2)
+        session = self._session()
+        self.assertIs(session.findable, False)
+        self.assertIs(self._partner(session).findable, False)
 
     def test_unfindable_is_written_through_before_the_batch_flush(self):
         self._pose(2)

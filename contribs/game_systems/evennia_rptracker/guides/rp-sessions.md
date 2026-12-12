@@ -29,7 +29,7 @@ There's no weekly number of scenes to hit and no vote to collect. Every session 
 
 If your game has a live map, it can show where roleplay is happening now and where it has happened lately, never who is playing. A room shows roleplay happening now once two characters there have each posed a couple of times and are still posing. Its recent activity grows with the hours played there.
 
-Only sessions where you were findable count. While you're `+unfindable`, your roleplay doesn't light a room for other players or add to its recent activity, and a session stays off for good once you've been unfindable during it. Roleplay in a private scene, and flagged sessions, stay off the map too. Staff see all of it.
+Only sessions where you were findable count. While you're `+unfindable`, your roleplay doesn't light a room for other players. A session you were unfindable during never adds to a room's recent activity, even after you turn findable again. Roleplay in a private scene, and flagged sessions, stay off the map too. Staff see all of it.
 
 ## In-character channels
 

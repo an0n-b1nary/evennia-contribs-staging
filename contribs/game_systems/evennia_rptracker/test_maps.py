@@ -141,7 +141,6 @@ class TestRPNow(OverlayTestBase):
     def test_one_poser_is_not_enough(self):
         self._posing(self.char1)
         self.assertEqual(self._rp_now(), {})
-        self.assertEqual(self._rp_now(staff=True), {})
 
     def test_an_unfindable_poser_hides_it_from_players_not_staff(self):
         self._posing(self.char1)
@@ -178,52 +177,18 @@ class TestRPNow(OverlayTestBase):
         self._posing(self.char2, ago=61)
         self.assertEqual(self._rp_now(), {})
 
-    def test_an_open_session_with_an_old_pose_is_not_now(self):
-        self._posing(self.char1)
-        self._posing(self.char2, ago=20 * 60)
-        self.assertEqual(self._rp_now(staff=True), {})
-
-    def test_pending_states_are_ignored(self):
-        self._posing(self.char1)
-        tracker._active_sessions[self.char2.pk] = tracker._make_pending_state(self.room1.pk, set())
-        tracker._active_sessions[self.char2.pk]["last_pose_at"] = _NOW
-        self.assertEqual(self._rp_now(staff=True), {})
-
-    def test_someone_who_walked_away_is_not_counted(self):
-        self._posing(self.char1)
-        self._posing(self.char2)
-        self.char2.location = self.room2
-        self.assertEqual(self._rp_now(staff=True), {})
-
-    def test_a_state_whose_row_is_gone_is_ignored(self):
-        self._posing(self.char1)
-        self._posing(self.char2).delete()
-        self.assertEqual(self._rp_now(staff=True), {})
-
-    def test_a_stale_state_naming_someone_elses_session_is_ignored(self):
-        # Test transactions reuse primary keys, so a state left behind can
-        # name a session id that now belongs to another character.
-        self._posing(self.char1)
-        foreign = self._row(self.char3, self.room1)
-        tracker._active_sessions[self.char2.pk] = {
-            **tracker._active_sessions[self.char1.pk],
-            "session_id": foreign.pk,
-        }
-        self.assertEqual(self._rp_now(staff=True), {})
-
-    def test_a_stale_state_naming_another_rooms_session_is_ignored(self):
-        self._posing(self.char1)
-        elsewhere = self._row(self.char2, self.room2)
-        tracker._active_sessions[self.char2.pk] = {
-            **tracker._active_sessions[self.char1.pk],
-            "session_id": elsewhere.pk,
-        }
-        self.assertEqual(self._rp_now(staff=True), {})
-
-    def test_a_flagged_session_counts_for_staff_only(self):
+    def test_a_flagged_session_is_hidden_from_players(self):
         self._posing(self.char1)
         self._posing(self.char2, status=RPSession.Status.FLAGGED)
         self.assertEqual(self._rp_now(), {})
+
+    @override_settings(LINKS_ROOM_VISIBILITY="evennia_rptracker.tests.hides_hidden_rooms")
+    def test_a_room_the_policy_hides_stays_dark_for_players(self):
+        self.room1.key = "Hidden study"
+        self._posing(self.char1)
+        self._posing(self.char2)
+        self.assertEqual(self._rp_now(), {})
+        self.assertEqual(self._rp_now(viewer=self.char3), {})
         self.assertEqual(self._rp_now(staff=True), {self.room1.pk: True})
 
     def test_only_the_requested_rooms_are_answered(self):
@@ -267,6 +232,61 @@ class TestRPNow(OverlayTestBase):
         self.assertEqual(tracker._active_sessions, before)
         for query in captured.captured_queries:
             self.assertTrue(query["sql"].lstrip().upper().startswith("SELECT"), query["sql"])
+
+
+class TestRPNowStaff(OverlayTestBase):
+    """Staff's rp_now needs no presence rules, so these run without Social too."""
+
+    def test_one_poser_is_not_enough(self):
+        self._posing(self.char1)
+        self.assertEqual(self._rp_now(staff=True), {})
+
+    def test_an_open_session_with_an_old_pose_is_not_now(self):
+        self._posing(self.char1)
+        self._posing(self.char2, ago=20 * 60)
+        self.assertEqual(self._rp_now(staff=True), {})
+
+    def test_pending_states_are_ignored(self):
+        self._posing(self.char1)
+        tracker._active_sessions[self.char2.pk] = tracker._make_pending_state(self.room1.pk, set())
+        tracker._active_sessions[self.char2.pk]["last_pose_at"] = _NOW
+        self.assertEqual(self._rp_now(staff=True), {})
+
+    def test_someone_who_walked_away_is_not_counted(self):
+        self._posing(self.char1)
+        self._posing(self.char2)
+        self.char2.location = self.room2
+        self.assertEqual(self._rp_now(staff=True), {})
+
+    def test_a_state_whose_row_is_gone_is_ignored(self):
+        self._posing(self.char1)
+        self._posing(self.char2).delete()
+        self.assertEqual(self._rp_now(staff=True), {})
+
+    def test_a_stale_state_naming_someone_elses_session_is_ignored(self):
+        # Test transactions reuse primary keys, so a state left behind can
+        # name a session id that now belongs to another character.
+        self._posing(self.char1)
+        foreign = self._row(self.char3, self.room1)
+        tracker._active_sessions[self.char2.pk] = {
+            **tracker._active_sessions[self.char1.pk],
+            "session_id": foreign.pk,
+        }
+        self.assertEqual(self._rp_now(staff=True), {})
+
+    def test_a_stale_state_naming_another_rooms_session_is_ignored(self):
+        self._posing(self.char1)
+        elsewhere = self._row(self.char2, self.room2)
+        tracker._active_sessions[self.char2.pk] = {
+            **tracker._active_sessions[self.char1.pk],
+            "session_id": elsewhere.pk,
+        }
+        self.assertEqual(self._rp_now(staff=True), {})
+
+    def test_a_flagged_session_counts_for_staff(self):
+        self._posing(self.char1)
+        self._posing(self.char2, status=RPSession.Status.FLAGGED)
+        self.assertEqual(self._rp_now(staff=True), {self.room1.pk: True})
 
     def test_without_social_players_see_no_tracked_rp(self):
         self._posing(self.char1)
