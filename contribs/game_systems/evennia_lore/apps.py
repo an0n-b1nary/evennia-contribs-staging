@@ -14,6 +14,10 @@ class LoreConfig(AppConfig):
     verbose_name = "Evennia Lore"
 
     def ready(self):
+        from .integrations import topics
+
+        topics.register()
+
         from django.apps import apps
         from django.conf import settings
 

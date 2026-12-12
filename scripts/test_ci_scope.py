@@ -214,14 +214,14 @@ class NoticeUpgradeSelectionTests(unittest.TestCase):
     def test_migration_selects_its_source_and_the_pre_foundation_fixture(self):
         self.assertEqual(
             self.select("contribs/game_systems/evennia_calendar/migrations/0010_notice.py"),
-            ["calendar", "pre-foundation"],
+            ["topics", "calendar", "pre-foundation"],
         )
 
     def test_dependency_changes_select_affected_sources(self):
         self.assertEqual(self.select("contribs/game_systems/evennia_posing/signals.py"), ["social"])
         self.assertEqual(
             self.select("contribs/game_systems/evennia_plots/models.py"),
-            ["resources", "plots", "lore", "pre-foundation"],
+            ["topics", "resources", "plots", "lore", "pre-foundation"],
         )
 
     def test_runner_and_fixture_select_the_profiles_that_read_them(self):
@@ -384,6 +384,7 @@ class WorkflowAgreementTests(unittest.TestCase):
                 "Minimal independent Plots source",
                 "Minimal independent XP source",
                 "Resources Inbox with Plots physically absent",
+                "Minimal Topics provider profiles",
             ],
         )
         for index, (name, step) in enumerate(steps):

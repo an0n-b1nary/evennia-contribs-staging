@@ -9,6 +9,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-11
+
+- Provide canonical Calendar tag topics and direct scene and Board post links.
+
 ## 0.6.2 — 2026-11-25
 
 ### Fixed

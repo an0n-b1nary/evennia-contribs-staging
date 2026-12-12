@@ -384,13 +384,16 @@ class CalendarEvent(models.Model):
         Returns:
             The newly created CalendarEvent instance.
         """
-        return cls.objects.create(
-            creator=creator,
-            creator_name=creator.key if creator else "",
-            title=title,
-            scheduled_time=scheduled_time,
-            **kwargs,
-        )
+        from evennia_links.topics import topic_automation
+
+        with topic_automation(cls, enabled=creator is None):
+            return cls.objects.create(
+                creator=creator,
+                creator_name=creator.key if creator else "",
+                title=title,
+                scheduled_time=scheduled_time,
+                **kwargs,
+            )
 
     # ------------------------------------------------------------------
     # Status helpers

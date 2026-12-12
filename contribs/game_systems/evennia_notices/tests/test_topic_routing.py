@@ -1,0 +1,297 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
+"""Real installed producers, occurrence arbitration, and live visibility."""
+
+from itertools import product
+from unittest.mock import patch
+
+from django.apps import apps
+from django.test import override_settings
+from evennia.utils.test_resources import EvenniaTest
+
+from evennia_links.notices import NoticeContext
+from evennia_links.topics import catalog, make_topic
+from evennia_notices.models import TopicItemReceipt, TopicOccurrenceReceipt, TopicOutbox
+from evennia_notices.services import project, set_preference
+from evennia_notices.topics import change_follow, drain
+
+REGISTRY = {
+    "topics": "evennia_notices.topics.TopicsSource",
+    "plots": "evennia_plots.integrations.notices.PlotNoticeSource",
+}
+
+
+@override_settings(LINKS_NOTICE_SOURCES=REGISTRY)
+class TopicRoutingTests(EvenniaTest):
+    def setUp(self):
+        super().setUp()
+        self.account.characters.add(self.char1)
+        self.account2.characters.add(self.char2)
+        self.context = NoticeContext(self.account, self.char1)
+
+    def require(self, *labels):
+        for label in labels:
+            if not apps.is_installed(f"evennia_{label}"):
+                self.skipTest(f"Requires {label}")
+
+    def test_lore_major_promotion_and_public_metadata_only(self):
+        self.require("lore")
+        from evennia_lore.models import LoreEntry, LoreTag
+
+        tag = LoreTag.objects.create(name="Summer", is_major=True)
+        another = LoreTag.objects.create(name="SUMMER", is_major=False)
+        key = make_topic("tag", "summer").key
+        self.assertIn(key, catalog())
+        change_follow(self.context, key)
+        item = LoreEntry.create_entry(
+            "Known title",
+            self.char2,
+            body="Secret words",
+            summary="Known teaser",
+            privacy=LoreEntry.Privacy.RESTRICTED,
+        )
+        another.entries.add(item)
+        drain(self.char1)
+        self.assertFalse(TopicOutbox.objects.exists())
+        another.is_major = True
+        another.save(update_fields=["is_major"])
+        drain(self.char1)
+        alerts = project(self.context)
+        self.assertEqual(len(alerts), 1)
+        self.assertIn("Known teaser", alerts[0].text)
+        self.assertNotIn("Secret words", alerts[0].text)
+        item.tags.add(tag)
+        drain(self.char1)
+        self.assertEqual(TopicItemReceipt.objects.count(), 1)
+        self.assertEqual(len(project(self.context)), 1)
+        item.archive()
+        self.assertFalse(project(self.context))
+
+    def test_stopped_generation_cannot_replay(self):
+        self.require("calendar")
+        from django.utils import timezone
+
+        from evennia_calendar.models import CalendarEvent, EventTag
+
+        topic = EventTag.objects.create(name="Summer")
+        key = make_topic("tag", topic.name).key
+        change_follow(self.context, key)
+        event = CalendarEvent.create_event(self.char2, "A fresh event", timezone.now())
+        event.tags.add(topic)
+        self.assertEqual(TopicOutbox.objects.count(), 1)
+        change_follow(self.context, key, stop=True)
+        change_follow(self.context, key)
+        drain(self.char1)
+        self.assertFalse(project(self.context))
+        event.tags.remove(topic)
+        event.tags.add(topic)
+        drain(self.char1)
+        self.assertEqual(len(project(self.context)), 1)
+
+    def test_preference_matrix_selects_one_native_group(self):
+        self.require("plots", "scenes")
+        from evennia_plots.follows import change_follow as follow_plot
+        from evennia_plots.models import PlotTag, PlotThread, ScenePlotLink
+        from evennia_scenes.models import Scene
+
+        tag = PlotTag.objects.create(name="Summer", is_major=True)
+        key = make_topic("tag", tag.name).key
+        plot = PlotThread.create_thread("The summer plot", self.char2)
+        plot.activate()
+        plot.tags.add(tag)
+        follow_plot(plot, self.char1)
+        change_follow(self.context, key)
+        rank = {"off": 0, "summary": 1, "immediate": 2}
+        for plot_mode, topic_mode in product(rank, repeat=2):
+            with self.subTest(plots=plot_mode, topics=topic_mode):
+                set_preference(self.context, "plots", plot_mode)
+                set_preference(self.context, "topics", topic_mode)
+                scene = Scene.objects.create(title=f"{plot_mode}/{topic_mode}", creator=self.char2)
+                ScenePlotLink.create_link(scene, plot, linked_by=self.char2)
+                drain(self.char1)
+                receipt = TopicOccurrenceReceipt.objects.latest("pk")
+                expected = (
+                    "topics"
+                    if rank[topic_mode] > rank[plot_mode]
+                    else "plots"
+                    if rank[plot_mode]
+                    else None
+                )
+                self.assertEqual(receipt.grants.get(str(self.account.pk)), expected)
+                self.assertEqual(
+                    sum(bool(side) for side in (receipt.plots_id, receipt.topics_id)),
+                    int(expected is not None),
+                )
+
+    def test_stage_rollback_removes_outbox(self):
+        self.require("calendar")
+        from django.utils import timezone
+
+        from evennia_calendar.models import CalendarEvent, EventTag
+
+        tag = EventTag.objects.create(name="Summer")
+        change_follow(self.context, make_topic("tag", tag.name).key)
+        event = CalendarEvent.create_event(self.char2, "Rolled back", timezone.now())
+        with (
+            patch("evennia_notices.topics.TopicEvidence.objects.using", side_effect=RuntimeError),
+            self.assertRaises(RuntimeError),
+        ):
+            event.tags.add(tag)
+        self.assertFalse(event.tags.exists())
+        self.assertFalse(TopicOutbox.objects.exists())
+
+    def test_region_namespace_collision_is_lore_only(self):
+        self.require("lore", "regions")
+        from evennia_lore.models import LoreEntry, LoreRegionLink, LoreTag
+        from evennia_regions.models import Region
+
+        tag = LoreTag.objects.create(name="Coast", is_major=True)
+        region = Region.create_region("Coast", self.char2)
+        change_follow(self.context, make_topic("region", region.name).key)
+        item = LoreEntry.create_entry("Region example", self.char2)
+        item.tags.add(tag)
+        drain(self.char1)
+        self.assertFalse(TopicOutbox.objects.exists())
+        LoreRegionLink.create_link(item, region.pk, linked_by=self.char2)
+        drain(self.char1)
+        self.assertEqual(len(project(self.context)), 1)
+        region.archive()
+        self.assertFalse(project(self.context))
+
+    def test_plots_alone_discover_major_tags(self):
+        self.require("plots")
+        from evennia_plots.models import PlotTag, PlotThread
+
+        major = PlotTag.objects.create(name="Coast", is_major=True)
+        minor = PlotTag.objects.create(name="Moor", is_major=False)
+        key = make_topic("tag", major.name).key
+        self.assertIn(key, catalog())
+        self.assertNotIn(make_topic("tag", minor.name).key, catalog())
+        change_follow(self.context, key)
+        plot = PlotThread.create_thread("Local plot", self.char2, privacy="private")
+        plot.tags.add(major)
+        drain(self.char1)
+        self.assertFalse(TopicOutbox.objects.exists())
+        plot.edit(self.char2, privacy="invite_only")
+        drain(self.char1)
+        self.assertEqual(len(project(self.context)), 1)
+
+    def test_calendar_scene_direct_link_and_privacy(self):
+        self.require("calendar", "scenes")
+        from django.utils import timezone
+
+        from evennia_calendar.models import CalendarEvent, EventTag, SceneCalendarLink
+        from evennia_scenes.models import Scene
+
+        tag = EventTag.objects.create(name="Coast")
+        event = CalendarEvent.create_event(self.char2, "Local event", timezone.now())
+        event.tags.add(tag)
+        change_follow(self.context, make_topic("tag", tag.name).key)
+        scene = Scene.objects.create(
+            title="Private witness",
+            creator=self.char2,
+            privacy=Scene.Privacy.VIEW_PRIVATE,
+        )
+        with patch("evennia_scenes.commands._is_staff", return_value=False):
+            SceneCalendarLink.create_link(event, scene.pk, linked_by=self.char2)
+            drain(self.char1)
+            self.assertFalse(project(self.context))
+            scene.privacy = Scene.Privacy.PUBLIC
+            scene.save(update_fields=["privacy"])
+            drain(self.char1)
+            self.assertIn("Private witness", project(self.context)[0].text)
+            scene.archive()
+            self.assertFalse(project(self.context))
+
+    @override_settings(BOARDS_CALENDAR_APP_LABEL="evennia_calendar")
+    def test_calendar_boards_direct_link_and_post_archive(self):
+        self.require("calendar", "boards")
+        from django.utils import timezone
+
+        from evennia_boards.models import Board, Post, PostCalendarLink
+        from evennia_calendar.models import CalendarEvent, EventTag
+
+        tag = EventTag.objects.create(name="Coast")
+        event = CalendarEvent.create_event(self.char2, "Local event", timezone.now())
+        event.tags.add(tag)
+        change_follow(self.context, make_topic("tag", tag.name).key)
+        post = Post.create_post(
+            Board.objects.create(name="Topic board"), self.char2, "Public post", ""
+        )
+        PostCalendarLink.create_link(post, event.pk, linked_by=self.char2)
+        drain(self.char1)
+        self.assertIn("Public post", project(self.context)[0].text)
+        post.archive()
+        self.assertFalse(project(self.context))
+
+    def test_shared_character_accounts_see_only_their_winning_projection(self):
+        self.require("plots", "scenes")
+        from evennia_notices.services import mutate
+        from evennia_plots.follows import change_follow as follow_plot
+        from evennia_plots.models import PlotTag, PlotThread, ScenePlotLink
+        from evennia_scenes.models import Scene
+
+        self.account2.characters.add(self.char1)
+        alternate = NoticeContext(self.account2, self.char1)
+        tag = PlotTag.objects.create(name="Shared", is_major=True)
+        plot = PlotThread.create_thread("Shared plot", self.char2)
+        plot.activate()
+        plot.tags.add(tag)
+        follow_plot(plot, self.char1)
+        change_follow(self.context, make_topic("tag", tag.name).key)
+        set_preference(self.context, "plots", "immediate")
+        set_preference(alternate, "topics", "immediate")
+        scene = Scene.objects.create(title="Shared scene", creator=self.char2)
+        ScenePlotLink.create_link(scene, plot, linked_by=self.char2)
+        drain(self.char1)
+        self.assertEqual([item.notice.source for item in project(self.context)], ["plots"])
+        self.assertEqual([item.notice.source for item in project(alternate)], ["topics"])
+        self.assertEqual(TopicOccurrenceReceipt.objects.count(), 1)
+        topic = project(alternate)[0]
+        mutate(alternate, topic.notice.public_ref, "clear")
+        self.assertFalse(project(self.context, status="unread"))
+        self.assertFalse(project(alternate, status="unread"))
+
+    def test_actorless_calendar_requires_factory_provenance(self):
+        self.require("calendar")
+        from django.utils import timezone
+
+        from evennia_calendar.models import CalendarEvent, EventTag
+
+        tag = EventTag.objects.create(name="Feed")
+        change_follow(self.context, make_topic("tag", tag.name).key)
+        imported = CalendarEvent.objects.create(
+            title="Ambiguous origin", scheduled_time=timezone.now()
+        )
+        attested = CalendarEvent.create_event(None, "Scheduled feed", timezone.now())
+        imported.tags.add(tag)
+        attested.tags.add(tag)
+        drain(self.char1)
+        self.assertEqual(len(project(self.context)), 1)
+        self.assertIn("Scheduled feed", project(self.context)[0].text)
+
+    def test_pruned_history_retains_lifetime_claim(self):
+        self.require("lore")
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from evennia_lore.models import LoreEntry, LoreTag
+        from evennia_notices.models import DeliveryReceipt
+        from evennia_notices.services import maintain, mutate
+
+        tag = LoreTag.objects.create(name="Prune", is_major=True)
+        change_follow(self.context, make_topic("tag", tag.name).key)
+        item = LoreEntry.create_entry("Retained claim", self.char2)
+        item.tags.add(tag)
+        drain(self.char1)
+        mutate(self.context, project(self.context)[0].notice.public_ref, "clear")
+        maintain(timezone.now() + timedelta(days=60))
+        self.assertEqual(TopicItemReceipt.objects.count(), 1)
+        self.assertFalse(TopicOutbox.objects.exists())
+        self.assertFalse(DeliveryReceipt.objects.get(source="topics").stored_event_id)
+        item.tags.remove(tag)
+        item.tags.add(tag)
+        drain(self.char1)
+        self.assertEqual(DeliveryReceipt.objects.filter(source="topics").count(), 1)
+        self.assertFalse(project(self.context))

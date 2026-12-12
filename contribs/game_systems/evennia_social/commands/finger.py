@@ -253,6 +253,18 @@ class CmdFinger(StrictSwitchMixin, MuxCommand):
         right = pad - left
         lines.append(f"|w+{'=' * left}{header}{'=' * right}+|n")
 
+        from django.apps import apps
+        from django.conf import settings
+
+        from evennia_links.topics import catalog, make_topic, topic_address, topic_command
+
+        enabled = (
+            apps.is_installed("evennia_notices")
+            and getattr(settings, "NOTICES_ENABLED", True)
+            and getattr(settings, "NOTICES_TOPICS_ENABLED", True)
+            and "topics" in getattr(settings, "LINKS_NOTICE_SOURCES", {})
+        )
+        available = catalog(viewer._state.db) if enabled else {}
         for name in sorted(themes.keys()):
             meta = themes[name]
             is_public = meta.get("public", False)
@@ -264,6 +276,17 @@ class CmdFinger(StrictSwitchMixin, MuxCommand):
 
             visibility = "public" if is_public else "private"
             lines.append(f" |w{name}|n ({visibility})")
+            try:
+                topic = available.get(make_topic("tag", name).key)
+            except ValueError:
+                topic = None
+            if topic:
+                command = topic_command(topic)
+                if command:
+                    lines.append(f"   |lc{command}|ltFollow this topic|le")
+                else:
+                    address = topic_address(topic).replace("|", "||")
+                    lines.append(f"   Follow with +follow {address}")
             if detail:
                 lines.append(f'   "{detail}"')
             else:

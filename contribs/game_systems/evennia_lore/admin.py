@@ -3,6 +3,7 @@
 from django import forms
 from django.contrib import admin
 
+from evennia_links.topic_writers import TopicWriterAdmin
 from evennia_lore import layers
 from evennia_lore.models import (
     LoreAcquisition,
@@ -18,7 +19,7 @@ from evennia_lore.models import (
 
 
 @admin.register(LoreTag)
-class LoreTagAdmin(admin.ModelAdmin):
+class LoreTagAdmin(TopicWriterAdmin, admin.ModelAdmin):
     list_display = ["name", "is_major", "created_by_name", "created_at"]  # noqa: RUF012
     list_filter = ["is_major"]  # noqa: RUF012
     search_fields = ["name"]  # noqa: RUF012
@@ -77,7 +78,7 @@ class LoreEntryAdminForm(forms.ModelForm):
 
 
 @admin.register(LoreEntry)
-class LoreEntryAdmin(admin.ModelAdmin):
+class LoreEntryAdmin(TopicWriterAdmin, admin.ModelAdmin):
     form = LoreEntryAdminForm
     list_display = [  # noqa: RUF012
         "entry_number",

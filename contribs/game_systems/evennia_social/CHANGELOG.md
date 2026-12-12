@@ -4,6 +4,10 @@ All notable changes to `evennia_social` are documented here.
 
 ## [Unreleased]
 
+## [0.11.3] - 2026-12-11
+
+- Offer a private topic enrollment from a matching visible profile theme.
+
 ## 0.11.2 — 2026-11-18
 
 - Route offline playable-character pages through the optional Inbox, with generic

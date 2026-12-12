@@ -147,13 +147,13 @@ def _witnesses(subscription, posts, *, policy=None):
             yield row, event
 
 
-def _route_witness(account, subscription, scopes, *, policy, off, fresh_post):
+def _route_witness(account, subscription, scopes, *, policy, off, fresh_post, nowait=False):
     floor = max(subscription.inbox_start_post_id or 0, subscription.inbox_witness_post_id or 0)
     for scope in sorted(scopes, key=lambda scope: scope[1], reverse=True):
         posts = _eligible_posts(account, subscription, scope, floor=floor)
         for row, event in _witnesses(subscription, posts, policy=None if off else policy):
             witness = (
-                posts.select_for_update()
+                posts.select_for_update(nowait=nowait)
                 .filter(pk=row[0])
                 .order_by()
                 .values_list(*POST_FIELDS)
@@ -177,7 +177,7 @@ def _route_witness(account, subscription, scopes, *, policy, off, fresh_post):
     return None
 
 
-def _prepare_locked(account, *, board_id=None, fresh_post=None):
+def _prepare_locked(account, *, board_id=None, fresh_post=None, nowait=False):
     from evennia_notices.services import effective_mode
 
     off = effective_mode(account, SOURCE) == "off"
@@ -192,7 +192,13 @@ def _prepare_locked(account, *, board_id=None, fresh_post=None):
         key = str(subscription.pk)
         older = [claim.ranges[key] for claim in pending if key in claim.ranges]
         witness = _route_witness(
-            account, subscription, [current, *older], policy=policy, off=off, fresh_post=fresh_post
+            account,
+            subscription,
+            [current, *older],
+            policy=policy,
+            off=off,
+            fresh_post=fresh_post,
+            nowait=nowait,
         )
         if witness is not None:
             Subscription.objects.filter(pk=subscription.pk).update(inbox_witness_post_id=witness)
@@ -223,10 +229,23 @@ def prepare_account(account_id, *, board_id=None, fresh_post=None):
             if fresh_post is not None:
                 _guest_login(account, _sessions(None), True, board_id=board_id)
             return
+        from django.db import connections
+
+        from evennia_links.topics import backend
+
+        using = account._state.db
+        nowait = (
+            backend(using) is not None and connections[using].features.has_select_for_update_nowait
+        )
         with transaction.atomic():
             account = _account_lock(account_id)
             if not is_guest(account):
-                _prepare_locked(account, board_id=board_id, fresh_post=fresh_post)
+                _prepare_locked(
+                    account,
+                    board_id=board_id,
+                    fresh_post=fresh_post,
+                    nowait=nowait,
+                )
     except AccountDB.DoesNotExist:
         pass
     except Exception:

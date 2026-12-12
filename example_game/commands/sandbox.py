@@ -120,6 +120,7 @@ class CmdSandbox(StrictSwitchMixin, MuxCommand):
                 emit_moderation_demo_notices,
                 emit_plot_demo_notice,
                 emit_social_demo_notice,
+                emit_topic_demo,
                 resolve_demo_offer,
             )
 
@@ -138,6 +139,8 @@ class CmdSandbox(StrictSwitchMixin, MuxCommand):
                     emit_social_demo_notice(
                         context.account, context.character, session=context.session
                     )
+                    if context.character is not None:
+                        emit_topic_demo(context.account, context.character)
                     self.msg(
                         "Example notices ready. Use +notices. Moderation examples belong to your account across characters. Social examples use page/last. Plot examples use +thread. Lore examples use +lore/read; Calendar examples use +rsvp; simulated offers use +sandbox/notice-confirm or /notice-decline."
                     )

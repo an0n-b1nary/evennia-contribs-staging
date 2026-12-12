@@ -6,6 +6,7 @@ import argparse
 import importlib.metadata
 import io
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -21,10 +22,10 @@ from ci_run_partner_tests import LINKS_TEST_RUNNER, test_exit_code
 
 MIXED_BASE = "a6ea957ce9ce5ca7b76a52a58e466ea17722144d"
 MIXED_VERSIONS = {
-    "scenes": ("0.8.4", "0.8.5"),
-    "lore": ("0.10.5", "0.10.6"),
-    "plots": ("0.8.2", "0.8.3"),
-    "notices": ("0.1.2", "0.1.3"),
+    "scenes": ("0.8.4", "0.8.6"),
+    "lore": ("0.10.5", "0.10.7"),
+    "plots": ("0.8.2", "0.8.4"),
+    "notices": ("0.1.2", "0.1.4"),
 }
 ABSENT_PLOTS_RENDER_LABEL = "evennia_scenes.test_plot_backlinks.PlotBacklinkRenderTests.test_absent_plots_renders_empty_links"
 
@@ -53,11 +54,41 @@ FOCUSED_LABELS = {
 }
 
 
+TOPICS_PROFILES = {
+    "lore": (("lore",), "test_lore_major_promotion_and_public_metadata_only"),
+    "plots": (("plots",), "test_plots_alone_discover_major_tags"),
+    "calendar": (("calendar",), "test_stopped_generation_cannot_replay"),
+    "regions": (("lore", "regions"), "test_region_namespace_collision_is_lore_only"),
+    "calendar-scenes": (("calendar", "scenes"), "test_calendar_scene_direct_link_and_privacy"),
+    "calendar-boards": (
+        ("calendar", "boards"),
+        "test_calendar_boards_direct_link_and_post_archive",
+    ),
+    "plots-scenes": (("plots", "scenes"), "test_preference_matrix_selects_one_native_group"),
+    "plots-boards": (("plots", "boards"), "test_plots_alone_discover_major_tags"),
+    "social": (("lore", "social", "posing"), "test_lore_major_promotion_and_public_metadata_only"),
+}
+TOPICS_TEST = "evennia_notices.tests.test_topic_routing.TopicRoutingTests"
+TOPICS_SOURCE = "evennia_notices.topics.TopicsSource"
+
+
+def require_absent(parser, names):
+    for name in names:
+        if find_spec(name) is not None:
+            parser.error(f"{name} remains importable; create a fresh excluded profile")
+        try:
+            importlib.metadata.distribution(name.replace("_", "-"))
+        except importlib.metadata.PackageNotFoundError:
+            pass
+        else:
+            parser.error(f"{name} distribution remains installed")
+
+
 def check_plots_metadata():
     """Exercise the real wheel and editable metadata outside the inventory tree."""
     source = Path(__file__).resolve().parents[1] / "contribs/game_systems/evennia_plots"
     installed = importlib.metadata.distribution("evennia-plots")
-    expected = {"evennia>=6.0", "evennia-links>=0.8.15"}
+    expected = {"evennia>=6.0", "evennia-links>=0.8.18"}
 
     def dependencies(requirements):
         return {item for item in requirements if ";" not in item}
@@ -99,6 +130,7 @@ def main(argv=None):
         default="broad",
         help="suite for the three full-host profiles",
     )
+    selection.add_argument("--topics-profile", choices=TOPICS_PROFILES)
     selection.add_argument("--minimal", action="store_true")
     selection.add_argument("--minimal-boards", action="store_true")
     selection.add_argument("--minimal-calendar", action="store_true")
@@ -114,15 +146,15 @@ def main(argv=None):
         args.absent = sorted(
             set(args.absent) | {"evennia_links", "evennia_notices", "evennia_accessibility"}
         )
-    for name in args.absent:
-        if find_spec(name) is not None:
-            parser.error(f"{name} remains importable; create a fresh excluded profile")
-        try:
-            importlib.metadata.distribution(name.replace("_", "-"))
-        except importlib.metadata.PackageNotFoundError:
-            pass
-        else:
-            parser.error(f"{name} distribution remains installed")
+    require_absent(parser, args.absent)
+    if args.topics_profile:
+        providers, test = TOPICS_PROFILES[args.topics_profile]
+        visible = {f"evennia_{provider}" for provider in providers}
+        all_providers = {f"evennia_{app}" for apps, _ in TOPICS_PROFILES.values() for app in apps}
+        require_absent(parser, all_providers - visible)
+        for name in visible | {"evennia_links", "evennia_notices"}:
+            if find_spec(name) is None:
+                parser.error(f"Topics profile requires {name}")
     game = args.game_dir.resolve()
     settings = game / "server/conf/settings.py"
     if not settings.is_file():
@@ -140,7 +172,19 @@ def main(argv=None):
         game / "ci_notices_partner_tests.py",
     )
     extras = ""
-    if args.minimal:
+    if args.topics_profile:
+        required = sorted(visible | {"evennia_links", "evennia_notices"})
+        extras = (
+            f"INSTALLED_APPS = list(dict.fromkeys(INSTALLED_APPS + {required!r}))\n"
+            f"assert {{app for app in INSTALLED_APPS if app in {sorted(all_providers)!r}}} "
+            f"== set({sorted(visible)!r})\n"
+            + (
+                "BOARDS_CALENDAR_APP_LABEL = 'evennia_calendar'\n"
+                if args.topics_profile == "calendar-boards"
+                else ""
+            )
+        )
+    elif args.minimal:
         extras = "\nINSTALLED_APPS += ['evennia_links', 'evennia_notices']\n"
     elif args.minimal_boards:
         extras = "\nINSTALLED_APPS += ['evennia_links', 'evennia_boards']\n"
@@ -156,6 +200,8 @@ def main(argv=None):
         extras = "\nINSTALLED_APPS += ['evennia_links', 'evennia_plots']\n"
         check_plots_metadata()
     sources = {"fixture": "ci_notices_partner_tests.FixtureSource"}
+    if find_spec("evennia_notices") is not None:
+        sources["topics"] = TOPICS_SOURCE
     if find_spec("evennia_boards") is not None:
         sources["boards"] = "evennia_boards.integrations.notices.BoardNoticeSource"
     if find_spec("evennia_calendar") is not None:
@@ -182,6 +228,20 @@ def main(argv=None):
         + "PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']\n"
         + f"LINKS_NOTICE_SOURCES = {sources!r}\n"
     )
+    if args.topics_profile:
+        return run_suite(game, [f"{TOPICS_TEST}.{test}"], reject_skips=True)
+    if args.minimal and all(
+        find_spec(f"evennia_{name}") is None for name in ("calendar", "lore", "plots")
+    ):
+        check = run_suite(
+            game,
+            [
+                "evennia_notices.tests.test_topics.TopicFollowTests.test_no_provider_command_and_preference"
+            ],
+            reject_skips=True,
+        )
+        if check:
+            return check
     if args.legacy_plot_partner:
         if (
             game.name != "game"
@@ -190,6 +250,21 @@ def main(argv=None):
         ):
             parser.error("--legacy-plot-partner requires a fresh ci_profile.py environment")
         return run_mixed(game, args.legacy_plot_partner)
+    if all(
+        find_spec(app) is not None
+        for app in (
+            "evennia_notices",
+            "evennia_lore",
+            "evennia_plots",
+            "evennia_scenes",
+            "evennia_calendar",
+            "evennia_boards",
+            "evennia_social",
+        )
+    ):
+        race = run_suite(game, ["evennia_notices.tests.test_topic_concurrency"], reject_skips=True)
+        if race:
+            return race
     focused = args.coverage == "focused"
     labels = ["ci_notices_partner_tests", "evennia_links.test_notices"]
     if args.plot_backlink_render:
@@ -327,7 +402,7 @@ def run_mixed(game, partner):
     return _mixed_phase(game, partner, old, label, migrate=partner in {"plots", "notices"})
 
 
-def run_suite(game, labels):
+def run_suite(game, labels, *, reject_skips=False):
     print(f"Test labels: {', '.join(labels)}", flush=True)
     result = subprocess.run(
         [shutil.which("evennia"), "test", "--settings=notices_test_settings.py", *labels],
@@ -337,7 +412,10 @@ def run_suite(game, labels):
         stderr=subprocess.STDOUT,
         text=True,
     )
-    return test_exit_code(result)
+    code = test_exit_code(result)
+    if reject_skips and re.search(r"skipped=[1-9]", result.stdout):
+        return 1
+    return code
 
 
 if __name__ == "__main__":

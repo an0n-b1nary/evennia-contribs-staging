@@ -12,6 +12,7 @@ class EvenniaNoticesConfig(AppConfig):
     default_auto_field = "django.db.models.BigAutoField"
 
     def ready(self):
-        from .listeners import register
+        from . import listeners, topics
 
-        register()
+        listeners.register()
+        topics.register()

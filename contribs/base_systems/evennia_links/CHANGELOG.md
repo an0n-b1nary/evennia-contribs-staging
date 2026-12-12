@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.8.18] - 2026-12-11
+
+- Add the optional topic catalog and transactional producer capability.
+
 ## 0.8.17 — 2026-11-26
 
 - Notice sources may define an optional `available(context)` hook. `source_available` and

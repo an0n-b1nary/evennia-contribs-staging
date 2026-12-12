@@ -45,3 +45,12 @@ their separate read state and show only activity you may currently see. Read,
 cleared and replaced history is normally removed after 30 days from its first
 acknowledgement or replacement. Unread alerts and pending decisions survive. Retrying old
 activity never recreates a notice you already dismissed.
+
+## Follow a topic
+
+Use `+follow <tag>` for a major or canonical tag. Follow Lore linked to a
+region with `+follow region/<name>`. Use `+follow/list` to see your character's
+private list and `+follow/stop <name>` to remove a subscription. New events
+qualify after subscribing. Manage the Topics delivery mode in `+notices/settings`.
+A matching visible theme in `+finger/themes` offers a shortcut to the same
+subscription command.

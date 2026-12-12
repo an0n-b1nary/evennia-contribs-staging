@@ -4,11 +4,12 @@
 
 from django.contrib import admin
 
+from evennia_links.topic_writers import TopicWriterAdmin
 from evennia_scenes.models import LogEntry, LogEntryVersion, Scene, SceneParticipant
 
 
 @admin.register(Scene)
-class SceneAdmin(admin.ModelAdmin):
+class SceneAdmin(TopicWriterAdmin, admin.ModelAdmin):
     list_display = ["pk", "title", "status", "room_name", "creator_name", "created_at"]  # noqa: RUF012
     list_filter = ["status", "privacy", "is_archived"]  # noqa: RUF012
     search_fields = ["title", "room_name", "creator_name"]  # noqa: RUF012
@@ -16,7 +17,7 @@ class SceneAdmin(admin.ModelAdmin):
 
 
 @admin.register(SceneParticipant)
-class SceneParticipantAdmin(admin.ModelAdmin):
+class SceneParticipantAdmin(TopicWriterAdmin, admin.ModelAdmin):
     list_display = ["pk", "scene", "character_name", "role", "pose_count", "is_active"]  # noqa: RUF012
     list_filter = ["role", "is_active"]  # noqa: RUF012
     search_fields = ["character_name"]  # noqa: RUF012

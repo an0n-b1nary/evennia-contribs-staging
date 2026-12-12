@@ -131,4 +131,7 @@ class AbstractAuthoredLink(AbstractLink):
             "created_by_name": linked_by.key if linked_by else "",
             **extra_defaults,
         }
-        return super().create_link(a, b, **defaults)
+        from .topics import topic_automation
+
+        with topic_automation(cls, enabled=linked_by is None):
+            return super().create_link(a, b, **defaults)

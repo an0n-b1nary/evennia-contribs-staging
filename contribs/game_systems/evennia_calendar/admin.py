@@ -15,6 +15,7 @@ from evennia_calendar.models import (
     PriorityToken,
     SceneCalendarLink,
 )
+from evennia_links.topic_writers import TopicWriterAdmin
 
 
 class RSVPInline(admin.TabularInline):
@@ -44,7 +45,7 @@ class ClusterRSVPInline(admin.TabularInline):
 
 
 @admin.register(EventTag)
-class EventTagAdmin(admin.ModelAdmin):
+class EventTagAdmin(TopicWriterAdmin, admin.ModelAdmin):
     list_display = ["name", "description"]  # noqa: RUF012
     search_fields = ["name"]  # noqa: RUF012
 
@@ -59,7 +60,7 @@ class EventClusterAdmin(admin.ModelAdmin):
 
 
 @admin.register(CalendarEvent)
-class CalendarEventAdmin(admin.ModelAdmin):
+class CalendarEventAdmin(TopicWriterAdmin, admin.ModelAdmin):
     list_display = [  # noqa: RUF012
         "pk",
         "title",
@@ -124,7 +125,7 @@ class EventExclusionAdmin(admin.ModelAdmin):
 
 
 @admin.register(SceneCalendarLink)
-class SceneCalendarLinkAdmin(admin.ModelAdmin):
+class SceneCalendarLinkAdmin(TopicWriterAdmin, admin.ModelAdmin):
     list_display = ["pk", "event", "scene_id", "created_at"]  # noqa: RUF012
     readonly_fields = ["created_at"]  # noqa: RUF012
     search_fields = ["event__title"]  # noqa: RUF012

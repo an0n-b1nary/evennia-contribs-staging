@@ -1112,7 +1112,7 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             caller.msg("Only the plot's owners (or staff) can change privacy.")
             return
         from evennia_plots.follows import reconcile
-        from evennia_plots.models import PlotThread, with_plot_writer
+        from evennia_plots.models import PlotThread, with_topic_plot_writer
 
         mapping = {
             "public": PlotThread.Privacy.PUBLIC,
@@ -1134,7 +1134,7 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             return current.get_privacy_display()
 
         try:
-            privacy = with_plot_writer(thread.pk, write)
+            privacy = with_topic_plot_writer(thread, write)
         except PermissionDenied:
             caller.msg("Only the plot's owners (or staff) can change privacy.")
             return

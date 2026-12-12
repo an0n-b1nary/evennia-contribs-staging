@@ -150,7 +150,7 @@ def _snapshot(row, accounts, witnesses, *, ingress=False):
     return policies
 
 
-def record(kind, plot, actor, recipients, *, thread=None, activity=None, accounts=None):
+def record(kind, plot, actor, recipients, *, thread=None, activity=None, accounts=None, managed=()):
     """Stage receipts and arrange post-commit delivery for each exact recipient."""
     if actor is None and activity is None:
         return
@@ -163,6 +163,19 @@ def record(kind, plot, actor, recipients, *, thread=None, activity=None, account
         return
 
     if accounts is None:
+        from django.db import router
+
+        from evennia_links.topics import native_stage
+
+        using = router.db_for_write(PlotNoticeReceipt, instance=plot)
+        if native_stage(
+            [character for character, _ in recipients],
+            lambda current, _: record(
+                kind, plot, actor, recipients, thread=thread, activity=activity, accounts=current
+            ),
+            using,
+        ):
+            return
         accounts = _lock_recipient_accounts([character for character, _ in recipients])
     for character, owner in recipients:
         row = PlotNoticeReceipt(
@@ -191,10 +204,12 @@ def record(kind, plot, actor, recipients, *, thread=None, activity=None, account
             backend == "standalone" and (witnesses.status(row) != "visible" or all_denied)
         ):
             row.state = State.SUPPRESSED
+        elif character.pk in managed:
+            row.state = State.MANAGED_PENDING
         elif backend == "standalone" and _observed_offline(character, policies):
             row.state = State.STANDALONE_OFFLINE
         row.save()
-        if row.state == State.PENDING:
+        if row.state in (State.PENDING, State.MANAGED_PENDING):
             transaction.on_commit(lambda row=row: _safe_route(row, fresh=True), robust=True)
 
 
@@ -268,13 +283,24 @@ def _route(row_id, character, *, fresh=False, context=None):
         return
     row = (
         PlotNoticeReceipt.objects.select_for_update()
-        .filter(pk=row_id, character=character, state=State.PENDING)
+        .filter(pk=row_id, character=character, state__in=(State.PENDING, State.MANAGED_PENDING))
         .first()
     )
     if row is None:
         return
 
     backend = _backend(row)
+    managed = row.state == State.MANAGED_PENDING
+    if managed and (
+        backend != "standalone"
+        or (apps.is_installed("evennia_notices") and getattr(settings, "NOTICES_ENABLED", True))
+    ):
+        return
+    if managed:
+        from .integrations.topics import link_witness_matches
+
+        if not link_witness_matches(row.activity, row._state.db):
+            return
     row.last_attempt = timezone.now()
     witnesses = Witnesses([row])
     status = witnesses.status(row)
@@ -300,10 +326,12 @@ def _route(row_id, character, *, fresh=False, context=None):
             item for item in _sessions(character) if policies.get(item.account.pk) == "allow"
         ]
         if sessions:
-            row.state = State.ATTEMPTING
+            row.state = State.MANAGED_ATTEMPTING if managed else State.ATTEMPTING
             row.claim = uuid4()
             row.save(update_fields=["state", "claim", "last_attempt", "suppressed_accounts"])
             return row, sessions
+        if managed and _observed_offline(character, policies):
+            row.state = State.MANAGED_OFFLINE
     row.save(update_fields=["state", "last_attempt", "suppressed_accounts"])
 
 
@@ -327,9 +355,9 @@ def _safe_route(row, *, fresh=False, context=None):
 @transaction.atomic
 def _mark_retry(row_id):
     _reserve_writer()
-    PlotNoticeReceipt.objects.filter(pk=row_id, state=State.PENDING).update(
-        last_attempt=timezone.now()
-    )
+    PlotNoticeReceipt.objects.filter(
+        pk=row_id, state__in=(State.PENDING, State.MANAGED_PENDING)
+    ).update(last_attempt=timezone.now())
 
 
 @transaction.atomic
@@ -341,7 +369,13 @@ def _finalize(row, character, *, attempted, delivered):
         state = State.UNCERTAIN
     else:
         state = State.PENDING
-    matches = PlotNoticeReceipt.objects.filter(pk=row.pk, claim=row.claim, state=State.ATTEMPTING)
+    if row.state == State.MANAGED_ATTEMPTING:
+        state = {
+            State.PENDING: State.MANAGED_PENDING,
+            State.FALLBACK_DELIVERED: State.MANAGED_FALLBACK_DELIVERED,
+            State.UNCERTAIN: State.MANAGED_UNCERTAIN,
+        }[state]
+    matches = PlotNoticeReceipt.objects.filter(pk=row.pk, claim=row.claim, state=row.state)
     if row.kind == PlotNoticeReceipt.Kind.FOLLOW:
         current = matches.select_for_update().first()
         if current is None:
@@ -376,9 +410,7 @@ def _settle(row, attempted, delivered):
 def _current_claim(row, mode):
     if mode != "playable":
         return row
-    return PlotNoticeReceipt.objects.filter(
-        pk=row.pk, claim=row.claim, state=State.ATTEMPTING
-    ).first()
+    return PlotNoticeReceipt.objects.filter(pk=row.pk, claim=row.claim, state=row.state).first()
 
 
 def _write_policy(row, context, mode):
@@ -425,7 +457,7 @@ def _remember_follow_denial(row, account, mode):
         return
     current = (
         PlotNoticeReceipt.objects.select_for_update()
-        .filter(pk=row.pk, claim=row.claim, state=State.ATTEMPTING)
+        .filter(pk=row.pk, claim=row.claim, state=row.state)
         .first()
     )
     if current is not None and account.pk not in current.suppressed_accounts:
@@ -506,9 +538,26 @@ def _snapshot_ignore(sender, viewer, kind=None, **kwargs):
         return
     account_roster = playable_accounts(AccountDB.objects.filter(pk=viewer.pk))
     character_ids = {character.pk for _, roster in account_roster for character in roster}
+    states = [State.PENDING, State.ATTEMPTING]
+    if _backend() == "standalone" and (
+        not apps.is_installed("evennia_notices") or not getattr(settings, "NOTICES_ENABLED", True)
+    ):
+        states.extend((State.MANAGED_PENDING, State.MANAGED_ATTEMPTING))
+    _snapshot_receipts(viewer, character_ids, states)
+
+
+def snapshot_managed_ignore(viewer, character_id):
+    _snapshot_receipts(
+        viewer,
+        (character_id,),
+        (State.MANAGED_PENDING, State.MANAGED_ATTEMPTING, State.MANAGED_INBOX),
+    )
+
+
+def _snapshot_receipts(viewer, character_ids, states):
     rows = list(
         PlotNoticeReceipt.objects.select_for_update()
-        .filter(character_id__in=character_ids, state__in=(State.PENDING, State.ATTEMPTING))
+        .filter(character_id__in=character_ids, state__in=states)
         .order_by("pk")
     )
     witnesses = Witnesses(rows)

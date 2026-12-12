@@ -927,6 +927,7 @@ except ImportError:
 ######################################################################
 LINKS_NOTICE_SOURCES = {
     "sandbox-notices": "world.sandbox.notices.SandboxNoticeSource",
+    "topics": "evennia_notices.topics.TopicsSource",
     "boards": "evennia_boards.integrations.notices.BoardNoticeSource",
     "calendar": "evennia_calendar.integrations.notices.CalendarNoticeSource",
     "lore": "evennia_lore.integrations.notices.LoreNoticeSource",

@@ -72,3 +72,39 @@ synthetic examples; confirm/decline commands simulate an offer for that player.
 ## Routine activity windows
 
 A source can opt routine events into fixed five-minute windows through `routine_group_key(event)`. Preserve distinct event identities and omit a replacement key. Each event keeps its own visibility and acknowledgement, and only the first retained event can trigger a connected hint. Apply migration 0002 when upgrading.
+
+## Topic follows
+
+Add `"topics": "evennia_notices.topics.TopicsSource"` to
+`LINKS_NOTICE_SOURCES` and add `evennia_notices.commands.CmdFollow` to the
+character cmdset. Run migrations before enabling the source. Player subscriptions
+are attached to the character and private. `+follow <name>` uses the shared
+case-insensitive tag catalog. Use `+follow region/<name>` for directly linked
+Lore and `+follow tag/<name>` to address tags that begin with a namespace.
+`+follow/list` and `+follow/stop <name>` also handle saved follows when their
+provider is unavailable.
+
+The catalog uses major Lore and Plots tags and canonical Calendar tags. A match
+can apply to the tagged item or a directly linked Scene or Board post on a
+tagged Plot or event. The account preference defaults to summary. Immediate
+delivery uses the existing fixed five-minute window. Where both Topics and
+Plots qualify, a viewer receives only the winning route. Immediate wins over
+summary, and Plots wins ties. Story-thread follows are managed by Plots.
+
+Before subscribing, players can see that a topic exists through the command
+acceptance or a matching profile theme. The subscription creates no historical
+activity. Absence of a provider hides its current notices and does not erase
+saved subscription keys. To disable new Topic writes, set
+`NOTICES_TOPICS_ENABLED = False`. Existing native Plots delivery stays under
+its own source configuration. Use ordinary model methods and the participating
+relationship managers for writes that should emit Topics activity. Bulk and raw
+SQL writes do not emit it.
+
+Managed Plot/Topics history requires compatible Inbox and Plots readers. If
+rolling both binaries back simultaneously, restore the matching pre-upgrade
+backup or use compatible maintained reader code to preserve managed history.
+
+A future tag rename or merge operation needs to coordinate normalized keys
+across participating providers and deduplicate colliding character
+enrollments and evidence in one transaction. Preserve the original item and
+occurrence claims so the rename or merge cannot replay historical activity.

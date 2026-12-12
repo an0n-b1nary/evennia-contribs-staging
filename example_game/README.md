@@ -2195,3 +2195,11 @@ payments.
 ### Private plot follows
 
 Use `+plot/follow #N`, `+plot/follow #N.M`, and `+plot/mine` on your playable character. Plot detail pages show your own follow status. In the synthetic golden game, the Example Plot Follow fixture demonstrates group delivery in `+notices` alongside the separate request example. The ordinary `seed_sandbox` path keeps the existing story content and leaves follow activity empty.
+
+### Topic follows
+
+The reference character cmdset includes `+follow`. Its Topics Inbox source
+uses Lore and Plots major tags, Calendar tags, and direct Lore region links.
+`+sandbox/notices` enrolls only the current playable sandbox character in the
+synthetic Example Coast topic and creates activity for it. Use `+follow/list`
+and `+notices` to view the results.

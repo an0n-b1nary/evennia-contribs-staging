@@ -397,7 +397,7 @@ class PlotFollowProfileTests(unittest.TestCase):
                 self.assertEqual(runner.run_mixed(game, "scenes"), 0)
             seed, install, verify = calls.mock_calls
             self.assertEqual([seed[0], install[0], verify[0]], ["run", "install", "run"])
-            self.assertEqual(seed.kwargs["env"]["ECS_PLOT_MIXED_VERSION"], "0.8.5")
+            self.assertEqual(seed.kwargs["env"]["ECS_PLOT_MIXED_VERSION"], "0.8.6")
             self.assertEqual(verify.kwargs["env"]["ECS_PLOT_MIXED_VERSION"], "0.8.4")
             self.assertEqual(seed.kwargs["env"]["ECS_PLOT_MIXED_MIGRATE"], "1")
             self.assertEqual(verify.kwargs["env"]["ECS_PLOT_MIXED_MIGRATE"], "0")

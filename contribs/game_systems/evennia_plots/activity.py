@@ -6,7 +6,10 @@ from collections import defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+from django.db import router
 from django.db.models import Q
+
+from evennia_links.topics import backend, native_stage, stage_evidence
 
 from .follows import can_view_scope
 from .models import PlotActivity, PlotFollow, PlotNoticeReceipt, PlotOwner, PlotUpdate
@@ -134,22 +137,39 @@ def stage(*items, legacy=None):
             for character, _ in recipients
             if character is not None and actor is not None and character.pk != actor.pk
         )
-    accounts = notices._lock_recipient_accounts(characters.values())
-    if legacy is not None:
-        notices.record(*args, **kwargs, accounts=accounts)
-    for item, recipients in activities:
-        if not recipients:
-            continue
-        item.save()
-        notices.record(
-            PlotNoticeReceipt.Kind.FOLLOW,
-            item.plot,
-            None,
-            [(character, None) for character in recipients],
-            thread=item.thread,
-            activity=item,
-            accounts=accounts,
-        )
+    using = router.db_for_write(PlotActivity, instance=items[0])
+    if backend(using):
+        from .integrations.topics import paths_for_activity, record_link_witness
+
+        for item, recipients in activities:
+            paths = paths_for_activity(item, using)
+            if paths or recipients:
+                item.save(using=using)
+            if paths:
+                record_link_witness(item, paths, using)
+                stage_evidence(paths, using, occurrence=f"plot-follow-{item.pk}")
+
+    def write(accounts, managed):
+        if legacy is not None:
+            notices.record(*args, **kwargs, accounts=accounts)
+        for item, recipients in activities:
+            if not recipients:
+                continue
+            if not item.pk:
+                item.save(using=using)
+            notices.record(
+                PlotNoticeReceipt.Kind.FOLLOW,
+                item.plot,
+                None,
+                [(character, None) for character in recipients],
+                thread=item.thread,
+                activity=item,
+                accounts=accounts,
+                managed=managed.get(f"plot-follow-{item.pk}", ()),
+            )
+
+    if not native_stage(characters.values(), write, using):
+        write(notices._lock_recipient_accounts(characters.values()), {})
 
 
 def is_visible(item, character, *, account=None, subjects=None):

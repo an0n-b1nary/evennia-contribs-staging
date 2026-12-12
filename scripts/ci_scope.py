@@ -35,6 +35,17 @@ EVERY_CONTRIB = None
 # reads. The dependency graph covers the packages those sources depend on.
 # notices-sources runs these steps and reads every path listed here.
 NOTICE_UPGRADES = {
+    "topics": (
+        {
+            "evennia_boards",
+            "evennia_calendar",
+            "evennia_lore",
+            "evennia_plots",
+            "evennia_regions",
+            "evennia_scenes",
+        },
+        ("scripts/ci_run_topics_upgrade.py",),
+    ),
     "resources": (
         {"evennia_rp_resources", "evennia_plots"},
         ("scripts/ci_run_resources_notices_upgrade.py",),

@@ -56,6 +56,16 @@ from evennia_plots import signals as plot_signals
 from evennia_plots.permissions import is_plot_staff
 
 
+def with_topic_plot_writer(plot, write):
+    from django.db import router
+
+    from evennia_links.topics import producer_unit
+
+    using = router.db_for_write(type(plot), instance=plot)
+    with producer_unit(using):
+        return with_plot_writer(plot.pk, write)
+
+
 def with_plot_writer(plot_id, write):
     """Run a source mutation under the same parent-first writer guard."""
     return with_plot_writers((plot_id,), lambda plots: write(plots[plot_id]))
@@ -518,26 +528,34 @@ class PlotThread(models.Model):
         Returns:
             The newly created PlotThread instance.
         """
-        current_max = cls.objects.aggregate(max_num=Max("plot_number")).get("max_num") or 0
-        thread = cls.objects.create(
-            plot_number=current_max + 1,
-            name=name,
-            description=description,
-            privacy=privacy,
-            thread_policy=thread_policy or cls.ThreadPolicy.OPEN,
-            creator=creator,
-            creator_name=creator.key if creator else "Unknown",
-        )
-        if creator is not None:
-            PlotOwner.objects.create(
-                plot=thread,
-                character=creator,
-                character_name=creator.key,
-                added_by=creator,
-                added_by_name=creator.key,
+        from django.db import router
+
+        from evennia_links.topics import producer_unit
+
+        using = router.db_for_write(cls)
+        with producer_unit(using):
+            current_max = (
+                cls.objects.using(using).aggregate(max_num=Max("plot_number")).get("max_num") or 0
             )
-        plot_signals.plot_thread_created.send(sender=cls, thread=thread)
-        return thread
+            thread = cls.objects.using(using).create(
+                plot_number=current_max + 1,
+                name=name,
+                description=description,
+                privacy=privacy,
+                thread_policy=thread_policy or cls.ThreadPolicy.OPEN,
+                creator=creator,
+                creator_name=creator.key if creator else "Unknown",
+            )
+            if creator is not None:
+                PlotOwner.objects.create(
+                    plot=thread,
+                    character=creator,
+                    character_name=creator.key,
+                    added_by=creator,
+                    added_by_name=creator.key,
+                )
+            plot_signals.plot_thread_created.send(sender=cls, thread=thread)
+            return thread
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -570,7 +588,7 @@ class PlotThread(models.Model):
             return self._conclude_locked(plot, concluded_by)
 
         try:
-            return with_plot_writer(self.pk, write)
+            return with_topic_plot_writer(self, write)
         except Exception:
             self.refresh_from_db()
             raise
@@ -602,7 +620,7 @@ class PlotThread(models.Model):
             self._archive_locked(plot, archived_by)
 
         try:
-            with_plot_writer(self.pk, write)
+            with_topic_plot_writer(self, write)
         except Exception:
             self.refresh_from_db()
             raise
@@ -848,7 +866,10 @@ class PlotThread(models.Model):
                 setattr(self, field, getattr(current, field))
             plot_signals.plot_thread_edited.send(sender=type(self), thread=self, editor=editor)
 
-        with_plot_writer(self.pk, write)
+        if "privacy" in changes:
+            with_topic_plot_writer(self, write)
+        else:
+            with_plot_writer(self.pk, write)
 
 
 # ---------------------------------------------------------------------------
@@ -1701,6 +1722,12 @@ class PlotNoticeReceipt(models.Model):
         ATTEMPTING = "attempting", "Standalone claim"
         FALLBACK_DELIVERED = "fallback_delivered", "Delivered standalone"
         UNCERTAIN = "uncertain", "Standalone write started without confirmation"
+        MANAGED_PENDING = "managed_pending", "Overlap pending"
+        MANAGED_ATTEMPTING = "managed_attempting", "Overlap standalone claim"
+        MANAGED_OFFLINE = "managed_offline", "Overlap offline in standalone mode"
+        MANAGED_FALLBACK_DELIVERED = "managed_fallback", "Overlap delivered standalone"
+        MANAGED_UNCERTAIN = "managed_uncertain", "Overlap standalone write uncertain"
+        MANAGED_INBOX = "managed_inbox", "Overlap retained in Inbox"
 
     character = models.ForeignKey("objects.ObjectDB", on_delete=models.CASCADE, related_name="+")
     plot = models.ForeignKey(PlotThread, on_delete=models.CASCADE, related_name="+")
@@ -1764,3 +1791,15 @@ class PlotFollow(models.Model):
                 name="plots_unique_story_follow",
             ),
         ]
+
+
+class TopicLinkWitness(models.Model):
+    """Immutable direct-link endpoints for an overlap-capable activity."""
+
+    activity = models.OneToOneField(PlotActivity, on_delete=models.CASCADE, related_name="+")
+    bridge = models.CharField(max_length=100)
+    bridge_created_at = models.DateTimeField()
+    subject = models.CharField(max_length=100)
+    subject_id = models.PositiveBigIntegerField()
+    subject_created_at = models.DateTimeField()
+    actor_ids = models.JSONField(default=list)

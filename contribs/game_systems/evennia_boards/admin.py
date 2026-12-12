@@ -3,6 +3,7 @@
 from django.contrib import admin
 
 from evennia_boards.models import Board, Post, PostCalendarLink, PostVersion, Subscription
+from evennia_links.topic_writers import TopicWriterAdmin
 
 
 @admin.register(Board)
@@ -14,7 +15,7 @@ class BoardAdmin(admin.ModelAdmin):
 
 
 @admin.register(Post)
-class PostAdmin(admin.ModelAdmin):
+class PostAdmin(TopicWriterAdmin, admin.ModelAdmin):
     list_display = [  # noqa: RUF012
         "pk",
         "board",
@@ -56,7 +57,7 @@ class PostVersionAdmin(admin.ModelAdmin):
 
 
 @admin.register(PostCalendarLink)
-class PostCalendarLinkAdmin(admin.ModelAdmin):
+class PostCalendarLinkAdmin(TopicWriterAdmin, admin.ModelAdmin):
     list_display = ["pk", "post", "event_id", "created_by_name", "created_at"]  # noqa: RUF012
     search_fields = ["created_by_name"]  # noqa: RUF012
     raw_id_fields = ["post", "created_by"]  # noqa: RUF012

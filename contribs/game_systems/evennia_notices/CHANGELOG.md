@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4 — 2026-12-11
+
+- Add private character topic follows, durable topic delivery, and Plot overlap arbitration.
+
 ## 0.1.3 — 2026-11-26
 
 - Support opt-in five-minute routine activity windows with independently evaluated events and one live hint per window.

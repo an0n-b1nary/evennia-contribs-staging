@@ -5,6 +5,10 @@
 from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import FieldError, PermissionDenied
+from django.db import router
+
+from evennia_links.topic_writers import preserve_native_link
+from evennia_links.topics import producer_unit
 
 from .activity import Kind, enabled, occurrence, stage
 from .follows import can_view_scope
@@ -227,7 +231,16 @@ def create_link(kind, subject, plot, linked_by, story_thread, *, legacy_create, 
         value = live if live is not None else subject
         values = flags(value)
         if scope is None:
-            link, created = legacy_create(current, value, values)
+            if (
+                kind in (Kind.SCENE, Kind.POST)
+                and current.status == current.Status.ACTIVE
+                and enabled()
+                and live is not None
+            ):
+                with preserve_native_link(_LINKS[kind][0]):
+                    link, created = legacy_create(current, value, values)
+            else:
+                link, created = legacy_create(current, value, values)
         else:
             link, created = scoped_model.create_link(scope, value.pk, linked_by=linked_by, **values)
         if created:
@@ -248,6 +261,10 @@ def create_link(kind, subject, plot, linked_by, story_thread, *, legacy_create, 
                 )
         return link, created
 
+    if story_thread is None and kind in (Kind.SCENE, Kind.POST):
+        using = router.db_for_write(type(plot), instance=plot)
+        with producer_unit(using):
+            return with_plot_writer(plot.pk, write)
     return with_plot_writer(plot.pk, write)
 
 

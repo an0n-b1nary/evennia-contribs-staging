@@ -344,34 +344,45 @@ class LoreEntry(AbstractArchived):
         status = cls.Status.SUBMITTED if require_approval else cls.Status.PUBLISHED
         author_name = author.key if author else "Unknown"
 
-        for _attempt in range(_CREATE_ENTRY_MAX_RETRIES):
-            current_max = cls.all_objects.aggregate(max_num=Max("entry_number")).get("max_num") or 0
-            try:
-                with transaction.atomic():
-                    entry = cls.objects.create(
-                        entry_number=current_max + 1,
-                        title=title,
-                        body=body,
-                        summary=summary,
-                        privacy=privacy,
-                        status=status,
-                        author=author,
-                        author_name=author_name,
-                        kind=kind,
-                        accuracy=accuracy,
-                        ooc_notes=ooc_notes,
-                    )
-            except IntegrityError:
-                continue
-            else:
-                lore_signals.lore_entry_created.send(sender=cls, entry=entry)
-                if status == cls.Status.PUBLISHED:
-                    lore_signals.lore_entry_published.send(sender=cls, entry=entry)
-                return entry
+        from django.db import router
 
-        raise IntegrityError(
-            f"Could not allocate a unique entry_number after {_CREATE_ENTRY_MAX_RETRIES} attempts."
-        )
+        from evennia_links.topics import producer_unit
+
+        using = router.db_for_write(cls)
+        with producer_unit(using):
+            for _attempt in range(_CREATE_ENTRY_MAX_RETRIES):
+                current_max = (
+                    cls.all_objects.using(using)
+                    .aggregate(max_num=Max("entry_number"))
+                    .get("max_num")
+                    or 0
+                )
+                try:
+                    with transaction.atomic(using=using):
+                        entry = cls.objects.using(using).create(
+                            entry_number=current_max + 1,
+                            title=title,
+                            body=body,
+                            summary=summary,
+                            privacy=privacy,
+                            status=status,
+                            author=author,
+                            author_name=author_name,
+                            kind=kind,
+                            accuracy=accuracy,
+                            ooc_notes=ooc_notes,
+                        )
+                except IntegrityError:
+                    continue
+                else:
+                    lore_signals.lore_entry_created.send(sender=cls, entry=entry)
+                    if status == cls.Status.PUBLISHED:
+                        lore_signals.lore_entry_published.send(sender=cls, entry=entry)
+                    return entry
+
+            raise IntegrityError(
+                f"Could not allocate a unique entry_number after {_CREATE_ENTRY_MAX_RETRIES} attempts."
+            )
 
     def publish(self, reviewed_by=None):
         """Transition SUBMITTED → PUBLISHED and fire lore_entry_published."""
@@ -381,7 +392,10 @@ class LoreEntry(AbstractArchived):
         self.reviewed_by = reviewed_by
         self.reviewed_by_name = reviewed_by.key if reviewed_by else ""
         self.reviewed_at = timezone.now()
-        self.save(update_fields=["status", "reviewed_by", "reviewed_by_name", "reviewed_at"])
+        from evennia_links.topics import topic_actor
+
+        with topic_actor(reviewed_by):
+            self.save(update_fields=["status", "reviewed_by", "reviewed_by_name", "reviewed_at"])
         lore_signals.lore_entry_published.send(sender=type(self), entry=self)
 
     def reject(self, reviewed_by=None, editor=None):

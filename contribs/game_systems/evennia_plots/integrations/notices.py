@@ -3,6 +3,7 @@
 """Typed Plots events, current witnesses and shared Inbox presentation."""
 
 from collections import Counter
+from contextvars import ContextVar
 
 from evennia.accounts.models import AccountDB
 from evennia.objects.models import ObjectDB
@@ -19,6 +20,7 @@ from evennia_links.notices import (
     evaluate,
     normalize_rendered,
 )
+from evennia_links.topics import managed_view
 
 from ..models import PlotActivity, PlotNoticeReceipt, PlotOwner, PlotThread, StoryThread
 
@@ -269,13 +271,18 @@ def _matches(row, event):
     )
 
 
+_managed_route = ContextVar("managed_plot_route", default=None)
+
+
 def _load_rows(events):
     recipients = {event.recipient_id for event in events if type(event.recipient_id) is int}
     keys = {event.event_id for event in events if isinstance(event.event_id, str)}
     return {
         (row.character_id, row.event_key): row
         for row in PlotNoticeReceipt.objects.select_related("activity").filter(
-            character_id__in=recipients, event_key__in=keys, state__in=(State.PENDING, State.INBOX)
+            character_id__in=recipients,
+            event_key__in=keys,
+            state__in=(State.PENDING, State.INBOX, State.MANAGED_PENDING, State.MANAGED_INBOX),
         )
     }
 
@@ -287,8 +294,24 @@ def _authorized_character(context):
     return authorize_context(context)
 
 
+def _managed_status(row, account_id):
+    from .topics import link_witness_matches
+
+    if not link_witness_matches(row.activity, row._state.db):
+        return "defer"
+    if (row.character_id, row.event_key) == _managed_route.get():
+        return "visible"
+    if row.state == State.MANAGED_PENDING:
+        return "defer"
+    granted = managed_view(row.character_id, row.event_key, account_id, row._state.db)
+    if granted is None:
+        return "defer"
+    return "visible" if granted else "hidden"
+
+
 class PlotNoticeSource:
     label = "Plots"
+    supports_managed_topics = True
 
     def routine_group_key(self, event):
         if event.payload.get("kind") == Kind.FOLLOW:
@@ -315,6 +338,11 @@ class PlotNoticeSource:
                 row = rows.get((event.recipient_id, event.event_id))
             if row is None or not _matches(row, event):
                 outcome = Evaluation("invalid")
+            elif (
+                row.state in {State.MANAGED_PENDING, State.MANAGED_INBOX}
+                and (managed := _managed_status(row, account_id)) != "visible"
+            ):
+                outcome = Evaluation(managed, reason="unavailable" if managed == "defer" else None)
             else:
                 status = witnesses.status(row, account=context.account)
                 if status != "visible":

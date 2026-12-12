@@ -954,6 +954,7 @@ jobs:
           python scripts/ci_run_notices_tests.py {game} --minimal
           --absent evennia_social --absent evennia_calendar
           --absent evennia_lore --absent evennia_boards
+          --absent evennia_plots --absent evennia_regions
           --absent evennia_accessibility
       - name: Minimal independent Boards source
         if: ${{ !cancelled() }}
@@ -1024,6 +1025,25 @@ jobs:
           --package contribs/game_systems/evennia_notices
           --package contribs/game_systems/evennia_rp_resources --
           python scripts/ci_run_resources_tests.py {game} --absent evennia_plots
+      - name: Minimal Topics provider profiles
+        if: ${{ !cancelled() }}
+        run: |
+          for profile in lore plots calendar regions; do
+            packages=(--package contribs/base_systems/evennia_links
+                      --package contribs/game_systems/evennia_notices)
+            if [[ "$profile" == regions ]]; then
+              packages+=(--package contribs/game_systems/evennia_lore)
+            fi
+            python scripts/ci_profile.py "${packages[@]}" \
+              --package "contribs/game_systems/evennia_$profile" -- \
+              python scripts/ci_run_notices_tests.py '{game}' --topics-profile "$profile"
+          done
+      - name: Populated Topics upgrade and Inbox removal
+        if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.notice_upgrades), 'topics') }}
+        run: >-
+          python scripts/ci_profile.py --
+          python scripts/ci_run_topics_upgrade.py {game}
+          --base 60c324019abdb08ab0ff4689ebe09e9e73eeab6d
       - name: Populated Resources source upgrade and Inbox removal
         if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.notice_upgrades), 'resources') }}
         run: >-
