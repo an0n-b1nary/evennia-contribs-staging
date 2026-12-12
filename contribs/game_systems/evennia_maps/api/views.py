@@ -210,6 +210,10 @@ class PlaneViewSet(ReadOnlyModelViewSet):
         has_lore = overlays.get("has_lore", {})
         upcoming_events_by_room = overlays.get("upcoming_events", {})
         present_by_room = overlays.get("present", {})
+        rp_now = overlays.get("rp_now", {})
+        # None when no provider answers the RP weight: the JS then sizes the
+        # Recent activity layer by recent_scene_count instead.
+        rp_seconds = overlays.get("recent_rp_seconds")
         styles = {terrain: terrain_style(terrain) for terrain in {tile.terrain for tile in tiles}}
 
         data = [
@@ -233,6 +237,10 @@ class PlaneViewSet(ReadOnlyModelViewSet):
                 "recent_scenes": recent_scenes_by_room.get(tile.room_id, []),
                 "upcoming_events": upcoming_events_by_room.get(tile.room_id, []),
                 "present": present_by_room.get(tile.room_id, []),
+                "rp_now": bool(rp_now.get(tile.room_id, False)),
+                "recent_rp_seconds": (
+                    None if rp_seconds is None else int(rp_seconds.get(tile.room_id, 0))
+                ),
             }
             for tile in tiles
         ]

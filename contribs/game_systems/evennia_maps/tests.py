@@ -1916,7 +1916,14 @@ def _full_provider(sender, room_ids, staff, **kwargs):
         "has_lore": {rid: True for rid in room_ids},
         "upcoming_events": {rid: [{"id": 22, "title": "A moot"}] for rid in room_ids},
         "present": {rid: ["Ashwren", "Brannoc"] for rid in room_ids},
+        "rp_now": {rid: True for rid in room_ids},
+        "recent_rp_seconds": {rid: 7200 for rid in room_ids},
     }
+
+
+def _rp_weight_answered_provider(sender, room_ids, staff, **kwargs):
+    """Answers the RP weight for the feed but has no time in any room."""
+    return {"rp_now": {}, "recent_rp_seconds": {}}
 
 
 def _staff_only_provider(sender, room_ids, staff, **kwargs):
@@ -2330,6 +2337,15 @@ class TestPlaneMapTerrains(MapsWebTestCase):
         self.assertIn(self.room1.key, html)
         self.assertNotIn("Ashwren", html)
 
+    def test_the_public_svg_never_shows_roleplay_now_or_its_hours(self):
+        # rp_now is presence-derived, so like who's here it is live-map only.
+        placement.place_tile(self.room1, self.plane, 0, 0)
+        with _provider(_full_provider):
+            html = self._render()
+        self.assertIn(self.room1.key, html)
+        for text in ("RP happening now", "Active now", "roleplay", "7200", "rp_now"):
+            self.assertNotIn(text, html)
+
     @override_settings(
         MAPS_TERRAINS={
             "scrub": {"label": "Dry scrub", "color": "#8a7a4a"},
@@ -2633,6 +2649,8 @@ class TestPlaneTilesApi(MapsApiTestCase):
             "recent_scenes",
             "upcoming_events",
             "present",
+            "rp_now",
+            "recent_rp_seconds",
         ):
             self.assertIn(key, tile)
         self.assertEqual(tile["room_id"], self.room1.id)
@@ -2654,6 +2672,15 @@ class TestPlaneTilesApi(MapsApiTestCase):
         self.assertEqual(tile["recent_scenes"], [])
         self.assertEqual(tile["upcoming_events"], [])
         self.assertEqual(tile["present"], [])
+        self.assertIs(tile["rp_now"], False)
+        # Null, not 0: nobody answered the RP weight, so the map uses scenes.
+        self.assertIsNone(tile["recent_rp_seconds"])
+
+    def test_an_answered_rp_weight_gives_every_room_a_number(self):
+        with _provider(_rp_weight_answered_provider):
+            tile = self._tiles(self.client)[0]
+        self.assertIs(tile["rp_now"], False)
+        self.assertEqual(tile["recent_rp_seconds"], 0)
 
     def test_provider_values_reach_the_payload(self):
         with _provider(_full_provider):
@@ -2666,6 +2693,8 @@ class TestPlaneTilesApi(MapsApiTestCase):
         self.assertEqual(tile["recent_scenes"], [{"id": 11, "title": "A log"}])
         self.assertEqual(tile["upcoming_events"], [{"id": 22, "title": "A moot"}])
         self.assertEqual(tile["present"], ["Ashwren", "Brannoc"])
+        self.assertIs(tile["rp_now"], True)
+        self.assertEqual(tile["recent_rp_seconds"], 7200)
 
     def test_a_broken_provider_does_not_break_the_map(self):
         with _provider(_exploding_provider):
