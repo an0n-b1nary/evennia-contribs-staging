@@ -3,12 +3,14 @@
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.test import TransactionTestCase, override_settings
+from evennia.objects.models import ObjectDB
 from evennia.utils.create import create_object
 from evennia.utils.test_resources import EvenniaTestMixin
 
 from evennia_links.test_transactions import committed_race, requires_file_backed_db
 
 from . import attachments, collaboration, frontier, frontier_lifecycle, lifecycle, services
+from .map_nesting import GENERATED_DIRECTION_CATEGORY, MANAGED_INWARD
 from .models import BuildProject, BuildReview, Frontier, Property
 from .request_form import FORM, FORM_KEY
 
@@ -215,3 +217,96 @@ class TestFrontierRaces(EvenniaTestMixin, TransactionTestCase):
             )
         parent.refresh_from_db()
         self.assertEqual(parent.state, "live")
+
+
+@requires_file_backed_db
+@override_settings(
+    BUILDING_REVEALED=True,
+    JOBS_REQUEST_FORMS={FORM_KEY: FORM},
+    BUILDING_REUSE_ACKNOWLEDGEMENT="Race acknowledgement",
+    # Stock exits keep the stored fallback 'in' whatever the host's exit class is.
+    BASE_EXIT_TYPECLASS="evennia.objects.objects.DefaultExit",
+)
+class TestSharedAnchorRaces(EvenniaTestMixin, TransactionTestCase):
+    """End-state checks: a stale interior count would leave the wrong 'in' behind."""
+
+    def setUp(self):
+        super().setUp()
+        self.room1.db.room_type = "ic"
+        self.room1.db.allow_teleport = "public"
+
+    def submission(self, entrance):
+        owner = create_object(self.character_typeclass, key=f"{entrance} owner")
+        project = services.new_project(owner, f"{entrance} race")
+        services.attach(owner, project, self.room1, entrance)
+        project.refresh_from_db()
+        return services.submit(
+            owner,
+            project,
+            expected_version=project.version,
+            acknowledgement="Race acknowledgement",
+        )
+
+    def approve(self, submission):
+        services.review(
+            self.char1,
+            submission,
+            expected_revision=1,
+            outcome="approved",
+            reason="Race reviewed",
+        )
+        return Property.objects.get(promotion=submission)
+
+    def managed(self, property):
+        return ObjectDB.objects.filter(
+            pk=Property.objects.get(pk=property.pk).entrance_id,
+            db_tags__db_key=MANAGED_INWARD,
+            db_tags__db_category=GENERATED_DIRECTION_CATEGORY,
+        ).exists()
+
+    def archive(self, property):
+        return lambda: lifecycle.archive(
+            self.char1, Property.objects.get(pk=property.pk), reason="Race archive"
+        )
+
+    def restore(self, property):
+        return lambda: lifecycle.restore(
+            self.char1, Property.objects.get(pk=property.pk), reason="Race restore"
+        )
+
+    def archive_and_restore(self, archive_first):
+        returning = self.approve(self.submission("returning home"))
+        lifecycle.archive(self.char1, returning, reason="Seasonal closure")
+        leaving = self.approve(self.submission("leaving home"))
+        self.assertTrue(self.managed(leaving))
+        archive, restore = self.archive(leaving), self.restore(returning)
+        committed_race(*((archive, restore) if archive_first else (restore, archive)))
+        self.assertEqual(Property.objects.get(pk=leaving.pk).state, "archived")
+        self.assertEqual(Property.objects.get(pk=returning.pk).state, "live")
+        self.assertFalse(self.managed(leaving))
+        self.assertTrue(self.managed(returning))
+
+    def test_archive_commits_first_then_restore_takes_the_in(self):
+        self.archive_and_restore(archive_first=True)
+
+    def test_restore_commits_first_then_archive_returns_the_in(self):
+        self.archive_and_restore(archive_first=False)
+
+    def test_approval_commits_first_then_archive_returns_the_in(self):
+        existing = self.approve(self.submission("existing home"))
+        self.assertTrue(self.managed(existing))
+        pending = self.submission("new home")
+        committed_race(lambda: self.approve(pending), self.archive(existing))
+        added = Property.objects.get(promotion=pending)
+        self.assertEqual(Property.objects.get(pk=existing.pk).state, "archived")
+        self.assertFalse(self.managed(existing))
+        self.assertTrue(self.managed(added))
+
+    def test_archive_commits_first_then_stale_approval_is_refused(self):
+        existing = self.approve(self.submission("existing home"))
+        pending = self.submission("new home")
+        # The anchor's door count is part of the candidate, so it is now stale.
+        with self.assertRaisesMessage(ValidationError, "changed"):
+            committed_race(self.archive(existing), lambda: self.approve(pending))
+        self.assertFalse(Property.objects.filter(promotion=pending).exists())
+        self.assertFalse(self.managed(existing))

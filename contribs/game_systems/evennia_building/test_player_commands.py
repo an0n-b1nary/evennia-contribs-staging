@@ -374,11 +374,37 @@ class PlayerCommandTests(EvenniaCommandTestMixin, EvenniaTest):
         self.assertEqual(self.project.anchor_id, self.room1.pk)
 
     def test_second_home_can_share_an_anchor_without_stealing_a_named_entrance(self):
-        self.approve()
+        first = self.approve()
         second = services.new_project(self.char2, "A second home")
         services.attach(self.char2, second, self.room1, "The second home")
         property = self.approve(second)
-        self.assertIn("in", property.entrance.aliases.all())
+        # Two interiors share the street: neither answers 'in'; names still work.
+        for row in (first, property):
+            self.assertNotIn("in", row.entrance.aliases.all())
+        self.char2.location = self.room1
+        self.char2.execute_cmd("in")
+        self.assertEqual(self.char2.location, self.room1)
+        self.char2.execute_cmd("The second home")
+        self.assertEqual(self.char2.location, property.entrance.destination)
+
+    def test_aliases_refuse_a_second_in_and_out(self):
+        self.command(CmdBuild, "/dig north=Kitchen")
+        self.command(CmdBuild, "/dig east=Cellar")
+        self.command(CmdBuild, "/aliases Kitchen=in")
+        shown = self.command(CmdBuild, "/aliases Cellar=in")
+        self.assertIn("already in use", shown)
+        cellar = self.project.doors.get(target__room__db_key="Cellar").exit
+        self.assertNotIn("in", cellar.aliases.all())
+        # Away from the entry, which reserves out for its departure.
+        kitchen = self.project.rooms.get(room__db_key="Kitchen")
+        self.char2.location = kitchen.room
+        self.command(CmdBuild, "/dig east=Pantry")
+        self.command(CmdBuild, "/dig west=Larder")
+        self.command(CmdBuild, "/aliases Pantry=out")
+        shown = self.command(CmdBuild, "/aliases Larder=out")
+        self.assertIn("already in use", shown)
+        larder = self.project.doors.get(source=kitchen, target__room__db_key="Larder").exit
+        self.assertNotIn("out", larder.aliases.all())
 
     def test_canonical_receipts_keep_room_names_custom_names_aliases_and_ids(self):
         room = {"id": 1, "name": "A room"}

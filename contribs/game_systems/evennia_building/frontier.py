@@ -98,13 +98,11 @@ def public_room(room):
 
 
 def _free(room, name):
-    from .services import _exit_data
-
     wanted = direction(name)
     for exit in ObjectDB.objects.filter(db_location=room, db_destination__isnull=False):
-        data = _exit_data(exit)
+        # Live triggers: the managed fallback 'in' may be remapped to a compass port.
         if any(
-            offsets().get(value.casefold()) == wanted for value in [data["name"], *data["aliases"]]
+            offsets().get(value.casefold()) == wanted for value in [exit.key, *exit.aliases.all()]
         ):
             raise ValidationError(f"The {name} direction at room #{room.pk} is occupied.")
 
@@ -167,11 +165,15 @@ def add_interior(
     _character(owner)
     _quota(project.owner)
     entrance_name = _text(entrance_name, 100)
+    from .doors import synonyms
+
     if entrance_name.casefold() in offsets() or entrance_name.casefold() in {
         "in",
         "out",
         "o",
         "outside",
+        *synonyms()[0],
+        *synonyms()[1],
     }:
         raise ValidationError("Choose a named, non-compass interior entrance.")
     part = BuildPart.objects.create(
@@ -434,7 +436,8 @@ def _finish_room(room, *, actor, terrain, region_id, public=False):
 
 def promote_frontier(submission, actor, project, candidate, terrain, region_id):
     from . import signals
-    from .map_nesting import attach_properties, property_boundary
+    from .attachments import lock_rooms
+    from .map_nesting import attach_properties, property_boundary, reconcile_inward
     from .services import _exit, _exit_data, audit
 
     plan = transplant(project)
@@ -503,7 +506,9 @@ def promote_frontier(submission, actor, project, candidate, terrain, region_id):
                 frontier=frontier, exit=exit, object_id=exit.pk, data=_exit_data(exit)
             )
     properties = []
-    for part in project.parts.select_related("anchor__room", "entry", "owner"):
+    parts = list(project.parts.select_related("anchor__room", "entry", "owner"))
+    lock_rooms(part.anchor.room_id for part in parts)
+    for part in parts:
         anchor = part.anchor.room
         entrance, departure, nesting = property_boundary(anchor, part.entry, part.entrance_name)
         property = Property.objects.create(
@@ -532,6 +537,7 @@ def promote_frontier(submission, actor, project, candidate, terrain, region_id):
         audit(actor, "promoted", project=project, property=property, submission=submission.pk)
         properties.append((property, nesting))
     attach_properties(properties)
+    reconcile_inward({property.anchor_id for property, _ in properties})
     for property, _ in properties:
         signals.property_promoted.send(
             sender=Property, property=property, submission=submission, actor=actor

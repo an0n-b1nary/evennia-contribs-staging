@@ -41,6 +41,13 @@ def lock_properties(ids):
         Property.objects.select_for_update().get(pk=pk)
 
 
+def lock_rooms(ids):
+    """Serialize changes to the interiors of these rooms; lock before any property."""
+    for pk in sorted({pk for pk in ids if pk}):
+        ObjectDB.objects.filter(pk=pk).update(db_key=F("db_key"))
+        list(ObjectDB.objects.select_for_update().filter(pk=pk))
+
+
 def parent_for(project):
     record = ownership(project.anchor)
     if not record:
@@ -267,6 +274,7 @@ def answer_consent(actor, consent, *, action, acknowledgement=""):
     BuildProject.objects.filter(pk=consent.project_id).update(version=F("version"))
     project = BuildProject.objects.select_for_update().get(pk=consent.project_id)
     consent = AttachmentConsent.objects.select_for_update().get(pk=consent.pk)
+    lock_rooms([project.anchor_id])
     lock_properties([consent.parent_id])
     parent = Property.objects.get(pk=consent.parent_id)
     if consent.owner_id != actor.pk or parent.owner_id != actor.pk:

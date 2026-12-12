@@ -12,8 +12,8 @@ from evennia_links.runtime import get
 from evennia_links.transactions import atomic_objects
 
 from .access import can_enter, is_staff, ownership, require_revealed
-from .attachments import begin_write, lock_properties, route_snapshot
-from .map_nesting import refresh_property_anchors
+from .attachments import begin_write, lock_properties, lock_rooms, route_snapshot
+from .map_nesting import GENERATED_DIRECTION_CATEGORY, MANAGED_INWARD, reconcile_inward
 from .models import AttachmentAgreement, BuildingClock, Property, QuietFlag
 from .policy import resolve_policy
 
@@ -41,6 +41,9 @@ def archive(actor, property, *, reason, include_children=False):
     children = list(
         Property.objects.filter(anchor_id__in=room_ids, state="live").exclude(pk=property.pk)
     )
+    # Room before property, as promotion orders them. Children's anchors are the
+    # property's own rooms, already serialized by the property locks below.
+    lock_rooms([property.anchor_id])
     lock_properties([property.pk, *(child.pk for child in children)])
     property = Property.objects.get(pk=property.pk)
     if property.state == "archived":
@@ -118,7 +121,7 @@ def archive(actor, property, *, reason, include_children=False):
             group=target.archive_data["group"],
             returned=[obj.pk for obj, _ in relocation],
         )
-    refresh_property_anchors(target.anchor_id for target in targets)
+    reconcile_inward(target.anchor_id for target in targets)
     return property
 
 
@@ -130,6 +133,7 @@ def restore(actor, property, *, reason):
     _staff(actor)
     reason = _text(reason, 10000)
     agreement = AttachmentAgreement.objects.filter(child=property).first()
+    lock_rooms([property.anchor_id])
     lock_properties([property.pk, *([agreement.parent_id] if agreement else [])])
     property = Property.objects.get(pk=property.pk)
     if property.state == "live":
@@ -183,13 +187,16 @@ def restore(actor, property, *, reason):
                 "An internal door changed; repair usable interior access before restore."
             )
     exits = ObjectDB.objects.filter(db_location=anchor, db_destination__isnull=False)
-    name = saved["entrance"]["name"].casefold()
-    if any(
-        name in {data["name"].casefold(), *(alias.casefold() for alias in data["aliases"])}
-        for exit in exits
-        for data in [_exit_data(exit)]
-    ):
-        raise ValidationError("The entrance name is already in use.")
+    from .doors import claims, triggers
+
+    declared = [
+        alias
+        for alias, category in property.entrance.aliases.all(return_key_and_category=True)
+        if (alias, category) != (MANAGED_INWARD, GENERATED_DIRECTION_CATEGORY)
+    ]
+    wanted = triggers([property.entrance.key, *declared])
+    if any(wanted & found for found in claims(anchor, exclude=property.entrance.pk).values()):
+        raise ValidationError("The entrance name or one of its aliases is already in use.")
     if get("BUILDING_DOOR_LIMIT_HARD") and exits.count() + 1 > get("BUILDING_DOOR_LIMIT"):
         raise ValidationError("The attachment reached its hard door limit.")
     if agreement:
@@ -234,7 +241,7 @@ def restore(actor, property, *, reason):
     property.state = "live"
     property.save(update_fields=["state"])
     _changed(property, actor, "restored", reason=reason)
-    refresh_property_anchors([anchor.pk])
+    reconcile_inward([anchor.pk])
     return property
 
 

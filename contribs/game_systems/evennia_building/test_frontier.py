@@ -24,6 +24,7 @@ from .models import (
     StewardQuietFlag,
 )
 from .request_form import FORM, FORM_KEY
+from .tests import STOCK_EXIT, answering_in, managed_in
 from .visibility import room_visibility
 
 ACK = "My submitted content may be reused."
@@ -377,6 +378,9 @@ class TestFrontier(EvenniaCommandTestMixin, EvenniaTest):
         self.assertNotEqual(
             Property.objects.get(part=first).owner_id, Property.objects.get(part=second).owner_id
         )
+        # Two homes on one street: neither entrance keeps the fallback 'in'.
+        for property in result.promotion.properties.all():
+            self.assertFalse(managed_in(property.entrance))
 
     def test_multiple_shops_in_one_promotion_receive_independent_storefronts(self):
         if not apps.is_installed("evennia_economy"):
@@ -959,3 +963,74 @@ class TestFrontier(EvenniaCommandTestMixin, EvenniaTest):
         token = preview.split("+frontier/relinquish ")[-1].split()[0]
         self.call(CmdFrontier(), f"/relinquish {token} # Relinquished", caller=self.char2)
         self.assertIsNone(result.rooms.get().steward_id)
+
+    def maps_suppress_inward(self, exit):
+        """Maps owns 'in' for a Maps exit whose endpoints lie in different mapped spaces."""
+        if not apps.is_installed("evennia_maps"):
+            return False
+        from evennia_maps.models import RoomTile
+        from evennia_maps.typeclasses import MapsExitMixin
+
+        spaces = {
+            tile.room_id: tile.plane.zstack or tile.plane_id
+            for tile in RoomTile.objects.select_related("plane").filter(
+                room_id__in=[exit.db_location_id, exit.db_destination_id]
+            )
+        }
+        return (
+            isinstance(exit, MapsExitMixin)
+            and len(spaces) == 2
+            and spaces[exit.db_location_id] != spaces[exit.db_destination_id]
+        )
+
+    def test_retired_street_homes_reevaluate_in_on_restore(self):
+        parts = [
+            self.interior(),
+            frontier.add_interior(
+                self.char2,
+                self.project,
+                self.entry,
+                "Other home",
+                owner=self.collaborator,
+                entrance_name="other home",
+            ),
+        ]
+        self.acknowledge_all()
+        result = self.approve()
+        homes = [Property.objects.get(part=part) for part in parts]
+        frontier_lifecycle.archive(
+            self.char1, result, reason="Coordinated", affected_properties=homes
+        )
+        for home in homes:
+            home.refresh_from_db()
+            self.assertFalse(managed_in(home.entrance))
+            self.assertNotIn("in", home.archive_data["entrance"]["aliases"])
+        frontier_lifecycle.restore(self.char1, result, reason="Restore street")
+        lifecycle.restore(self.char1, homes[0], reason="First home returns")
+        self.assertEqual(
+            managed_in(homes[0].entrance), not self.maps_suppress_inward(homes[0].entrance)
+        )
+        lifecycle.restore(self.char1, homes[1], reason="Second home returns")
+        for home in homes:
+            self.assertFalse(managed_in(home.entrance))
+
+    def test_frontier_retirement_and_restore_move_a_claimed_in(self):
+        result = self.approve()
+        staff = create_object(
+            STOCK_EXIT,
+            key="in",
+            location=self.room2,
+            destination=self.entry.room,
+            locks="traverse:perm(Builder)",
+        )
+        project = services.new_project(self.collaborator, "Side home")
+        services.attach(self.collaborator, project, self.room2, "side home")
+        with override_settings(BASE_EXIT_TYPECLASS=STOCK_EXIT):
+            home = self.approve(project)
+        self.assertFalse(managed_in(home.entrance))
+        frontier_lifecycle.archive(self.char1, result, reason="Retire the trail")
+        self.assertIsNone(staff.location)
+        self.assertTrue(managed_in(home.entrance))
+        frontier_lifecycle.restore(self.char1, result, reason="Trail returns")
+        self.assertFalse(managed_in(home.entrance))
+        self.assertEqual(answering_in(self.room2), [staff])

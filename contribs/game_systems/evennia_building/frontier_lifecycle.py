@@ -14,6 +14,7 @@ from evennia_links.transactions import atomic_objects
 
 from .attachments import begin_write
 from .lifecycle import _staff, activity
+from .map_nesting import reconcile_inward
 from .models import (
     BuildingClock,
     DraftRoom,
@@ -164,7 +165,13 @@ def archive(
         raise ValidationError("Select live frontier areas for coordinated retirement.")
     records = list(FrontierRoom.objects.filter(frontier_id__in=group_ids).select_related("room"))
     removed = {row.object_id for row in records}
-    list(ObjectDB.objects.select_for_update().filter(pk__in=removed).order_by("pk"))
+    # Rooms that lose a detached exit may gain a sole interior's fallback 'in'.
+    sources = set(
+        _detached(removed)
+        .exclude(db_location__isnull=True)
+        .values_list("db_location_id", flat=True)
+    )
+    list(ObjectDB.objects.select_for_update().filter(pk__in=removed | sources).order_by("pk"))
     if not removed or any(not row.room_id for row in records):
         raise ValidationError("The frontier room set needs repair.")
     property_ids = {row.pk for row in affected_properties}
@@ -198,17 +205,7 @@ def archive(
         )
     for property in Property.objects.filter(pk__in=property_ids).order_by("pk"):
         lifecycle.archive(actor, property, reason=reason, include_children=True)
-    boundary_ids = set(Property.objects.values_list("entrance_id", flat=True)) | set(
-        Property.objects.values_list("departure_id", flat=True)
-    )
-    exits = list(
-        ObjectDB.objects.filter(
-            Q(db_location_id__in=removed) | Q(db_destination_id__in=removed),
-            db_destination__isnull=False,
-        )
-        .exclude(pk__in=boundary_ids)
-        .order_by("pk")
-    )
+    exits = list(_detached(removed))
     saved_exits = [_exit_data(exit) for exit in exits]
     returned = []
     for obj in ObjectDB.objects.filter(db_location_id__in=removed):
@@ -222,6 +219,7 @@ def archive(
         }
         for row in records
     }
+    sources = {exit.db_location_id for exit in exits}
     for exit in exits:
         exit.location = None
     for row in records:
@@ -251,7 +249,23 @@ def archive(
     StewardQuietFlag.objects.filter(
         room__frontier_id__in=group_ids, resolved_at__isnull=True
     ).update(resolved_at=timezone.now())
+    reconcile_inward(sources)
     return frontier
+
+
+def _detached(removed):
+    """Return the exits a retirement detaches: every non-boundary exit in or into it."""
+    boundary_ids = set(Property.objects.values_list("entrance_id", flat=True)) | set(
+        Property.objects.values_list("departure_id", flat=True)
+    )
+    return (
+        ObjectDB.objects.filter(
+            Q(db_location_id__in=removed) | Q(db_destination_id__in=removed),
+            db_destination__isnull=False,
+        )
+        .exclude(pk__in=boundary_ids)
+        .order_by("pk")
+    )
 
 
 def transaction_frontier_changed(frontier, actor, signals):
@@ -342,6 +356,8 @@ def restore(actor, frontier, *, reason):
         item.save(update_fields=["state"])
         audit(actor, "frontier_restored", frontier=item, reason=reason, group=group_ids)
         transaction_frontier_changed(item, actor, signals)
+    # The endpoints were locked above; a returning exit may claim a room's 'in'.
+    reconcile_inward({source.pk for _, source in exits})
     return frontier
 
 
