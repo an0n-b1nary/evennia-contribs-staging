@@ -6,7 +6,7 @@ from typing import ClassVar
 
 from .notices import ActorRef
 from .topic_schema import topic_models_colocated
-from .topic_writers import catalog_names, guard_save, guard_tags
+from .topic_writers import catalog_names, changed_name, guard_save, guard_tags
 from .topics import (
     Evidence,
     TopicProviderUnavailable,
@@ -42,6 +42,7 @@ class TagTopicProvider:
                 using, self.items(using).filter(tags__in=ids).values_list("pk", flat=True)
             ),
             fields=("is_major",),
+            skip_capture=changed_name,
         )
         guard_tags(self.model, self)
 

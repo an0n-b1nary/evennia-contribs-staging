@@ -10,7 +10,7 @@ from django.conf import settings
 from evennia_links.notices import ActorRef, NoticeAction, RenderedNotice
 from evennia_links.topic_providers import TagTopicProvider
 from evennia_links.topic_schema import topic_models_colocated
-from evennia_links.topic_writers import catalog_names, guard_save
+from evennia_links.topic_writers import catalog_names, changed_name, guard_save
 from evennia_links.topics import Evidence, TopicProviderUnavailable, make_topic, subject_for
 from evennia_lore.models import LoreEntry, LoreRegionLink
 
@@ -34,7 +34,12 @@ class LoreTopics(TagTopicProvider):
         guard_save(LoreRegionLink, self.capture_links, fields=("entry", "entry_id", "region_id"))
         region = region_model()
         if region is not None:
-            guard_save(region, self.capture_regions, fields=("is_archived",))
+            guard_save(
+                region,
+                self.capture_regions,
+                fields=("is_archived",),
+                skip_capture=changed_name,
+            )
 
     def items(self, using):
         return super().items(using).filter(status=LoreEntry.Status.PUBLISHED, is_archived=False)

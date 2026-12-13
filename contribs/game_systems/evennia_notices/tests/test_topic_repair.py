@@ -507,6 +507,98 @@ class TopicRepairTests(EvenniaTest):
             ignore.set_entry(self.account, self.char2)
             ignore.remove_entry(self.account, self.char2)
 
+    def test_pending_native_ignore_survives_unfollow_while_plots_is_unavailable(self):
+        self.require("plots", "scenes", "social")
+        from evennia_notices.models import TopicOccurrenceReceipt
+        from evennia_plots.follows import change_follow as follow_plot
+        from evennia_plots.models import PlotNoticeReceipt, PlotTag, PlotThread, ScenePlotLink
+        from evennia_scenes.models import Scene
+        from evennia_social import ignore
+
+        for account in (self.account, self.account2):
+            account.is_superuser = False
+            account.save(update_fields=["is_superuser"])
+            account.permissions.clear()
+        self.char1.permissions.clear()
+        self.char2.permissions.clear()
+        plot = PlotThread.create_thread("Pending native Ignore", self.char2)
+        plot.activate()
+        follow_plot(plot, self.char1)
+        tag = PlotTag.objects.create(name="Pending native topic", is_major=True)
+        plot.tags.add(tag)
+        topic = make_topic("tag", tag.name).key
+        change_follow(self.context, topic)
+        scene = Scene.objects.create(title="Pending native scene", creator=self.char2)
+        with self.captureOnCommitCallbacks(execute=False):
+            link, _ = ScenePlotLink.create_link(scene, plot, linked_by=self.char2)
+        row = PlotNoticeReceipt.objects.get(character=self.char1, activity__subject_id=link.pk)
+        outbox = TopicOutbox.objects.get(occurrence=row.event_key)
+
+        with patch("evennia_notices.topics.managed_ignore_snapshot.send", return_value=[]):
+            ignore.set_entry(self.account, self.char2)
+            ignore.remove_entry(self.account, self.char2)
+        witness = outbox.paths.get().witness
+        self.assertEqual(
+            witness["ignored_actors"][str(self.account.pk)],
+            [{"kind": "character", "id": self.char2.pk}],
+        )
+        change_follow(self.context, topic, stop=True)
+
+        drain(self.char1)
+
+        row.refresh_from_db()
+        occurrence = TopicOccurrenceReceipt.objects.get(occurrence=row.event_key)
+        self.assertEqual(row.state, PlotNoticeReceipt.State.SUPPRESSED)
+        self.assertEqual(occurrence.grants, {})
+        self.assertFalse(project(self.context, source="plots"))
+
+    def test_topic_only_ignored_actor_does_not_suppress_native_plot_route(self):
+        self.require("plots", "scenes", "social")
+        from evennia.utils.create import create_account, create_object
+
+        from evennia_notices.models import TopicOccurrenceReceipt
+        from evennia_plots.follows import change_follow as follow_plot
+        from evennia_plots.models import PlotNoticeReceipt, PlotTag, PlotThread, ScenePlotLink
+        from evennia_scenes.models import Scene
+        from evennia_social import ignore
+
+        self.account.is_superuser = False
+        self.account.save(update_fields=["is_superuser"])
+        self.account.permissions.clear()
+        self.char1.permissions.clear()
+        self.char2.permissions.clear()
+        other_account = create_account("Independent topic actor", "", "topic-test-author")
+        other_actor = create_object(
+            "evennia.DefaultCharacter", key="Topic-only actor character", nohome=True
+        )
+        other_account.characters.add(other_actor)
+        plot = PlotThread.create_thread("Independent native Plot route", other_actor)
+        plot.activate()
+        follow_plot(plot, self.char1)
+        tag = PlotTag.objects.create(name="Independent native topic", is_major=True)
+        plot.tags.add(tag)
+        topic = make_topic("tag", tag.name).key
+        change_follow(self.context, topic)
+        scene = Scene.objects.create(title="Native actor scene", creator=self.char2)
+        with self.captureOnCommitCallbacks(execute=False):
+            link, _ = ScenePlotLink.create_link(scene, plot, linked_by=self.char2)
+        row = PlotNoticeReceipt.objects.get(character=self.char1, activity__subject_id=link.pk)
+
+        with patch("evennia_notices.topics.managed_ignore_snapshot.send", return_value=[]):
+            ignore.set_entry(self.account, other_actor)
+            ignore.remove_entry(self.account, other_actor)
+
+        witness = TopicOutbox.objects.get(occurrence=row.event_key).paths.get().witness
+        self.assertEqual(
+            witness["ignored_actors"][str(self.account.pk)],
+            [{"kind": "character", "id": other_actor.pk}],
+        )
+        drain(self.char1)
+
+        occurrence = TopicOccurrenceReceipt.objects.get(occurrence=row.event_key)
+        self.assertEqual(occurrence.grants, {str(self.account.pk): "plots"})
+        self.assertTrue(project(self.context, source="plots"))
+
     def test_managed_pending_falls_back_on_the_real_puppet_drain(self):
         self.require("plots", "scenes")
         from evennia_plots import notices
@@ -537,6 +629,60 @@ class TopicRepairTests(EvenniaTest):
 
         row.refresh_from_db()
         self.assertEqual(row.state, PlotNoticeReceipt.State.MANAGED_FALLBACK_DELIVERED)
+        session.msg.assert_called_once()
+
+    def test_deferred_managed_rows_move_behind_ready_rows_in_small_drain(self):
+        self.require("plots", "scenes")
+        from evennia_plots import notices
+        from evennia_plots.follows import change_follow as follow_plot
+        from evennia_plots.models import PlotNoticeReceipt, PlotTag, PlotThread, ScenePlotLink
+        from evennia_plots.test_notice_adapter import SESSION_LIST, connected
+        from evennia_scenes.models import Scene
+
+        plot = PlotThread.create_thread("Fair managed fallback", self.char2)
+        plot.activate()
+        follow_plot(plot, self.char1)
+        tag = PlotTag.objects.create(name="Fair managed topic", is_major=True)
+        plot.tags.add(tag)
+        change_follow(self.context, make_topic("tag", tag.name).key)
+        deferred_scene = Scene.objects.create(title="Deferred scene", creator=self.char2)
+        ready_scene = Scene.objects.create(title="Ready scene", creator=self.char2)
+        with self.captureOnCommitCallbacks(execute=False):
+            deferred_link, _ = ScenePlotLink.create_link(deferred_scene, plot, linked_by=self.char2)
+            ready_link, _ = ScenePlotLink.create_link(ready_scene, plot, linked_by=self.char2)
+        deferred = PlotNoticeReceipt.objects.get(
+            character=self.char1, activity__subject_id=deferred_link.pk
+        )
+        ready = PlotNoticeReceipt.objects.get(
+            character=self.char1, activity__subject_id=ready_link.pk
+        )
+        session = connected(self.account, self.char1)
+        original_status = notices.Witnesses.status
+
+        def defer_first(witnesses, row, *, account=None):
+            if row.pk == deferred.pk:
+                return "defer"
+            return original_status(witnesses, row, account=account)
+
+        with (
+            override_settings(NOTICES_ENABLED=False),
+            patch(SESSION_LIST, return_value=[session]),
+            patch.object(notices.Witnesses, "status", autospec=True, side_effect=defer_first),
+        ):
+            notices._drain_committed(self.char1, 1, None)
+            deferred.refresh_from_db()
+            ready.refresh_from_db()
+            self.assertEqual(deferred.state, PlotNoticeReceipt.State.MANAGED_PENDING)
+            self.assertIsNotNone(deferred.last_attempt)
+            self.assertIsNone(ready.last_attempt)
+            session.msg.assert_not_called()
+
+            notices._drain_committed(self.char1, 1, None)
+
+        deferred.refresh_from_db()
+        ready.refresh_from_db()
+        self.assertEqual(deferred.state, PlotNoticeReceipt.State.MANAGED_PENDING)
+        self.assertEqual(ready.state, PlotNoticeReceipt.State.MANAGED_FALLBACK_DELIVERED)
         session.msg.assert_called_once()
 
     def test_sqlite_topic_ingress_retries_before_domain_effects(self):
@@ -585,6 +731,56 @@ class TopicRepairTests(EvenniaTest):
         self.assertEqual(len(attempts), 1)
         self.assertEqual(writes, ["once"])
 
+    def test_staged_native_accounts_match_guest_and_cache_filters(self):
+        from evennia.accounts.accounts import DefaultGuest
+        from evennia.accounts.models import AccountDB
+        from evennia.utils.create import create_account, create_object
+
+        from evennia_notices import topics
+
+        guest = create_account(
+            "Topics guest audience",
+            None,
+            "twenty-giant-falcons-83",
+            typeclass=DefaultGuest,
+        )
+        guest_character = create_object(
+            "evennia.DefaultCharacter", key="Topics guest character", nohome=True
+        )
+        guest.characters.add(guest_character)
+        observed = {}
+
+        def native_write(by_character, managed):
+            observed[self.char1.pk] = [
+                account.pk for account in by_character.get(self.char1.pk, ())
+            ]
+            observed[guest_character.pk] = [
+                account.pk for account in by_character.get(guest_character.pk, ())
+            ]
+
+        reset_cache = self.account.attributes.reset_cache
+        with (
+            patch("evennia_notices.topics._lock_account", return_value=self.account),
+            patch.object(self.account.attributes, "reset_cache", wraps=reset_cache) as reset,
+            topics.TopicBackend.unit("default"),
+        ):
+            topics.TopicBackend.native_stage((self.char1, guest_character), native_write, "default")
+
+        self.assertEqual(observed[self.char1.pk], [self.account.pk])
+        self.assertEqual(observed[guest_character.pk], [])
+        reset.assert_called_once()
+
+        observed.clear()
+        with (
+            patch(
+                "evennia_notices.topics._lock_account",
+                side_effect=AccountDB.DoesNotExist,
+            ),
+            topics.TopicBackend.unit("default"),
+        ):
+            topics.TopicBackend.native_stage((self.char1,), native_write, "default")
+        self.assertEqual(observed[self.char1.pk], [])
+
     def test_outbox_error_is_recorded_and_later_rows_continue(self):
         self.require("lore")
         from evennia_lore.models import LoreEntry, LoreTag
@@ -615,6 +811,173 @@ class TopicRepairTests(EvenniaTest):
         self.assertIsNone(first.settled_at)
         self.assertIsNotNone(first.last_attempt)
         self.assertIsNotNone(second.settled_at)
+
+    def test_ignore_defer_does_not_rollback_a_topic_source_write(self):
+        self.require("lore")
+        from evennia_lore.models import LoreEntry, LoreTag
+        from evennia_notices import topics
+
+        tag = LoreTag.objects.create(name="Deferred ingress policy", is_major=True)
+        change_follow(self.context, make_topic("tag", tag.name).key)
+        entry = LoreEntry.create_entry("Committed despite deferred Ignore", self.char2)
+        with (
+            self.captureOnCommitCallbacks(execute=False),
+            patch.object(topics, "_actor_policy", return_value="defer"),
+        ):
+            entry.tags.add(tag)
+
+        self.assertTrue(entry.tags.filter(pk=tag.pk).exists())
+        outbox = TopicOutbox.objects.get()
+        self.assertEqual(outbox.paths.get().suppressed_accounts, [])
+        self.assertIsNone(outbox.settled_at)
+        with patch.object(topics, "_actor_policy", return_value="allow"):
+            drain(self.char1)
+        outbox.refresh_from_db()
+        self.assertIsNotNone(outbox.settled_at)
+        self.assertTrue(project(self.context))
+
+    def test_provider_render_error_keeps_source_write_and_withholds_transition(self):
+        self.require("lore")
+        from django.db import OperationalError
+
+        from evennia_lore.models import LoreEntry, LoreTag
+        from evennia_notices import topics
+
+        tag = LoreTag.objects.create(name="Renderer failure", is_major=True)
+        change_follow(self.context, make_topic("tag", tag.name).key)
+        entry = LoreEntry.create_entry("Committed after renderer failure", self.char2)
+        with (
+            self.captureOnCommitCallbacks(execute=False),
+            patch.object(
+                topics,
+                "project_evidence",
+                side_effect=OperationalError("database is locked"),
+            ),
+        ):
+            entry.tags.add(tag)
+
+        self.assertTrue(entry.tags.filter(pk=tag.pk).exists())
+        self.assertEqual(TopicOutbox.objects.count(), 0)
+
+    def test_renderer_error_is_per_account_and_unknown_before_does_not_gain(self):
+        self.require("lore")
+        from django.db import OperationalError
+
+        from evennia_lore.models import LoreEntry, LoreTag
+        from evennia_notices import topics
+
+        self.account2.characters.add(self.char1)
+        tag = LoreTag.objects.create(name="Per-account render", is_major=True)
+        change_follow(self.context, make_topic("tag", tag.name).key)
+        entry = LoreEntry.create_entry("One viewer renderer fails", self.char2)
+
+        def one_known_viewer(witness, context, using):
+            if context.account.pk == self.account.pk:
+                raise OperationalError("database is locked")
+            return object()
+
+        with (
+            self.captureOnCommitCallbacks(execute=False),
+            patch.object(topics, "project_evidence", side_effect=one_known_viewer),
+        ):
+            entry.tags.add(tag)
+
+        path = TopicOutbox.objects.get().paths.get()
+        self.assertEqual(path.witness["viewers"], [self.account2.pk])
+
+        # Existing evidence that was unknown before the write must not be
+        # turned into a new notice when its renderer recovers afterward.
+        second_tag = LoreTag.objects.create(name="Unknown before", is_major=True)
+        second_entry = LoreEntry.create_entry("Unknown historical visibility", self.char2)
+        second_entry.tags.add(second_tag)
+        second_topic = make_topic("tag", second_tag.name).key
+        change_follow(self.context, second_topic)
+        TopicOutbox.objects.all().delete()
+        renders = {self.account.pk: 0, self.account2.pk: 0}
+
+        def recovers_after_before(witness, context, using):
+            aid = context.account.pk
+            renders[aid] += 1
+            if aid == self.account.pk and renders[aid] == 1:
+                raise OperationalError("database is locked")
+            return object()
+
+        with (
+            self.captureOnCommitCallbacks(execute=False),
+            patch.object(topics, "project_evidence", side_effect=recovers_after_before),
+        ):
+            second_entry.save(update_fields=["is_archived"])
+
+        self.assertTrue(second_entry.tags.filter(pk=second_tag.pk).exists())
+        self.assertFalse(TopicOutbox.objects.exists())
+
+    def test_audience_churn_keeps_only_locked_witness_viewers(self):
+        self.require("lore")
+        from evennia_lore.models import LoreEntry, LoreTag
+        from evennia_notices import topics
+
+        tag = LoreTag.objects.create(name="Audience churn", is_major=True)
+        change_follow(self.context, make_topic("tag", tag.name).key)
+        entry = LoreEntry.create_entry("Audience snapshot", self.char2)
+        roster_states = [
+            {self.char1.pk: {self.account.pk}},
+            {self.char1.pk: {self.account.pk}},
+            {self.char1.pk: {self.account.pk, self.account2.pk}},
+        ]
+
+        def changing_roster(character_ids, using):
+            return roster_states.pop(0)
+
+        with (
+            self.captureOnCommitCallbacks(execute=False),
+            patch.object(topics, "_account_map", side_effect=changing_roster),
+        ):
+            entry.tags.add(tag)
+
+        self.assertTrue(entry.tags.filter(pk=tag.pk).exists())
+        path = TopicOutbox.objects.get().paths.get()
+        self.assertEqual(path.witness["viewers"], [self.account.pk])
+        self.assertNotIn(self.account2.pk, path.witness["viewers"])
+
+    def test_canonical_topic_renames_remain_supported_without_topic_fanout(self):
+        self.require("lore")
+        from django.apps import apps
+
+        from evennia_lore.models import LoreEntry, LoreRegionLink, LoreTag
+        from evennia_notices.models import TopicFollow
+
+        tag = LoreTag.objects.create(name="Stable topic key", is_major=True)
+        entry = LoreEntry.create_entry("Rename witness", self.char2)
+        entry.tags.add(tag)
+        TopicFollow.objects.create(character=self.char1, namespace="tag", name="Renamed topic key")
+        tag.name = "Renamed topic key"
+        with self.captureOnCommitCallbacks(execute=False):
+            tag.save()
+        self.assertFalse(TopicOutbox.objects.exists())
+
+        TopicFollow.objects.create(
+            character=self.char1, namespace="tag", name="Renamed through queryset"
+        )
+        with self.captureOnCommitCallbacks(execute=False):
+            LoreTag.objects.filter(pk=tag.pk).update(name="Renamed through queryset")
+        tag.refresh_from_db()
+        self.assertEqual(tag.name, "Renamed through queryset")
+        self.assertFalse(TopicOutbox.objects.exists())
+
+        if apps.is_installed("evennia_regions"):
+            from evennia_regions.models import Region
+
+            region = Region.create_region("Stable region key", self.char2)
+            LoreRegionLink.create_link(entry, region.pk, linked_by=self.char2)
+            TopicFollow.objects.create(
+                character=self.char1, namespace="region", name="Renamed region key"
+            )
+            region.name = "Renamed region key"
+            with self.captureOnCommitCallbacks(execute=False):
+                region.save(update_fields=["name"])
+            region.refresh_from_db()
+            self.assertEqual(region.name, "Renamed region key")
+            self.assertFalse(TopicOutbox.objects.exists())
 
     def test_managed_plot_render_rejects_a_retargeted_link_after_evaluation(self):
         self.require("plots", "scenes")

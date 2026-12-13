@@ -153,6 +153,15 @@ class ProducerWork:
         self.callbacks.extend(child.callbacks)
 
 
+class EligibilitySnapshot(dict):
+    """Known viewer transitions, with provider failures marked as unknown."""
+
+    def __init__(self, *args, complete=True, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.complete = complete
+        self.unknown = defaultdict(set)
+
+
 class TopicBackend:
     @staticmethod
     @contextmanager
@@ -185,14 +194,37 @@ class TopicBackend:
 
     @staticmethod
     def eligible(evidence, using):
-        return _eligible(evidence, using)
+        try:
+            with transaction.atomic(using=using):
+                return _eligible(evidence, using)
+        except Exception:
+            logger.exception("Topics eligibility scan failed; deferring this transition")
+            return EligibilitySnapshot(complete=False)
+
+    @staticmethod
+    def eligible_snapshot(snapshot, using):
+        try:
+            with transaction.atomic(using=using):
+                return TopicBackend.eligible(snapshot(), using)
+        except Exception:
+            logger.exception("Topics provider capture failed; deferring this transition")
+            return EligibilitySnapshot(complete=False)
 
     @staticmethod
     def stage_delta(before, after, using, *, occurrence=None):
+        if not getattr(before, "complete", True) or not getattr(after, "complete", True):
+            return
+        unknown_before = getattr(before, "unknown", {})
+        unknown_after = getattr(after, "unknown", {})
         work = _active_units.get()[using]
-        for (path, follow), viewers in after.items():
-            gained = viewers - before.get((path, follow), set())
+        for pair, viewers in after.items():
+            before_unknown = unknown_before.get(pair, set())
+            after_unknown = unknown_after.get(pair, set())
+            known_before = before.get(pair, set()) - before_unknown
+            known_after = viewers - after_unknown
+            gained = known_after - known_before - before_unknown
             if gained:
+                path, follow = pair
                 work.paths.append((path, follow, occurrence, gained, mutation_actor()))
 
     @staticmethod
@@ -220,17 +252,33 @@ def _eligible(evidence, using):
     accounts = AccountDB.objects.using(using).in_bulk(
         {aid for viewers in memberships.values() for aid in viewers}
     )
-    result = {}
+    result = EligibilitySnapshot()
     for path in evidence:
         for follow in by_key[path.topic]:
-            result[path, follow] = {
-                aid
-                for aid in memberships.get(follow.character_id, ())
-                if aid in accounts
-                and not is_guest(accounts[aid])
-                and project_evidence(path, NoticeContext(accounts[aid], follow.character), using)
-                is not None
-            }
+            key = (path, follow)
+            result[key] = set()
+            for aid in memberships.get(follow.character_id, ()):
+                if aid not in accounts:
+                    continue
+                try:
+                    with transaction.atomic(using=using):
+                        account = accounts[aid]
+                        if is_guest(account):
+                            continue
+                        visible = project_evidence(
+                            path, NoticeContext(account, follow.character), using
+                        )
+                except Exception:
+                    result.unknown[key].add(aid)
+                    logger.warning(
+                        "Topics provider %s could not render for account %s; withholding it",
+                        path.provider,
+                        aid,
+                        exc_info=True,
+                    )
+                    continue
+                if visible is not None:
+                    result[key].add(aid)
     return result
 
 
@@ -238,10 +286,23 @@ def _account_map(character_ids, using):
     owners = defaultdict(set)
     if not character_ids:
         return owners
+    wanted = set(character_ids)
+    matches = {}
     for account_id, roster in playable_accounts(AccountDB.objects.using(using)):
-        for character in roster:
-            if character.pk in character_ids:
-                owners[character.pk].add(account_id)
+        characters = {
+            character.pk
+            for character in roster
+            if character.pk in wanted and not is_guest(character)
+        }
+        if characters:
+            matches[account_id] = characters
+    accounts = AccountDB.objects.using(using).in_bulk(matches)
+    for account_id, characters in matches.items():
+        account = accounts.get(account_id)
+        if account is None or is_guest(account):
+            continue
+        for character_id in characters:
+            owners[character_id].add(account_id)
     return owners
 
 
@@ -251,14 +312,22 @@ def _flush(work, using):
     candidates = {follow.character_id for _, follow, _, _, _ in work.paths}
     native = {character.pk for chars, _ in work.callbacks for character in chars}
     seen = _account_map(candidates | native, using)
-    accounts = {
-        pk: _lock_account(pk, using=using)
-        for pk in sorted({pk for ids in seen.values() for pk in ids})
-    }
+    accounts = {}
+    for pk in sorted({pk for ids in seen.values() for pk in ids}):
+        try:
+            account = _lock_account(pk, using=using)
+        except AccountDB.DoesNotExist:
+            continue
+        account.attributes.reset_cache()
+        accounts[pk] = account
     current = _account_map(candidates | native, using)
     if any(pk not in accounts for ids in current.values() for pk in ids):
-        raise RuntimeError("Topic audience changed during the producer unit. Retry the write.")
-    by_character = {pk: [accounts[aid] for aid in sorted(aids)] for pk, aids in current.items()}
+        logger.warning("Topic audience changed during a producer unit; skipping new accounts")
+    by_character = {
+        pk: [accounts[aid] for aid in sorted(aids & accounts.keys())]
+        for pk, aids in current.items()
+        if aids & accounts.keys()
+    }
     owners = {
         pk: _recipient("character", pk, using=using)
         for pk in sorted(candidates & by_character.keys())
@@ -266,9 +335,11 @@ def _flush(work, using):
     grouped = defaultdict(lambda: defaultdict(set))
     for path, follow, occurrence, viewers, actor in work.paths:
         if follow.character_id in owners:
-            grouped[follow.character_id, path.subject, occurrence][path, follow, actor].update(
-                viewers
-            )
+            witnessed = viewers & current.get(follow.character_id, set()) & accounts.keys()
+            if witnessed:
+                grouped[follow.character_id, path.subject, occurrence][path, follow, actor].update(
+                    witnessed
+                )
     managed = defaultdict(set)
     for character_id, _, occurrence in grouped:
         if occurrence:
@@ -291,7 +362,8 @@ def _flush(work, using):
                     suppressed_accounts=[
                         account.pk
                         for account in by_character[character_id]
-                        if _starting_policy(path, viewers, actor, account, using) == "suppress"
+                        if account.pk in viewers
+                        and _starting_policy(path, viewers, actor, account, using) == "suppress"
                     ],
                 )
                 for (path, follow, actor), viewers in paths.items()
@@ -380,9 +452,16 @@ def _witness_data(witness, viewers, actor):
 
 def _starting_policy(witness, viewers, actor, viewer, using):
     path = TopicEvidence(witness=_witness_data(witness, viewers, actor))
-    policy = _actor_policy(path, viewer, using, {})
+    try:
+        with transaction.atomic(using=using):
+            policy = _actor_policy(path, viewer, using, {})
+    except Exception:
+        logger.warning(
+            "Topics Ignore policy unavailable at ingress; deferring this viewer", exc_info=True
+        )
+        return "defer"
     if policy == "defer":
-        raise RetryRouting
+        logger.warning("Topics Ignore policy unavailable at ingress; deferring this viewer")
     return policy
 
 
@@ -435,8 +514,8 @@ def _visible_path(paths, context, using, *, pending=False):
     return None
 
 
-def _pending_paths(outbox, using):
-    paths = list(outbox.paths.all())
+def _pending_paths(outbox, using, paths=None):
+    paths = list(paths if paths is not None else outbox.paths.all())
     enrollments = TopicFollow.objects.using(using).in_bulk({path.enrollment_id for path in paths})
     return [
         path
@@ -604,7 +683,8 @@ def _topic_result(owner, outbox, accounts, eligible, paths, using, *, fresh):
 
 
 def _route_outbox(owner, outbox, accounts, using, *, fresh):
-    paths = _pending_paths(outbox, using)
+    native_paths = list(outbox.paths.all().order_by("pk"))
+    paths = _pending_paths(outbox, using, native_paths)
     claim = (
         TopicItemReceipt.objects.using(using)
         .filter(recipient=owner, subject=outbox.subject)
@@ -639,10 +719,33 @@ def _route_outbox(owner, outbox, accounts, using, *, fresh):
         .exists()
     ):
         return
-    _managed_route_outbox(owner, outbox, accounts, eligible, paths, row, adapter, using, fresh)
+    _managed_route_outbox(
+        owner,
+        outbox,
+        accounts,
+        eligible,
+        paths,
+        row,
+        adapter,
+        using,
+        fresh=fresh,
+        native_paths=native_paths,
+    )
 
 
-def _managed_route_outbox(owner, outbox, accounts, eligible, paths, row, adapter, using, fresh):
+def _managed_route_outbox(
+    owner,
+    outbox,
+    accounts,
+    eligible,
+    paths,
+    row,
+    adapter,
+    using,
+    *,
+    fresh,
+    native_paths,
+):
     from evennia_plots.integrations.notices import _managed_route, event_for, stored_event
 
     native = row.State
@@ -677,6 +780,8 @@ def _managed_route_outbox(owner, outbox, accounts, eligible, paths, row, adapter
             for account in accounts:
                 mode = effective_mode(account, "plots")
                 if mode == "off":
+                    continue
+                if _native_plot_suppressed(native_paths, event, account.pk):
                     continue
                 current = NoticeContext(account, owner.character)
                 outcome = evaluate(adapter, [event], current)[event.event_id]
@@ -771,14 +876,16 @@ def snapshot_paths(recipient, viewer):
     responses = managed_ignore_snapshot.send(
         sender=TopicOccurrenceReceipt, viewer=viewer, character_id=recipient.character_id
     )
-    if not any(result is True for _, result in responses):
+    managed_snapshot_available = any(result is True for _, result in responses)
+    if not managed_snapshot_available:
         _snapshot_stored_plot_suppressions(recipient, viewer, using)
     cache = {}
     for path in (
         TopicEvidence.objects.using(using)
-        .select_for_update()
+        .select_for_update(of=("self",))
         .filter(outbox__recipient=recipient)
         .filter(Q(outbox__settled_at__isnull=True) | Q(claim__isnull=False))
+        .select_related("outbox")
         .order_by("pk")
     ):
         policy = _actor_policy(path, viewer, using, cache)
@@ -787,6 +894,8 @@ def snapshot_paths(recipient, viewer):
         if policy == "suppress" and viewer.pk not in path.suppressed_accounts:
             path.suppressed_accounts = sorted([*path.suppressed_accounts, viewer.pk])
             path.save(update_fields=["suppressed_accounts"])
+        if not managed_snapshot_available and path.outbox.occurrence:
+            _snapshot_denied_actors(path, viewer, using, cache)
 
 
 def _snapshot_stored_plot_suppressions(recipient, viewer, using):
@@ -829,6 +938,55 @@ def _snapshot_stored_plot_suppressions(recipient, viewer, using):
                 account=viewer,
                 defaults={"reason": "hidden"},
             )
+
+
+def _snapshot_denied_actors(path, viewer, using, cache):
+    """Remember which old-policy denials also apply to a native Plot event."""
+    from evennia.objects.models import ObjectDB
+
+    witness = path.witness
+    refs = list(witness.get("actors", ()))
+    if witness.get("actor"):
+        refs.append(witness["actor"])
+    denied = {}
+    for actor_data in refs:
+        actor = ActorRef(**actor_data)
+        key = (actor.kind, actor.id)
+        if key not in cache:
+            model = {"account": AccountDB, "character": ObjectDB}.get(actor.kind)
+            instance = model.objects.using(using).filter(pk=actor.id).first() if model else None
+            cache[key] = (
+                notice_ignore_status(viewer, instance, policy_cache=cache)
+                if instance is not None
+                else "invalid"
+            )
+        if cache[key] != "allow":
+            denied[key] = asdict(actor)
+    if not denied:
+        return
+    by_account = dict(witness.get("ignored_actors", {}))
+    account_key = str(viewer.pk)
+    previous = {
+        (actor.get("kind"), actor.get("id")): actor
+        for actor in by_account.get(account_key, ())
+        if isinstance(actor, dict)
+    }
+    previous.update(denied)
+    by_account[account_key] = [previous[key] for key in sorted(previous)]
+    path.witness = {**witness, "ignored_actors": by_account}
+    path.save(update_fields=["witness"])
+
+
+def _native_plot_suppressed(paths, event, account_id):
+    native_actors = set(event.actors)
+    for path in paths:
+        denied = path.witness.get("ignored_actors", {}).get(str(account_id), ())
+        try:
+            if any(ActorRef(**actor) in native_actors for actor in denied):
+                return True
+        except (TypeError, KeyError):
+            raise RetryRouting("Cannot verify the saved native Plot Ignore witness") from None
+    return False
 
 
 def blocks_legacy_route(owner, occurrence):

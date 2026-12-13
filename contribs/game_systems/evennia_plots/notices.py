@@ -322,6 +322,7 @@ def _route(row_id, character, *, fresh=False, context=None):
         witnesses = Witnesses([row])
         status = witnesses.status(row)
         if managed and status == "defer":
+            row.save(update_fields=["last_attempt"])
             return
         policies = _snapshot(row, accounts, witnesses) if status == "visible" else {}
         if status == "invalid" or (
