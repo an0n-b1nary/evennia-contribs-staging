@@ -115,9 +115,9 @@ class PlotFollowTests(EvenniaTest):
         before = models.PlotActivity.objects.count(), models.PlotNoticeReceipt.objects.count()
         writer = models.with_plot_writer
 
-        def lose_owner(plot_id, operation):
+        def lose_owner(plot_id, operation, *, using):
             threads.remove_owner(self.plot, self.char1, self.char2)
-            return writer(plot_id, operation)
+            return writer(plot_id, operation, using=using)
 
         with (
             patch.object(models, "with_plot_writer", side_effect=lose_owner),
@@ -128,9 +128,9 @@ class PlotFollowTests(EvenniaTest):
             self.assertIn("Only the plot's owners", msg.call_args.args[0])
         receiver.assert_not_called()
 
-        def lose_staff(plot_id, operation):
+        def lose_staff(plot_id, operation, *, using):
             with patch("evennia_plots.commands.is_plot_staff", return_value=False):
-                return writer(plot_id, operation)
+                return writer(plot_id, operation, using=using)
 
         with (
             patch.object(models, "with_plot_writer", side_effect=lose_staff),
