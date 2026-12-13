@@ -252,12 +252,18 @@ class MapSuite:
                 sink["console_errors"].append(message.text)
 
         page.on("console", console)
-        page.on(
-            "requestfailed",
-            lambda request: sink["failed_requests"].append(
-                {"url": request.url, "error": request.failure}
-            ),
-        )
+
+        def failed(request):
+            # Chromium reports a failed response the page never reads the body
+            # of as aborted; that is expected for a failure this pass made.
+            path = urlsplit(request.url).path
+            if request.failure == "net::ERR_ABORTED" and any(
+                path == expected for _, expected in self.expected_status
+            ):
+                return
+            sink["failed_requests"].append({"url": request.url, "error": request.failure})
+
+        page.on("requestfailed", failed)
 
         def response(resp):
             path = urlsplit(resp.url).path
@@ -1616,6 +1622,39 @@ class MapSuite:
         listed = page.locator("#evennia-maps-list").inner_text()
         assert "The Cistern" in listed and GARDEN not in listed, listed
         seen["stale switch in flight"] = {"undercroft_fetches": fetches(undercroft) - below_before}
+
+        # Away and back while this floor's refresh is in flight, and the
+        # refresh then fails: the floor is drawn at once from its own last
+        # good data, never with the other floor's glows or rooms, and stays so.
+        glows_below = page.locator("path.evennia-maps-now").count()
+        held.clear()
+        page.route(TILE_FEED, hold_first)
+        page.clock.run_for(60_000)
+        for _ in range(50):
+            if held:
+                break
+            page.wait_for_timeout(100)
+        assert held and f"/planes/{undercroft}/tiles/" in held[0].request.url, held
+        self.base_layer(page, OVERWORLD)
+        listed = page.locator("#evennia-maps-list").inner_text()
+        assert GARDEN in listed and "The Cistern" not in listed, listed
+        self.base_layer(page, UNDERCROFT)
+        listed = page.locator("#evennia-maps-list").inner_text()
+        assert "The Cistern" in listed and GARDEN not in listed, ("back mid-refresh", listed)
+        assert page.locator("path.evennia-maps-now").count() == glows_below, glows_below
+        # A server error rather than a dropped request, so the diagnostics
+        # case can allow exactly this one failure.
+        self.expected_status.add((503, urlsplit(held[0].request.url).path))
+        held[0].fulfill(status=503, body="")
+        page.unroute(TILE_FEED, hold_first)
+        page.wait_for_timeout(500)
+        listed = page.locator("#evennia-maps-list").inner_text()
+        assert "The Cistern" in listed and GARDEN not in listed, ("after failure", listed)
+        assert page.locator("path.evennia-maps-now").count() == glows_below, glows_below
+        assert not page.locator(".evennia-maps-error").is_visible(), page.locator(
+            ".evennia-maps-error"
+        ).inner_text()
+        seen["back mid-refresh, refresh failed"] = {"glows": glows_below}
         self.note("refresh", {"requests": seen, "panel_title": title})
 
     # -- run ---------------------------------------------------------------

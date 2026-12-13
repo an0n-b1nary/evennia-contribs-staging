@@ -1192,7 +1192,8 @@
     // One group per sibling elevation, created eagerly and empty so the
     // layer control holds a stable object; contents arrive lazily.
     var groupsById = {};
-    var loading = {};
+    // A floor's first fetch, while it is pending or after it succeeded.
+    var firstLoad = {};
     layers.forEach(function (layer) {
       groupsById[layer.id] = L.layerGroup();
     });
@@ -1224,6 +1225,10 @@
     var cellsByPlane = {}; // planeId -> {room_id: record}
     var shapeByPlane = {}; // planeId -> planeShape() of what was drawn
     var fetchedAt = {}; // planeId -> Date.now() of its cached tiles
+    // planeId -> the floor's last tiles fetched successfully. A floor switch
+    // draws from these, never from a refresh still on its way, so a floor
+    // always shows its own glows and room list.
+    var tilesByPlane = {};
     var listEntries = {};
     var shownListKey = null;
     var shownTerrainKey = null;
@@ -1372,31 +1377,41 @@
       updateActivityKey();
     }
 
-    // The tile feed is fetched once per floor and cached; a refresh replaces
-    // the cache, so a later floor switch shows fresh data.
+    // The tile feed is fetched once per floor and cached; a successful
+    // refresh replaces the cache, so a later floor switch shows fresh data. A
+    // failed one leaves the last good data in place.
     function fetchPlane(planeId) {
-      var request = fetchAllTiles(tilesUrlTemplate, planeId).then(function (tiles) {
+      return fetchAllTiles(tilesUrlTemplate, planeId).then(function (tiles) {
+        tilesByPlane[planeId] = tiles;
         fetchedAt[planeId] = Date.now();
         return tiles;
       });
-      loading[planeId] = request;
-      return request;
     }
 
     function load(planeId, fit) {
-      if (!loading[planeId]) {
-        fetchPlane(planeId);
+      if (tilesByPlane[planeId]) {
+        // Drawn at once from the last good data. A refresh of this floor still
+        // on its way redraws it when it lands (see refresh).
+        draw(planeId, tilesByPlane[planeId], fit);
+        return Promise.resolve();
       }
-      return loading[planeId]
-        .then(function (tiles) {
+      if (!firstLoad[planeId]) {
+        firstLoad[planeId] = fetchPlane(planeId);
+      }
+      return firstLoad[planeId]
+        .then(function () {
           if (planeId === activePlaneId) {
-            draw(planeId, tiles, fit);
+            draw(planeId, tilesByPlane[planeId], fit);
           }
         })
         .catch(function () {
           // Most often a 403: the tiles API requires an authenticated
-          // account, while this page itself may be public.
-          showError(container, "Could not load map tiles. You may need to log in.");
+          // account, while this page itself may be public. A later switch
+          // or refresh tries again.
+          delete firstLoad[planeId];
+          if (planeId === activePlaneId) {
+            showError(container, "Could not load map tiles. You may need to log in.");
+          }
         });
     }
 
@@ -1433,11 +1448,15 @@
         }
         return;
       }
+      var planeId = activePlaneId;
+      if (firstLoad[planeId] && !tilesByPlane[planeId]) {
+        // The floor's first fetch is still on its way: that is the fresh data.
+        scheduleNext();
+        return;
+      }
       inFlight = true;
       clearTimeout(timer);
       timer = null;
-      var planeId = activePlaneId;
-      var previous = loading[planeId];
       fetchPlane(planeId)
         .then(function (tiles) {
           clearError(container);
@@ -1447,10 +1466,7 @@
           }
         })
         .catch(function () {
-          // Keep showing (and caching) the last data; try again next tick.
-          if (previous) {
-            loading[planeId] = previous;
-          }
+          // Keep showing (and caching) the last good data; try again next tick.
         })
         .then(function () {
           inFlight = false;
@@ -1539,7 +1555,7 @@
         });
         if (selected) {
           activePlaneId = selected.id;
-          var cached = !!loading[selected.id];
+          var cached = !!tilesByPlane[selected.id];
           load(selected.id, true);
           if (cached && stale(selected.id)) {
             refresh("switch");
