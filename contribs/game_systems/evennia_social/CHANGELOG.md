@@ -9,8 +9,10 @@ All notable changes to `evennia_social` are documented here.
 - Add `presence.web_viewer(viewer)`, the one rule for whether a web visitor's
   character is there for the same-room exception (connected in game), and
   `presence.findable_among(characters, viewer)`, a batch `is_findable` that asks
-  the room visibility policy once per room. The map's who's-here overlay now
-  uses `web_viewer`; its output is unchanged.
+  the room visibility policy about all the characters' rooms at once, through
+  Evennia Links' `room_visibility_many` (now required: `evennia-links>=0.8.18`).
+  The map's who's-here overlay now uses `web_viewer` and `findable_among`; its
+  output is unchanged.
 
 ## 0.11.2 — 2026-11-18
 

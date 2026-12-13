@@ -25,10 +25,10 @@ Every presence surface asks this module, so the settings can't disagree:
 in-game viewer uses ``is_publicly_findable`` / ``is_publicly_listed``; web
 code with a viewer passes it through ``web_viewer`` first. Surfaces that
 check many characters at once use ``findable_among``, which asks the room
-visibility policy once per room rather than once per character.
+visibility policy about all their rooms at once.
 """
 
-from evennia_links.travel import room_visibility
+from evennia_links.travel import room_visibility, room_visibility_many
 from evennia_social.social import is_staff
 
 FINDABLE = "findable"
@@ -87,8 +87,9 @@ def findable_among(characters, viewer=None):
 
     The batch form of ``is_findable``, with the same answer for each
     character. The room visibility policy (``LINKS_ROOM_VISIBILITY``) may
-    query the database, so it is asked once per distinct room rather than
-    once per character.
+    query the database, so it is asked about every room once, together
+    (``room_visibility_many``): a policy with a batch form then costs the
+    same however many rooms there are.
 
     Args:
         characters: Iterable of characters.
@@ -97,20 +98,24 @@ def findable_among(characters, viewer=None):
     Returns:
         set: Primary keys of the findable characters.
     """
-    visible_rooms = {}
     found = set()
+    remote = []
     for character in characters:
         if character is None:
             continue
         if _sees_through(character, viewer):
             found.add(character.pk)
+        else:
+            remote.append(character)
+    rooms = [getattr(character, "location", None) for character in remote]
+    hidden = {
+        pk
+        for pk, answer in room_visibility_many([r for r in rooms if r is not None], viewer).items()
+        if answer is False
+    }
+    for character, room in zip(remote, rooms, strict=True):
+        if room is not None and room.pk in hidden:
             continue
-        room = getattr(character, "location", None)
-        if room is not None:
-            if room.pk not in visible_rooms:
-                visible_rooms[room.pk] = room_visibility(room, viewer) is not False
-            if not visible_rooms[room.pk]:
-                continue
         if visibility(character) == FINDABLE:
             found.add(character.pk)
     return found

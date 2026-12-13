@@ -54,24 +54,24 @@ def provide(sender, room_ids, staff, viewer=None, **kwargs):
     # The same-room exception is for someone who is there: a viewer not
     # connected in game is treated as the public (presence.web_viewer).
     viewer = presence.web_viewer(viewer)
-    present = {}
-    seen = set()
+    here = {}
     for character in get_connected_characters():
         # A character puppeted from several sessions appears once.
-        if character.pk in seen:
-            continue
-        seen.add(character.pk)
         location = character.location
-        if location is None or location.pk not in wanted:
-            continue
+        if location is not None and location.pk in wanted:
+            here[character.pk] = character
+    # is_findable for everyone at once, so the room policy is asked about
+    # all the rooms together. With no viewer this is is_publicly_findable.
+    findable = set() if staff else presence.findable_among(here.values(), viewer)
+    present = {}
+    for character in here.values():
         if staff:
             name = character.key + presence.staff_marker(character)
-        elif presence.is_findable(character, viewer):
-            # With no viewer this is is_publicly_findable.
+        elif character.pk in findable:
             name = character.key
         else:
             continue
-        present.setdefault(location.pk, []).append(name)
+        present.setdefault(character.location.pk, []).append(name)
     if not present:
         return {}
     return {"present": {room_id: sorted(names) for room_id, names in present.items()}}

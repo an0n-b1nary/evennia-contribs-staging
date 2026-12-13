@@ -129,6 +129,17 @@ class TestFindableAmong(SocialTestCase):
         presence.findable_among(self.everyone)
         self.assertEqual(sorted(_VISIBILITY_CALLS), sorted([self.room1.pk, self.room2.pk]))
 
+    def test_a_batch_policy_is_asked_once_for_every_room(self):
+        def many(rooms, viewer=None):
+            batches.append(sorted(room.pk for room in rooms))
+            return {room.pk: counted_visibility(room, viewer) for room in rooms}
+
+        batches = []
+        self.room1.db.test_visibility = False
+        with patch.object(counted_visibility, "many", many, create=True):
+            self.assertEqual(presence.findable_among(self.everyone), {self.char3.pk, self.char4.pk})
+        self.assertEqual(batches, [sorted([self.room1.pk, self.room2.pk])])
+
     def test_nothing_in_nothing_out(self):
         self.assertEqual(presence.findable_among([]), set())
         self.assertEqual(presence.findable_among([None]), set())
