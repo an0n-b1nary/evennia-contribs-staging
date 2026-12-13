@@ -398,8 +398,9 @@ Every tile in the feed has an `inside` object, at its empty value when the cell 
   the cell's shape.
 
 The feed's single `collect_tile_overlays` send covers the plane's rooms and every visible
-room inside, so its cost is flat in the number of portal cells and rooms inside. Plane
-and room visibility for rooms inside are asked in batch (see [Privacy](#privacy)).
+room inside. With the default rule or a `.many` batch form, plane and room visibility for
+rooms inside are asked in batch, so the feed's cost is flat in the number of portal cells
+and rooms inside; a rule without `.many` is asked room by room (see [Privacy](#privacy)).
 
 ### Browsable API with Evennia's API disabled
 
@@ -747,8 +748,10 @@ If regions is installed, set `REGIONS_ROOM_VISIBILITY` to the same callback.
 A callback whose rule costs a query per room should also offer the batch form
 `callback.many = many(rooms, viewer) -> {room.pk: True | False | None}`, the
 contract Evennia Links' `room_visibility_many` uses (evennia-building's
-`room_visibility` already has one). Maps then answers every portal destination
-on a plane in one call. It must give the same answers the single form gives;
+`room_visibility` already has one). Maps then answers portal destinations and the
+rooms inside portal cells in a fixed number of calls, however many there are: up
+to two batches for portal destinations and up to two for the rooms inside, per
+tile-feed request. It must give the same answers the single form gives;
 `None` hides the room, and any other non-boolean value, a missing pk or an
 exception hides every room in the batch (logged). Regions ignores `.many`.
 

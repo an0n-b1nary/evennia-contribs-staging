@@ -39,11 +39,11 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - The tile feed checks portal destinations' planes and rooms in batch. A
-  `MAPS_ROOM_VISIBILITY` callable with a
-  `.many` attribute (such as evennia-building's `room_visibility`) is now asked in batch
-  for portal destinations and the rooms inside portal cells; a batch that raises, leaves out a room or answers anything
-  but `True`, `False` or `None`, or returns something other than a dict, hides every
-  room in it (logged). A callable without `.many` is asked room by room: for portal
+  `MAPS_ROOM_VISIBILITY` callable with a `.many` attribute (such as evennia-building's
+  `room_visibility`) is now asked in batch for portal destinations and the rooms inside
+  portal cells; a batch that raises, leaves out a room, answers anything but `True`,
+  `False` or `None`, or returns something other than a dict hides every room in it
+  (logged). A callable without `.many` is asked room by room: for portal
   destinations no more often than before, but every room inside a portal cell's
   interiors is one call per tile-feed request, so a rule that costs a query per room
   should offer `.many` to keep the feed's cost flat.
