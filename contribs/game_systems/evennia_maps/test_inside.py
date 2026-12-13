@@ -19,6 +19,7 @@ so a per-room policy call shows up in a query count.
 
 import contextlib
 import json
+from collections import defaultdict
 from unittest import mock
 
 from django.apps import apps
@@ -128,6 +129,16 @@ def integer_many(room, viewer=None):
 
 
 integer_many.many = lambda rooms, viewer=None: {room.pk: 1 for room in rooms}
+
+
+def defaulting_many(room, viewer=None):
+    return True
+
+
+# Leaves the first room out, and a defaultdict would answer True for it.
+defaulting_many.many = lambda rooms, viewer=None: defaultdict(
+    lambda: True, {room.pk: True for room in rooms[1:]}
+)
 
 
 def list_many(room, viewer=None):
@@ -282,7 +293,14 @@ class TestBatchVisibility(MapsTestCase):
 
     def test_a_broken_batch_form_hides_every_room_in_the_batch(self):
         rooms = self.rooms()
-        for name in ("raising_many", "omitting_many", "truthy_many", "integer_many", "list_many"):
+        for name in (
+            "raising_many",
+            "omitting_many",
+            "defaulting_many",
+            "truthy_many",
+            "integer_many",
+            "list_many",
+        ):
             with (
                 self.subTest(policy=name),
                 self.settings(MAPS_ROOM_VISIBILITY=f"evennia_maps.test_inside.{name}"),
@@ -914,7 +932,13 @@ class TestInsidePrivacy(InsideTestCase):
 
     def test_a_broken_batch_form_hides_portals_and_inside(self):
         self.tavern_activity()
-        for name in ("raising_many", "omitting_many", "truthy_many", "list_many"):
+        for name in (
+            "raising_many",
+            "omitting_many",
+            "defaulting_many",
+            "truthy_many",
+            "list_many",
+        ):
             with (
                 self.subTest(policy=name),
                 self.settings(MAPS_ROOM_VISIBILITY=f"evennia_maps.test_inside.{name}"),

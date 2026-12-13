@@ -1576,6 +1576,59 @@ class MapSuite:
         assert [link["href"] for link in map_link] == [f"/map/{interior}/live/"], map_link
         statuses = self.links_resolve(live, map_link)
         self.shot(live, "live-inside-panel")
+
+        # (c) The open panel follows the next refresh: its "Inside" section
+        # is rebuilt from the new tile, and the focus stays on the same link
+        # while it exists, then falls back to the panel, never the page.
+        refreshed_inside = {"counts": None}
+
+        def changed_inside(route):
+            response = route.fetch()
+            payload = response.json()
+            for tile in payload["results"]:
+                if tile["room_name"] == "Consulate Hall":
+                    counts = refreshed_inside["counts"]
+                    tile["inside"] = {
+                        **counts,
+                        "interiors": (
+                            [{"plane_id": interior, "via": "Consulate Lobby", **counts}]
+                            if counts["present_count"]
+                            else []
+                        ),
+                    }
+            route.fulfill(response=response, json=payload)
+
+        quiet = {
+            "active_present_count": 0,
+            "has_active_scene": False,
+            "rp_now": False,
+            "active_scenes": [],
+            "upcoming_events": [],
+        }
+        live.route(is_tile_feed, changed_inside)
+        try:
+            map_inside = live.locator("#evennia-maps-panel a", has_text="Map inside")
+            map_inside.focus()
+            refreshed_inside["counts"] = {**quiet, "present_count": 4}
+            with live.expect_response(lambda response: TILE_FEED.search(response.url)):
+                live.clock.run_for(60_000)
+            live.wait_for_timeout(300)
+            quieter = self.panel_contents(live)
+            assert quieter["title"] == "Consulate Hall", quieter
+            assert "4 people" in quieter["text"], quieter["text"]
+            assert "RP happening now" not in quieter["text"], quieter["text"]
+            assert live.evaluate("document.activeElement.textContent").startswith(
+                "Map inside, via Consulate Lobby"
+            )
+            refreshed_inside["counts"] = {**quiet, "present_count": 0}
+            with live.expect_response(lambda response: TILE_FEED.search(response.url)):
+                live.clock.run_for(60_000)
+            live.wait_for_timeout(300)
+            emptied = self.panel_contents(live)
+            assert "Inside, via Consulate Lobby" not in emptied["sections"], emptied
+            assert live.evaluate("document.activeElement.id") == "evennia-maps-panel"
+        finally:
+            live.unroute(is_tile_feed, changed_inside)
         live.keyboard.press("Escape")
         self.note(
             "inside_activity",
@@ -1588,6 +1641,7 @@ class MapSuite:
                 "feed_inside": tile["inside"],
                 "panel": panel,
                 "map_link_statuses": statuses,
+                "refreshed_panel": {"quieter": quieter["text"], "emptied": emptied["sections"]},
             },
         )
 

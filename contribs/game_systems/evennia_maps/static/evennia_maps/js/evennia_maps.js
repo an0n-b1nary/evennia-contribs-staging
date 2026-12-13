@@ -49,8 +49,10 @@
  * visible, one request each (planes of up to 500 tiles). Nothing is fetched
  * while the tab is hidden. A refresh updates tooltips, badges, overlays and
  * the room list in place; the open room panel, the map position and the
- * keyboard focus stay where they are. A failed refresh keeps the last data
- * and tries again next time.
+ * keyboard focus stay where they are. An open panel's "Inside" sections are
+ * rebuilt from the new tile (they come from the tile feed), keeping the focus
+ * on the same link where it still exists. A failed refresh keeps the last
+ * data and tries again next time.
  *
  * The room panel: clicking a tile (or its room-list button) asks the
  * room-detail route about that one room and shows the answer beside the
@@ -642,13 +644,39 @@
         );
       }
     });
-    (insideSections || []).forEach(function (section) {
-      body.appendChild(panelSection(section.title, section.summary, section.items));
-    });
+    // The "Inside" sections sit in a wrapper of their own, so a refresh can
+    // rebuild them without touching the rest of the panel.
+    var insideWrap = el("div", "evennia-maps-panel-inside");
+    fillInside(insideWrap, insideSections);
+    body.appendChild(insideWrap);
     (detail.sections || []).forEach(function (section) {
       body.appendChild(panelSection(section.title, section.summary, section.items));
     });
-    if (!body.childNodes.length) {
+    syncEmptyNote(body);
+  }
+
+  function fillInside(wrap, insideSections) {
+    wrap.textContent = "";
+    (insideSections || []).forEach(function (section) {
+      wrap.appendChild(panelSection(section.title, section.summary, section.items));
+    });
+  }
+
+  function syncEmptyNote(body) {
+    // "Nothing else is known" shows exactly when the panel has nothing else.
+    var note = body.querySelector(".evennia-maps-panel-empty");
+    var content = Array.prototype.some.call(body.children, function (node) {
+      if (node === note || node.classList.contains("evennia-maps-panel-error")) {
+        return false;
+      }
+      if (node.classList.contains("evennia-maps-panel-inside")) {
+        return node.children.length > 0;
+      }
+      return true;
+    });
+    if (content && note) {
+      body.removeChild(note);
+    } else if (!content && !note) {
       body.appendChild(el("p", "evennia-maps-panel-empty", "Nothing else is known about this place yet."));
     }
   }
@@ -666,6 +694,10 @@
     var request = 0;
     var trigger = null;
     var triggerRoom = null;
+    // The room on show and its "Inside" sections, which a refresh replaces.
+    var openRoom = null;
+    var openPlane = null;
+    var insideNow = [];
 
     function setOpen(open) {
       panel.hidden = !open;
@@ -675,6 +707,8 @@
 
     function close() {
       request += 1;
+      openRoom = null;
+      openPlane = null;
       setOpen(false);
       if (trigger && document.body.contains(trigger)) {
         trigger.focus();
@@ -703,10 +737,12 @@
           url: urlFor(urls.liveMap, portal.plane_id),
         };
       });
-      var insideSections = insideSectionsFor(tile, urls);
+      openRoom = tile.room_id;
+      openPlane = planeId;
+      insideNow = insideSectionsFor(tile, urls);
       setOpen(true);
       if (!detailUrlTemplate) {
-        renderPanel(titleEl, body, fallback, actions, insideSections);
+        renderPanel(titleEl, body, fallback, actions, insideNow);
         panel.focus();
         return;
       }
@@ -726,14 +762,15 @@
         })
         .then(function (detail) {
           if (mine === request) {
-            renderPanel(titleEl, body, detail, actions, insideSections);
+            // insideNow, not the sections at open: a refresh may have landed.
+            renderPanel(titleEl, body, detail, actions, insideNow);
           }
         })
         .catch(function () {
           if (mine !== request) {
             return;
           }
-          renderPanel(titleEl, body, fallback, actions, insideSections);
+          renderPanel(titleEl, body, fallback, actions, insideNow);
           body.insertBefore(
             el("p", "evennia-maps-panel-error", "Some details about this place couldn't be loaded."),
             body.firstChild
@@ -754,7 +791,37 @@
       }
     }
 
-    return { open: open, close: close, retarget: retarget };
+    function refreshInside(planeId, tile) {
+      // A refresh brought a new tile for the room on show: its "Inside"
+      // sections come from the tile feed, so rebuild them. The room-detail
+      // part is left as it was fetched, as for any other room.
+      if (panel.hidden || openPlane !== planeId || openRoom !== tile.room_id) {
+        return;
+      }
+      insideNow = insideSectionsFor(tile, urls);
+      var wrap = body.querySelector(".evennia-maps-panel-inside");
+      if (!wrap) {
+        // Still loading: the answer renders insideNow when it lands.
+        return;
+      }
+      var focused = wrap.contains(document.activeElement) ? document.activeElement : null;
+      var focusKey =
+        focused && focused.tagName === "A"
+          ? focused.getAttribute("href") + "\n" + focused.textContent
+          : null;
+      fillInside(wrap, insideNow);
+      syncEmptyNote(body);
+      if (focused) {
+        // The same link if it is still there, otherwise the panel: never
+        // let the focus fall back to the page.
+        var again = Array.prototype.find.call(wrap.querySelectorAll("a"), function (link) {
+          return focusKey && link.getAttribute("href") + "\n" + link.textContent === focusKey;
+        });
+        (again || panel).focus();
+      }
+    }
+
+    return { open: open, close: close, retarget: retarget, refreshInside: refreshInside };
   }
 
   function rpWeighted(tiles) {
@@ -1478,6 +1545,7 @@
       renderTerrain(tiles, true);
       renderList(planeId, tiles, true);
       updateActivityKey();
+      refreshPanel(planeId, tiles);
       var bounds = fit ? boundsFor(tiles) : null;
       if (bounds) {
         map.fitBounds(bounds, { padding: [40, 40], maxZoom: 2 });
@@ -1498,6 +1566,15 @@
       renderTerrain(tiles, false);
       renderList(planeId, tiles, false);
       updateActivityKey();
+      refreshPanel(planeId, tiles);
+    }
+
+    function refreshPanel(planeId, tiles) {
+      if (panel) {
+        tiles.forEach(function (tile) {
+          panel.refreshInside(planeId, tile);
+        });
+      }
     }
 
     // The tile feed is fetched once per floor and cached; a successful

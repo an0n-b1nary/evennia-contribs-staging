@@ -128,7 +128,7 @@ as a command would be a lie.
 | `MAPS_TERRAINS` | `{}` | `{terrain_key: {"label", "color", "sprite"}}`, each field optional: how a terrain looks on the web map. See [Terrain display](#terrain-display) |
 | `MAPS_TERRAIN_TILESET` | `{}` | `{terrain_key: sprite_url}`, the older sprite-only table; used when `MAPS_TERRAINS` gives a terrain no sprite |
 | `MAPS_UNMAPPABLE_ROOM_TYPES` | `()` | `room_type` values the auto-placer must never map — an OOC lounge, a chargen suite. Digging a directional exit into one places nothing; `+map/place` still honours an explicit request, and `/check` reports the result. **Not a privacy setting** — see below |
-| `MAPS_ROOM_VISIBILITY` | unset | Dotted path to a `callable(room[, viewer]) -> bool` replacing the default room-hiding rule. It may offer a batch form as its `.many` attribute: `many(rooms, viewer)` must return a dict mapping every room's pk to exactly `True`, `False` or `None` (`None` hides that room); any other value (`1`/`0` included), a missing pk or an exception hides every room in the batch (logged). **Fails closed** — see below |
+| `MAPS_ROOM_VISIBILITY` | unset | Dotted path to a `callable(room[, viewer]) -> bool` replacing the default room-hiding rule. It may offer a batch form as its `.many` attribute: `many(rooms, viewer)` must return a dict mapping every room's pk to exactly `True`, `False` or `None` (`None` hides that room); any other value (`1`/`0` included), a pk the mapping doesn't hold (a defaultdict's default is not an answer) or an exception hides every room in the batch (logged). **Fails closed** — see below |
 | `MAPS_OVERLAY_URL_NAMES` | see below | Route names the map links out to, merged over the defaults |
 | `MAPS_TILES_URL_NAME` | `"api-plane-tiles"` | Route name of the tile feed. Set to `""` to turn the live map off |
 | `MAPS_TILE_DETAIL_URL_NAME` | `"api-plane-tile-detail"` | Route name of the room panel's detail route. Set to `""` and the panel shows only what the tile feed carries |
@@ -346,7 +346,8 @@ The live map fetches the tiles of the floor on show again every minute while its
 is visible, and once when the tab regains focus or becomes visible. Nothing is
 fetched while the tab is hidden. A refresh updates tooltips, badges, overlays and the
 room list in place: the open room panel, the map position and the keyboard focus stay
-where they are. A failed refresh keeps the last data and tries again next time. The
+where they are. An open panel's "Inside, via …" sections are rebuilt from the new
+tile, with the focus kept on the same link while it is still there. A failed refresh keeps the last data and tries again next time. The
 map asks for 500 tiles a page (the API's maximum), so a refresh is one request for a
 plane of up to 500 tiles; larger planes take one request per 500 tiles.
 
@@ -754,8 +755,9 @@ contract Evennia Links' `room_visibility_many` uses (evennia-building's
 rooms inside portal cells in a fixed number of calls, however many there are: up
 to two batches for portal destinations and up to two for the rooms inside, per
 tile-feed request. The batch form must give the same answers the single form gives;
-`None` hides the room, and any other non-boolean value, a missing pk or an
-exception hides every room in the batch (logged). Regions ignores `.many`.
+`None` hides the room, and any other non-boolean value, a pk the mapping doesn't
+hold (a defaultdict's default is not an answer) or an exception hides every room
+in the batch (logged). Regions ignores `.many`.
 
 `MapPlane.visibility_room` optionally anchors **plane access** to a room's
 visibility. This guards names, direct URLs, empty planes, floor lists, portal

@@ -213,8 +213,9 @@ def rooms_web_visible(rooms, viewer=None) -> dict:
     - With an override that has a ``many`` attribute, ``many(rooms,
       viewer)`` is called once for all the rooms. It must map every
       room's pk to exactly True, False or None; None hides that room.
-      Anything else, a missing pk or an exception hides every room in the
-      batch and is logged (fails closed, as the single form does).
+      Anything else, a pk the mapping doesn't hold (a defaultdict's default
+      doesn't count) or an exception hides every room in the batch and is
+      logged (fails closed, as the single form does).
     - With an override that has no ``many``, each room is asked through
       the single form, so it costs whatever the game's callable costs per
       room.
@@ -242,6 +243,13 @@ def rooms_web_visible(rooms, viewer=None) -> dict:
         # A list would be indexed by pk: each room could get another's answer.
         if not isinstance(answers, Mapping):
             raise TypeError("the batch form must return a dict keyed by room pk")
+        # Only keys the batch actually holds count: indexing a defaultdict (or
+        # any mapping with a default) would invent an answer for a room it
+        # left out.
+        answers = dict(answers)
+        missing = [pk for pk in rooms if pk not in answers]
+        if missing:
+            raise KeyError(f"the batch form left out rooms {missing}")
         result = {pk: answers[pk] for pk in rooms}
         if any(value is not None and type(value) is not bool for value in result.values()):
             raise ValueError("the batch form must answer True, False or None per room")

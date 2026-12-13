@@ -18,8 +18,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   inside, via …" and "Event soon inside, via …", named after the door's destination
   room; the Active now glow lights for a live scene or RP now inside, stronger with the
   people in the active rooms; and the room panel has an "Inside, via …" section per
-  interior with its scenes, events and a link to its map. The highlighted border stays
-  for a live scene in the cell's own room only.
+  interior with its scenes, events and a link to its map, rebuilt on each refresh while
+  the panel is open. The highlighted border stays for a live scene in the cell's own
+  room only.
 - The tile feed carries `inside` on every tile: activity in the places a cell's `in`
   portals lead into (the nested plane and the other floors of its stack, one level
   deep). It counts the people there (`present_count`, and `active_present_count` for
@@ -43,7 +44,8 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The tile feed checks portal destinations' planes and rooms in batch. A
   `MAPS_ROOM_VISIBILITY` callable with a `.many` attribute (such as evennia-building's
   `room_visibility`) is now asked in batch for portal destinations and the rooms inside
-  portal cells; a batch that raises, leaves out a room, answers anything but `True`,
+  portal cells; a batch that raises, leaves out a room (a defaultdict's default
+  doesn't count as an answer), answers anything but `True`,
   `False` or `None`, or returns something other than a mapping hides every room in it
   (logged). A callable without `.many` is asked room by room: for portal
   destinations no more often than before, but every room inside a portal cell's
