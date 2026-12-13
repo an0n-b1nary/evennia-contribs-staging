@@ -313,10 +313,15 @@ The live map's layer control lists four overlays:
 
 - **Active now** (on by default) puts one glow around each cell where something is
   happening now: a live scene (`has_active_scene`) or roleplay happening now
-  (`rp_now`, from `evennia-rptracker`). The glow is stronger the more people are
-  there (the `present` count the viewer is shown); presence alone never lights a
-  cell. It is the same glow whichever started it, and the tooltip says which ("Live
-  scene", "RP happening now"). It is drawn in a Leaflet pane of its own above the
+  (`rp_now`, from `evennia-rptracker`), in the cell's own room or, for a portal cell,
+  in a visible room inside a place its `in` doors lead into (`inside`, see
+  [Activity inside a portal](#activity-inside-a-portal)). The glow is stronger the
+  more people are in the active rooms: the `present` count the viewer is shown if
+  the cell's own room is active, plus `inside.active_present_count`. Presence alone,
+  here or inside, never lights a cell. It is the same glow whichever started it, and
+  the tooltip says which ("Live scene", "RP happening now", "RP happening now
+  inside, via Consulate Lobby"). The highlighted border stays for a live scene in
+  the cell's own room only. It is drawn in a Leaflet pane of its own above the
   tiles, never takes the pointer, scales its width with zoom, and sits just outside
   the cell, so a live scene's border stays visible inside it. A thin dark casing
   just outside the glow keeps it visible on light terrain.
@@ -324,6 +329,13 @@ The live map's layer control lists four overlays:
   in the last 90 days (`recent_rp_seconds`), or, when the feed has no RP weight, by
   the scenes logged there in that time (`recent_scene_count`).
 - **Lore pins** and **Hangouts** (off).
+
+A portal cell's tooltip and room-list entry count people inside next to those here
+("2 here · 5 inside", or "5 inside"), and add "Live scene inside, via …", "RP
+happening now inside, via …" and "Event soon inside, via …", naming each interior
+after its door's destination room. Its panel has one "Inside, via …" section per
+interior with anything going on: a summary, live scene and event links, and "Map
+inside, via …", a link to that interior's live map. Nobody inside is ever named.
 
 An activity key, stacked above the terrain key, says what each activity layer that
 is on measures, as text. On a narrow or short screen, or on any screen where, open,
@@ -494,7 +506,7 @@ rules.
 | `recent_scenes` | `evennia-scenes` | Log links in the room panel |
 | `has_lore` | `evennia-lore` | Lore pin layer |
 | `upcoming_events` | `evennia-calendar` | Event links in the room panel |
-| `present` | `evennia-social` | "N here" in the tooltip, names in the room panel, and the Active now glow's strength (live map only) |
+| `present` | `evennia-social` | "N here" in the tooltip, names in the room panel, and the Active now glow's strength; on a portal cell, "N inside" for the rooms inside, counted, never named (live map only) |
 | `rp_now` | `evennia-rptracker` | "RP happening now" and the Active now glow (live map only) |
 | `recent_rp_seconds` | `evennia-rptracker` | Recent activity layer, in hours of roleplay |
 | `hangout_type` | *(read locally)* | Hangout marker layer |

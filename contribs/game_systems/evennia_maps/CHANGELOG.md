@@ -11,6 +11,13 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- The live map shows activity inside on portal cells: "2 here · 5 inside" (or "5
+  inside") in the tooltip and room list, "Live scene inside, via …", "RP happening now
+  inside, via …" and "Event soon inside, via …", named after the door's destination
+  room; the Active now glow lights for a live scene or RP now inside, stronger with the
+  people in the active rooms; and the room panel has an "Inside, via …" section per
+  interior with its scenes, events and a link to its map. The highlighted border stays
+  for a live scene in the cell's own room only.
 - The tile feed carries `inside` on every tile: activity in the places a cell's `in`
   portals lead into (the nested plane and the other floors of its stack, one level
   deep). It counts the people there (`present_count`, and `active_present_count` for
@@ -35,6 +42,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   for portal destinations and the rooms inside portal cells; a batch that raises, leaves out a room or answers anything
   but `True`, `False` or `None` hides every room in it (logged). A callable without
   `.many` is still asked room by room, never more often than before.
+- The Activity key's Active now line now reads "a glow marks a live scene or roleplay
+  happening now, in the room or inside a place its door leads into; it is stronger when
+  more people are there."
 - `collect_tile_overlays` from the live map's tile feed also lists the visible rooms
   inside nested planes behind the plane's `in` portals. Providers need no change.
 
