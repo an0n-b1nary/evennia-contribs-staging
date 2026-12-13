@@ -9,6 +9,54 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-12
+
+### Added
+
+- The live map shows activity inside on portal cells: "2 here · 5 inside" (or "5
+  inside") in the tooltip and room list, "Live scene inside, via …", "RP happening now
+  inside, via …" and "Event soon inside, via …", named after the door's destination
+  room; the Active now glow lights for a live scene or RP now inside, stronger with the
+  people in the active rooms; and the room panel has an "Inside, via …" section per
+  interior with its scenes, events and a link to its map, rebuilt on each refresh while
+  the panel is open. The highlighted border stays for a live scene in the cell's own
+  room only.
+- The tile feed carries `inside` on every tile: activity in the places a cell's `in`
+  portals lead into (the nested plane and the other floors of its stack, one level
+  deep). It counts the people there (`present_count`, and `active_present_count` for
+  those in rooms with a live scene or RP now), says whether a live scene or roleplay is
+  happening now, and merges live scenes and upcoming events, per interior (`interiors`,
+  each named `via` the door's destination room) and for the whole cell. Names are never
+  rolled up, and the interior plane's name is never sent. Only rooms and floors the
+  viewer may see count; one overlay send covers the plane's rooms and the rooms inside.
+- `permissions.rooms_web_visible(rooms, viewer)` and
+  `permissions.visible_plane_ids(planes, viewer=..., staff=...)`: the room and plane
+  visibility checks for many rooms or planes at once, with the same answers as
+  `is_room_web_visible` and `is_plane_visible`. With a `.many` batch form the cost is a
+  fixed number of calls; the default rule reads attributes through Evennia's cache
+  (free when warm), and a rule without `.many` is asked room by room.
+- `MAPS_ROOM_VISIBILITY` may offer a batch form as its `.many` attribute,
+  `many(rooms, viewer) -> {room.pk: True | False | None}` (the contract Evennia Links'
+  `room_visibility_many` uses). `None` hides that room.
+
+### Changed
+
+- The tile feed checks portal destinations' planes and rooms in batch. A
+  `MAPS_ROOM_VISIBILITY` callable with a `.many` attribute (such as evennia-building's
+  `room_visibility`) is now asked in batch for portal destinations and the rooms inside
+  portal cells; a batch that raises, leaves out a room (a defaultdict's default
+  doesn't count as an answer), answers anything but `True`,
+  `False` or `None`, or returns something other than a mapping hides every room in it
+  (logged). A callable without `.many` is asked room by room: for portal
+  destinations no more often than before, but every room inside a portal cell's
+  interiors is one call per tile-feed request, so a rule that costs a query per room
+  should offer `.many` to keep the feed's cost flat.
+- The Activity key's Active now line now reads "a glow marks a live scene or roleplay
+  happening now, in the room or inside a place its door leads into; it is stronger when
+  more people are there."
+- `collect_tile_overlays` from the live map's tile feed also lists the visible rooms
+  inside nested planes behind the plane's `in` portals. Providers need no change.
+
 ## [0.14.0] - 2026-12-11
 
 ### Added

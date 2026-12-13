@@ -16,6 +16,7 @@ contrib's own suite can show that all four providers answer the same collect,
 because no contrib's test game installs the other three.
 """
 
+import json
 from importlib import import_module
 from unittest import mock
 
@@ -1038,6 +1039,75 @@ class TestMapOverlaySeam(SeededSandboxMixin, EvenniaTest):
         from evennia.objects.models import ObjectDB
 
         return ObjectDB.objects.get(pk=self.tile_by_name[name].room_id)
+
+    def _consulate_hall(self, account):
+        """Consulate Hall's tile in ``account``'s overworld tile feed."""
+        from django.urls import reverse
+
+        self.client.force_login(account)
+        response = self.client.get(reverse("api-plane-tiles", args=[self.plane.pk]))
+        self.assertEqual(response.status_code, 200)
+        return next(
+            tile for tile in response.json()["results"] if tile["room_name"] == "Consulate Hall"
+        )
+
+    def _interior_room(self, name):
+        # tile_by_name covers the overworld only.
+        from evennia_maps.models import RoomTile
+
+        return RoomTile.objects.select_related("room").get(room_name=name).room
+
+    @override_settings(ROOT_URLCONF=__name__)
+    def test_activity_inside_the_consulate_rolls_up_onto_consulate_hall(self):
+        lobby = self._interior_room("Consulate Lobby")
+        self.char1.location = lobby
+        self.char2.location = lobby
+        for character in (self.char2, self.char1, self.char1, self.char2):
+            character.record_pose(f"{character.key} keeps the scene going.")
+        with self._connected(self.char1, self.char2):
+            tile = self._consulate_hall(self.account2)
+        inside = tile["inside"]
+        self.assertIs(inside["rp_now"], True)
+        self.assertEqual(inside["present_count"], 2)
+        self.assertEqual(inside["active_present_count"], 2)
+        self.assertEqual([i["via"] for i in inside["interiors"]], ["Consulate Lobby"])
+        # The hall's own fields stay its own: no RP there, and its border is
+        # still the seeded Kickoff Rehearsal's.
+        self.assertIs(tile["rp_now"], False)
+        self.assertIs(tile["has_active_scene"], True)
+        text = json.dumps(inside)
+        for name in (self.char1.key, self.char2.key, "Consulate Interior"):
+            self.assertNotIn(name, text)
+
+    @override_settings(ROOT_URLCONF=__name__)
+    def test_private_scene_unfindable_people_and_hidden_rooms_inside_stay_hidden(self):
+        from evennia.utils import create
+
+        from evennia_scenes.models import Scene
+        from evennia_social import presence
+
+        gallery = self._interior_room("The Gallery")
+        Scene.objects.create(
+            title="Closed sitting",
+            room=gallery,
+            creator=self.char1,
+            privacy=Scene.Privacy.VIEW_PRIVATE,
+        )
+        lobby = self._interior_room("Consulate Lobby")
+        hiding = create.create_object(Character, key="Hiding guest", location=lobby, home=lobby)
+        presence.set_visibility(hiding, presence.UNFINDABLE)
+        stair = self._interior_room("The Back Stair")
+        stair.db.allow_teleport = "secret"
+        servant = create.create_object(Character, key="Stair servant", location=stair, home=stair)
+        with self._connected(hiding, servant):
+            player = self._consulate_hall(self.account2)["inside"]
+            staff = self._consulate_hall(self.account)["inside"]
+        self.assertIs(player["has_active_scene"], False)
+        self.assertEqual(player["active_scenes"], [])
+        self.assertEqual(player["present_count"], 0)
+        self.assertIs(staff["has_active_scene"], True)
+        self.assertEqual([scene["title"] for scene in staff["active_scenes"]], ["Closed sitting"])
+        self.assertEqual(staff["present_count"], 2)
 
     def test_all_eleven_overlay_keys_are_answered(self):
         # The standard Maps keys plus Building's public frontier metadata.

@@ -258,6 +258,7 @@ def browse(base, viewer, out):
             assert container.get_attribute("data-event-url-template") == ""
             tiles = page.request.get(f"{base}/api/v1/planes/{plane}/tiles/").json()["results"]
             assert all(tile["upcoming_events"] == [] for tile in tiles), tiles
+            assert all(tile["inside"]["upcoming_events"] == [] for tile in tiles), tiles
             cells = page.evaluate(
                 "() => [...document.querySelectorAll('#evennia-maps-live img.evennia-maps-tile,"
                 " #evennia-maps-live path.evennia-maps-tile-blank')].map((el) => {"

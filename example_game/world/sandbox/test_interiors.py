@@ -30,6 +30,56 @@ class BuildingInteriorSeams(building_tests.TestInteriors):
         with override_settings(BUILDING_REVEALED=False):
             self.assertFalse(is_room_web_visible(self.room1, self.char2))
 
+    def test_batch_visibility_matches_room_by_room(self):
+        from evennia.utils.create import create_object
+
+        from world.sandbox.building import room_visible
+
+        self.room2.db.allow_teleport = "secret"
+        den = create_object(Room, key="OOC den")
+        den.db.room_type = "ooc"
+        den.db.allow_teleport = "secret"
+        den.locks.add(f"control:id({self.char1.pk})")
+        office = create_object(Room, key="Staff office")
+        office.db.room_type = "staff"
+        rooms = [
+            self.room1,
+            self.room2,
+            self.entry.room,
+            den,
+            office,
+            *(row.room for row in self.project.rooms.all()),
+        ]
+        rooms = list({room.pk: room for room in rooms}.values())
+        self.assertGreaterEqual(len(rooms), 5)
+        for viewer in (None, self.char1, self.char2):
+            with self.subTest(viewer=viewer):
+                expected = {room.pk: room_visible(room, viewer) for room in rooms}
+                self.assertEqual(room_visible.many(rooms, viewer), expected)
+                self.assertEqual(set(expected.values()), {True, False})
+
+    def test_batch_visibility_costs_fixed_queries(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        from evennia.utils.create import create_object
+
+        from world.sandbox.building import room_visible
+
+        rooms = []
+        for n in range(3):
+            owner = create_object(Character, key=f"Batch owner {n}")
+            project = services.new_project(owner, f"Batch home {n}")
+            rooms.append(project.rooms.get(entry=True).room)
+            rooms.append(create_object(Room, key=f"Batch street {n}"))
+
+        def cost(subset):
+            room_visible.many(subset, self.char2)  # warm attribute and lock caches
+            with CaptureQueriesContext(connection) as queries:
+                room_visible.many(subset, self.char2)
+            return len(queries)
+
+        self.assertEqual(cost(rooms[:2]), cost(rooms))
+
     def test_draft_has_no_scene_presence_rp_or_hangout_context(self):
         from evennia_economy.models import Storefront
         from evennia_rptracker import tracker

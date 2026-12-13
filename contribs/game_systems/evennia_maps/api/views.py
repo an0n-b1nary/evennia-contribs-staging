@@ -21,13 +21,15 @@ from evennia_maps.api.filters import PlaneFilter
 from evennia_maps.api.pagination import MapsCursorPagination, TilePagination
 from evennia_maps.api.serializers import PlaneSerializer, RoomTileSerializer
 from evennia_maps.detail import build_detail
+from evennia_maps.inside import empty_inside, interior_rooms, roll_up
 from evennia_maps.models import MapPlane, RoomTile
 from evennia_maps.nesting import parents_for, plane_space, portal_direction
 from evennia_maps.overlays import collect_overlays
 from evennia_maps.permissions import (
-    is_plane_visible,
     is_room_web_visible,
     is_staff_user,
+    rooms_web_visible,
+    visible_plane_ids,
     visible_planes,
 )
 from evennia_maps.terrain import terrain_style
@@ -57,12 +59,17 @@ def portals_by_room(room_ids, *, source_plane, staff, viewer=None):
     ``room.exits`` walk, since exits are ordinary ObjectDB rows —
     ``db_destination`` is Evennia's own exit marker. Visibility is applied
     per portal: archived planes are left out (PlaneViewSet hides them, so a
-    link would 404), a plane the viewer can't see is left out (checked once
-    per plane), and for non-staff a destination room hidden from the web is
-    left out (one attribute read per candidate destination) — a portal
+    link would 404), a plane the viewer can't see is left out, and for
+    non-staff a destination room hidden from the web is left out — a portal
     naming a hidden interior would undo ``is_room_web_visible()`` by the
-    back door. For non-staff, an exit without the default view lock is
-    left out too, so a secret passage never shows as a "Go to" link.
+    back door. Both checks go through the batch helpers
+    (``visible_plane_ids`` and ``rooms_web_visible``): with a ``.many``
+    batch form their cost doesn't grow with the number of portals (the
+    default rule is flat once Evennia's attribute cache is warm; a rule
+    without ``.many`` is asked per room); room answers from the plane check
+    are reused for the destinations. For non-staff, an exit without the
+    default view lock is left out too, so a secret passage never shows as
+    a "Go to" link.
 
     Args:
         room_ids (list[int]): Rooms on ``source_plane``.
@@ -94,25 +101,29 @@ def portals_by_room(room_ids, *, source_plane, staff, viewer=None):
     if not exit_rows:
         return {}
     dest_room_ids = {dest_id for _, dest_id, _, _ in exit_rows}
-    dest_tiles = (
-        RoomTile.objects.filter(room_id__in=dest_room_ids, plane__is_archived=False)
+    source_space = plane_space(source_plane)
+    # Another floor in this stack is not a portal; any other plane is.
+    candidates = [
+        tile
+        for tile in RoomTile.objects.filter(room_id__in=dest_room_ids, plane__is_archived=False)
         .exclude(plane_id=source_plane.pk)
         .select_related("room", "plane", "plane__visibility_room")
-    )
-    plane_visible = {}
+        if plane_space(tile.plane) != source_space
+    ]
+    if not staff:
+        known = {}
+        visible = visible_plane_ids(
+            {tile.plane_id: tile.plane for tile in candidates}.values(),
+            viewer=viewer,
+            known=known,
+        )
+        candidates = [tile for tile in candidates if tile.plane_id in visible]
+        unknown = [tile.room for tile in candidates if tile.room_id not in known]
+        known.update(rooms_web_visible(unknown, viewer))
+        candidates = [tile for tile in candidates if known.get(tile.room_id, False)]
     portal_by_dest = {}
-    source_space = plane_space(source_plane)
     destination_spaces = {}
-    for tile in dest_tiles:
-        # Another floor in this stack is not a portal; any other plane is.
-        if plane_space(tile.plane) == source_space:
-            continue
-        if tile.plane_id not in plane_visible:
-            plane_visible[tile.plane_id] = is_plane_visible(tile.plane, staff=staff, viewer=viewer)
-        if not plane_visible[tile.plane_id]:
-            continue
-        if not staff and not is_room_web_visible(tile.room, viewer):
-            continue
+    for tile in candidates:
         destination_spaces[tile.room_id] = plane_space(tile.plane)
         portal_by_dest[tile.room_id] = {
             "plane_id": tile.plane_id,
@@ -194,6 +205,11 @@ class PlaneViewSet(ReadOnlyModelViewSet):
         never per tile. Each provider answers under its own privacy rule
         and a provider that raises simply contributes nothing; see
         evennia_maps/overlays.py.
+
+        The same send covers the rooms inside nested planes behind the
+        plane's ``in`` portals, those this viewer may see; their answers
+        roll up onto the portal cell's ``inside`` field (see
+        evennia_maps/inside.py). Interior rooms are never tiles here.
         """
         plane = self.get_object()
         staff = is_staff_user(request)
@@ -202,7 +218,15 @@ class PlaneViewSet(ReadOnlyModelViewSet):
 
         room_ids = [tile.room_id for tile in tiles]
         portals = portals_by_room(room_ids, source_plane=plane, staff=staff, viewer=viewer)
-        overlays = collect_overlays(room_ids, staff=staff, viewer=viewer)
+        targets, inside_ids = interior_rooms(
+            portals, source_plane=plane, staff=staff, viewer=viewer
+        )
+        overlays = collect_overlays(
+            [*room_ids, *(room_id for ids in inside_ids.values() for room_id in ids)],
+            staff=staff,
+            viewer=viewer,
+        )
+        inside = roll_up(targets, inside_ids, overlays)
         primary_region = overlays.get("primary_region", {})
         has_active_scene = overlays.get("has_active_scene", {})
         recent_scene_counts = overlays.get("recent_scene_count", {})
@@ -241,6 +265,7 @@ class PlaneViewSet(ReadOnlyModelViewSet):
                 "recent_rp_seconds": (
                     None if rp_seconds is None else int(rp_seconds.get(tile.room_id, 0))
                 ),
+                "inside": inside.get(tile.room_id) or empty_inside(),
             }
             for tile in tiles
         ]

@@ -208,3 +208,50 @@ class TestTileFeed(EvenniaTest):
             # tracker without Social): the map falls back to scenes.
             self.assertIsNone(tile["recent_rp_seconds"])
             self.assertEqual(tile["recent_scene_count"], 0)  # no scenes here
+
+    def test_rp_inside_a_door_rolls_up_for_whoever_may_see_it(self):
+        """Tracked RP inside a nested plane lights the door cell's ``inside``.
+
+        Players see it only with Social (the tracker fails closed without
+        it); staff see it whenever the tracker is installed.
+        """
+        from django.urls import reverse
+        from evennia.utils import create
+
+        from evennia_maps.models import MapPlane, RoomTile
+        from evennia_maps.nesting import set_nesting
+
+        street = MapPlane.objects.create(name="Partner street")
+        door_room = create.create_object("evennia.objects.objects.DefaultRoom", key="Partner door")
+        RoomTile.objects.create(plane=street, room=door_room, room_name=door_room.key, x=0, y=0)
+        interior = MapPlane.objects.create(name="Partner interior")
+        RoomTile.objects.create(plane=interior, room=self.room1, room_name=self.room1.key, x=0, y=0)
+        set_nesting(interior, door_room)
+        create.create_object(
+            "evennia.objects.objects.DefaultExit",
+            key="door",
+            location=door_room,
+            destination=self.room1,
+        )
+        if TRACKER:
+            from evennia_rptracker import tracker
+
+            tracker._active_sessions.clear()
+            self.addCleanup(tracker._active_sessions.clear)
+            now = time.time()
+            self.char1.last_pose_time = now
+            self.char2.last_pose_time = now
+            for character in (self.char2, self.char1, self.char1, self.char2):
+                tracker.record_rp_activity(character, self.room1)
+
+        def door_tile(account):
+            self.client.force_login(account)
+            response = self.client.get(reverse("api-plane-tiles", args=[street.pk]))
+            self.assertEqual(response.status_code, 200)
+            return response.json()["results"][0]
+
+        player = door_tile(self.account2)
+        self.assertEqual([portal["direction"] for portal in player["portals"]], ["in"])
+        self.assertIs(player["rp_now"], False)
+        self.assertIs(player["inside"]["rp_now"], TRACKER and SOCIAL)
+        self.assertIs(door_tile(self.account)["inside"]["rp_now"], TRACKER)

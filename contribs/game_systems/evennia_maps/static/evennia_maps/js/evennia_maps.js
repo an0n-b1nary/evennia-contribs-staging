@@ -19,6 +19,15 @@
  * A portal cell opens the room panel like any other room; the panel lists
  * one "Go to <destination>" link per portal, and the tooltip names them.
  *
+ * Activity inside: a portal cell also shows what is going on in the places
+ * its "in" doors lead into (tile.inside, rolled up server-side from the
+ * nested plane's visible rooms, counts only): "N inside" next to "N here",
+ * "RP happening now inside, via <door's destination>" and the like in the
+ * tooltip and room list, the Active now glow, and one "Inside, via ..."
+ * panel section per interior with a link to its map. Never anyone's name.
+ * tile.inside is kept out of shapeKey(), so activity changing inside never
+ * redraws a cell.
+ *
  * Overlays: "Active now", "Recent activity", lore pins and hangout markers
  * are toggleable Leaflet overlay layers built from fields already present on
  * each tile — no extra fetch. Every overlay is privacy-filtered server-side
@@ -26,8 +35,9 @@
  *
  * Active now (on by default) is one glow per cell where a live scene
  * (has_active_scene) or roleplay happening now (rp_now, from
- * evennia_rptracker) is going on; it is stronger when more people are here
- * (tile.present). Presence alone never lights a cell. The glow sits in a
+ * evennia_rptracker) is going on, in the room or inside a place its door
+ * leads into (tile.inside); it is stronger when more people are in the
+ * active rooms. Presence alone, here or inside, never lights a cell. The glow sits in a
  * pane of its own above the tiles, so sprite <img> cells never cover it.
  * Recent activity (off by default) is a circle per cell sized by hours of
  * roleplay in the last 90 days (recent_rp_seconds), or by scenes logged
@@ -39,8 +49,10 @@
  * visible, one request each (planes of up to 500 tiles). Nothing is fetched
  * while the tab is hidden. A refresh updates tooltips, badges, overlays and
  * the room list in place; the open room panel, the map position and the
- * keyboard focus stay where they are. A failed refresh keeps the last data
- * and tries again next time.
+ * keyboard focus stay where they are. An open panel's "Inside" sections are
+ * rebuilt from the new tile (they come from the tile feed), keeping the focus
+ * on the same link where it still exists. A failed refresh keeps the last
+ * data and tries again next time.
  *
  * The room panel: clicking a tile (or its room-list button) asks the
  * room-detail route about that one room and shows the answer beside the
@@ -57,7 +69,8 @@
  * users every tile, each with a button that opens the same panel.
  *
  * Who's here (tile.present, from evennia_social) is a "N here" badge and a
- * list of names in the panel. The server has already left out characters
+ * list of names in the panel; people inside a portal cell's interiors are
+ * only ever a count ("2 here · 5 inside", or "5 inside"). The server has already left out characters
  * who chose not to be found, so this file shows what it is given.
  *
  * Overlay data arrives only from whichever partner contribs the game has
@@ -149,6 +162,37 @@
 
   function isPortal(tile) {
     return !!(tile.portals && tile.portals.length);
+  }
+
+  var EMPTY_INSIDE = {
+    present_count: 0,
+    active_present_count: 0,
+    has_active_scene: false,
+    rp_now: false,
+    active_scenes: [],
+    upcoming_events: [],
+    interiors: [],
+  };
+
+  function inside(tile) {
+    // Activity in the places a portal cell's "in" doors lead into, rolled up
+    // server-side: counts and links only, never who.
+    return tile.inside || EMPTY_INSIDE;
+  }
+
+  function hasEvents(interior) {
+    return !!(interior.upcoming_events && interior.upcoming_events.length);
+  }
+
+  function insideVias(tile, test) {
+    // Interiors are named after the room their door leads into, never by
+    // their plane's name.
+    return (inside(tile).interiors || [])
+      .filter(test)
+      .map(function (interior) {
+        return interior.via;
+      })
+      .join(", ");
   }
 
   function portalLabel(portal) {
@@ -295,17 +339,42 @@
 
   function badges(tile) {
     var items = [];
-    if (tile.present && tile.present.length) {
-      items.push(tile.present.length + " here");
+    var here = (tile.present || []).length;
+    var within = inside(tile).present_count || 0;
+    if (here && within) {
+      items.push(here + " here · " + within + " inside");
+    } else if (here) {
+      items.push(here + " here");
+    } else if (within) {
+      items.push(within + " inside");
     }
     if (tile.has_active_scene) {
       items.push("Live scene");
     }
+    if (inside(tile).has_active_scene) {
+      items.push(
+        "Live scene inside, via " +
+          insideVias(tile, function (interior) {
+            return interior.has_active_scene;
+          })
+      );
+    }
     if (tile.rp_now) {
       items.push("RP happening now");
     }
+    if (inside(tile).rp_now) {
+      items.push(
+        "RP happening now inside, via " +
+          insideVias(tile, function (interior) {
+            return interior.rp_now;
+          })
+      );
+    }
     if (tile.upcoming_events && tile.upcoming_events.length) {
       items.push("Event soon");
+    }
+    if (inside(tile).upcoming_events && inside(tile).upcoming_events.length) {
+      items.push("Event soon inside, via " + insideVias(tile, hasEvents));
     }
     if (tile.has_lore) {
       items.push("Lore here");
@@ -465,7 +534,49 @@
     return wrap;
   }
 
-  function renderPanel(titleEl, body, detail, actions) {
+  function insideSectionsFor(tile, urls) {
+    // One section per interior with anything going on, from the tile feed
+    // (the room-detail route is about the clicked room only). Counts, never
+    // names.
+    return (inside(tile).interiors || [])
+      .filter(function (interior) {
+        return (
+          interior.present_count || interior.has_active_scene || interior.rp_now || hasEvents(interior)
+        );
+      })
+      .map(function (interior) {
+        var people = interior.present_count || 0;
+        var summary = [];
+        if (people) {
+          summary.push(people + (people === 1 ? " person" : " people"));
+        }
+        if (interior.has_active_scene) {
+          summary.push("Live scene");
+        }
+        if (interior.rp_now) {
+          summary.push("RP happening now");
+        }
+        if (hasEvents(interior)) {
+          summary.push("Event soon");
+        }
+        var items = (interior.active_scenes || [])
+          .map(function (scene) {
+            return { label: scene.title, url: urlFor(urls.scene, scene.id) };
+          })
+          .concat(
+            (interior.upcoming_events || []).map(function (event) {
+              return { label: event.title, url: urlFor(urls.event, event.id) };
+            })
+          );
+        items.push({
+          label: "Map inside, via " + interior.via,
+          url: urlFor(urls.liveMap, interior.plane_id),
+        });
+        return { title: "Inside, via " + interior.via, summary: summary.join(" · "), items: items };
+      });
+  }
+
+  function renderPanel(titleEl, body, detail, actions, insideSections) {
     titleEl.textContent = "";
     titleEl.appendChild(linkOrText(detail.room_name, detail.room_url));
     body.textContent = "";
@@ -533,10 +644,39 @@
         );
       }
     });
+    // The "Inside" sections sit in a wrapper of their own, so a refresh can
+    // rebuild them without touching the rest of the panel.
+    var insideWrap = el("div", "evennia-maps-panel-inside");
+    fillInside(insideWrap, insideSections);
+    body.appendChild(insideWrap);
     (detail.sections || []).forEach(function (section) {
       body.appendChild(panelSection(section.title, section.summary, section.items));
     });
-    if (!body.childNodes.length) {
+    syncEmptyNote(body);
+  }
+
+  function fillInside(wrap, insideSections) {
+    wrap.textContent = "";
+    (insideSections || []).forEach(function (section) {
+      wrap.appendChild(panelSection(section.title, section.summary, section.items));
+    });
+  }
+
+  function syncEmptyNote(body) {
+    // "Nothing else is known" shows exactly when the panel has nothing else.
+    var note = body.querySelector(".evennia-maps-panel-empty");
+    var content = Array.prototype.some.call(body.children, function (node) {
+      if (node === note || node.classList.contains("evennia-maps-panel-error")) {
+        return false;
+      }
+      if (node.classList.contains("evennia-maps-panel-inside")) {
+        return node.children.length > 0;
+      }
+      return true;
+    });
+    if (content && note) {
+      body.removeChild(note);
+    } else if (!content && !note) {
       body.appendChild(el("p", "evennia-maps-panel-empty", "Nothing else is known about this place yet."));
     }
   }
@@ -554,6 +694,10 @@
     var request = 0;
     var trigger = null;
     var triggerRoom = null;
+    // The room on show and its "Inside" sections, which a refresh replaces.
+    var openRoom = null;
+    var openPlane = null;
+    var insideNow = [];
 
     function setOpen(open) {
       panel.hidden = !open;
@@ -563,6 +707,8 @@
 
     function close() {
       request += 1;
+      openRoom = null;
+      openPlane = null;
       setOpen(false);
       if (trigger && document.body.contains(trigger)) {
         trigger.focus();
@@ -591,9 +737,12 @@
           url: urlFor(urls.liveMap, portal.plane_id),
         };
       });
+      openRoom = tile.room_id;
+      openPlane = planeId;
+      insideNow = insideSectionsFor(tile, urls);
       setOpen(true);
       if (!detailUrlTemplate) {
-        renderPanel(titleEl, body, fallback, actions);
+        renderPanel(titleEl, body, fallback, actions, insideNow);
         panel.focus();
         return;
       }
@@ -613,14 +762,15 @@
         })
         .then(function (detail) {
           if (mine === request) {
-            renderPanel(titleEl, body, detail, actions);
+            // insideNow, not the sections at open: a refresh may have landed.
+            renderPanel(titleEl, body, detail, actions, insideNow);
           }
         })
         .catch(function () {
           if (mine !== request) {
             return;
           }
-          renderPanel(titleEl, body, fallback, actions);
+          renderPanel(titleEl, body, fallback, actions, insideNow);
           body.insertBefore(
             el("p", "evennia-maps-panel-error", "Some details about this place couldn't be loaded."),
             body.firstChild
@@ -641,7 +791,37 @@
       }
     }
 
-    return { open: open, close: close, retarget: retarget };
+    function refreshInside(planeId, tile) {
+      // A refresh brought a new tile for the room on show: its "Inside"
+      // sections come from the tile feed, so rebuild them. The room-detail
+      // part is left as it was fetched, as for any other room.
+      if (panel.hidden || openPlane !== planeId || openRoom !== tile.room_id) {
+        return;
+      }
+      insideNow = insideSectionsFor(tile, urls);
+      var wrap = body.querySelector(".evennia-maps-panel-inside");
+      if (!wrap) {
+        // Still loading: the answer renders insideNow when it lands.
+        return;
+      }
+      var focused = wrap.contains(document.activeElement) ? document.activeElement : null;
+      var focusKey =
+        focused && focused.tagName === "A"
+          ? focused.getAttribute("href") + "\n" + focused.textContent
+          : null;
+      fillInside(wrap, insideNow);
+      syncEmptyNote(body);
+      if (focused) {
+        // The same link if it is still there, otherwise the panel: never
+        // let the focus fall back to the page.
+        var again = Array.prototype.find.call(wrap.querySelectorAll("a"), function (link) {
+          return focusKey && link.getAttribute("href") + "\n" + link.textContent === focusKey;
+        });
+        (again || panel).focus();
+      }
+    }
+
+    return { open: open, close: close, retarget: retarget, refreshInside: refreshInside };
   }
 
   function rpWeighted(tiles) {
@@ -690,14 +870,23 @@
     }).bindTooltip(label);
   }
 
-  function isActiveNow(tile) {
-    // Presence alone never lights a cell; it only strengthens the glow.
+  function ownActive(tile) {
     return !!(tile.has_active_scene || tile.rp_now);
   }
 
+  function isActiveNow(tile) {
+    // Presence alone never lights a cell, here or inside; it only
+    // strengthens the glow.
+    return ownActive(tile) || !!(inside(tile).has_active_scene || inside(tile).rp_now);
+  }
+
   function glowLevel(tile) {
-    var here = (tile.present || []).length;
-    return here >= 7 ? 4 : here >= 4 ? 3 : here >= 2 ? 2 : 1;
+    // People in the active rooms only: this room if it is active, plus the
+    // active rooms inside. Not everyone inside, and not people here when
+    // only something inside is active.
+    var people =
+      (ownActive(tile) ? (tile.present || []).length : 0) + (inside(tile).active_present_count || 0);
+    return people >= 7 ? 4 : people >= 4 ? 3 : people >= 2 ? 2 : 1;
   }
 
   function glowWeight(level, zoom) {
@@ -809,6 +998,7 @@
   }
 
   function cellStroke(tile) {
+    // A live scene in this room only: activity inside never takes the border.
     if (tile.has_active_scene) {
       return palette.active;
     }
@@ -1101,8 +1291,8 @@
     var lines = [];
     if (showNow) {
       lines.push(
-        "Active now: a glow marks a live scene or roleplay happening now; " +
-          "it is stronger when more people are here."
+        "Active now: a glow marks a live scene or roleplay happening now, in the room " +
+          "or inside a place its door leads into; it is stronger when more people are there."
       );
     }
     if (showRecent) {
@@ -1355,6 +1545,7 @@
       renderTerrain(tiles, true);
       renderList(planeId, tiles, true);
       updateActivityKey();
+      refreshPanel(planeId, tiles);
       var bounds = fit ? boundsFor(tiles) : null;
       if (bounds) {
         map.fitBounds(bounds, { padding: [40, 40], maxZoom: 2 });
@@ -1375,6 +1566,15 @@
       renderTerrain(tiles, false);
       renderList(planeId, tiles, false);
       updateActivityKey();
+      refreshPanel(planeId, tiles);
+    }
+
+    function refreshPanel(planeId, tiles) {
+      if (panel) {
+        tiles.forEach(function (tile) {
+          panel.refreshInside(planeId, tile);
+        });
+      }
     }
 
     // The tile feed is fetched once per floor and cached; a successful

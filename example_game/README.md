@@ -313,6 +313,8 @@ Players don't see unfindable characters there unless their own
 connected character is in the same room; staff see them with an `(unfindable)` marker. Browser
 check: connect two characters to one room, set one `+unfindable`, and compare
 the live map as a player in that room, a player elsewhere, and staff.
+A portal cell also shows "N inside" for the people in the places its doors
+lead into, counted and never named.
 
 Clicking a tile opens its **room panel**: beside the map on a wide screen, a
 bottom sheet on a phone. Market Row shows every section the sandbox has: lore
@@ -1500,6 +1502,12 @@ Three mechanisms, for three different needs:
     **Go to doors → Consulate Lobby (in)** link. Follow it to the
     `Consulate Interior` plane. In the lobby's panel,
     **Go to out → Consulate Hall (out)** returns to the overworld.
+    Then have two characters pose in the Consulate Lobby: within a minute,
+    with no reload, Consulate Hall's tooltip says
+    `RP happening now inside, via Consulate Lobby` and `2 inside`, its glow
+    strengthens, its amber border is still Kickoff Rehearsal's alone, and its
+    panel has an `Inside, via Consulate Lobby` section with
+    `Map inside, via Consulate Lobby`, naming neither character.
     Sample Apartment and Settlement Home also demonstrate property nesting.
     Sample Home's named entrance from Residential Court has an unmapped anchor.
 12. **Staff-room privacy and public lottery mode** — as the fresh account
@@ -1728,8 +1736,12 @@ nothing. The command is demonstration glue, not a player construction tool.
 
 `world/sandbox/building.py` supplies one viewer-aware visibility callback for
 Maps and Regions; the shared web-character middleware handles offline and
-selected characters. Building now supplies Links permission/owner providers;
-unmanaged rooms retain the host's control and visibility rules.
+selected characters. Its batch form, `room_visible.many`, answers many rooms at
+once (Building's managed rooms in a fixed number of queries, the host rule for
+the rest), so the live map checks portal destinations and the rooms inside
+portal cells without a query per room once Evennia's attribute and lock caches
+are warm; Regions ignores it. Building now supplies Links permission/owner
+providers; unmanaged rooms retain the host's control and visibility rules.
 `world/sandbox/test_building.py` exercises
 seed idempotence, selected-character SVG/live/API/region access, the transplant
 command and Social's room-permission seam under the actual partners.

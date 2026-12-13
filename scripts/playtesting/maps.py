@@ -1300,7 +1300,14 @@ class MapSuite:
         quiet = feed[QUIET]
         assert quiet["present"] == [observer], quiet
         assert not quiet["rp_now"] and not quiet["has_active_scene"], quiet
-        lit = {name for name, tile in feed.items() if tile["rp_now"] or tile["has_active_scene"]}
+        lit = {
+            name
+            for name, tile in feed.items()
+            if tile["rp_now"]
+            or tile["has_active_scene"]
+            or tile["inside"]["rp_now"]
+            or tile["inside"]["has_active_scene"]
+        }
         assert lit == {GARDEN, "Consulate Hall"}, lit
 
         # Layer control and the key: Active now starts on, the rest off.
@@ -1449,6 +1456,192 @@ class MapSuite:
                 "painted_on_stroke": painted,
                 "zoom_widths": widths,
                 "unfindable": {"observer": sorted(hidden), "staff": sorted(staff), "bob": bob},
+            },
+        )
+
+    def badges(self, page, labelled, name):
+        """The whole text of each badge in `name`'s tooltip."""
+        cell, _ = labelled[name]
+        self.hover_label(page, cell)
+        texts = (
+            page.locator(".leaflet-tooltip").last.locator(".evennia-maps-badge").all_inner_texts()
+        )
+        page.mouse.move(1, 1)
+        return [text.strip() for text in texts]
+
+    def inside_activity(self):
+        """Activity inside the Consulate lights Consulate Hall, counted, never named."""
+        page = self.player
+        interior = self.ids[INTERIOR]
+        lobby_rp = "RP happening now inside, via Consulate Lobby"
+        feed_path = f"/api/v1/planes/{self.ids[OVERWORLD]}/tiles/"
+        state = {"present": ["Ashwren", "Brannoc", "Corwin"]}
+
+        def is_tile_feed(url):
+            return urlsplit(url).path == feed_path
+
+        def busy_inside(route):
+            response = route.fetch()
+            payload = response.json()
+            for tile in payload["results"]:
+                if tile["room_name"] == "Consulate Hall":
+                    tile.update(
+                        has_active_scene=False,
+                        active_scenes=[],
+                        rp_now=False,
+                        present=list(state["present"]),
+                    )
+                    counts = {
+                        "present_count": 7,
+                        "active_present_count": 2,
+                        "has_active_scene": False,
+                        "rp_now": True,
+                        "active_scenes": [],
+                        "upcoming_events": [],
+                    }
+                    tile["inside"] = {
+                        **counts,
+                        "interiors": [{"plane_id": interior, "via": "Consulate Lobby", **counts}],
+                    }
+            route.fulfill(response=response, json=payload)
+
+        # (a) A fixed feed pins the rules. Strength counts the people in the
+        # active rooms only: 2 inside, not the 7 inside (now-4) nor the 3 here
+        # as well (now-3). Activity inside never takes the amber border.
+        page.route(is_tile_feed, busy_inside)
+        try:
+            self.live(page, self.ids[OVERWORLD])
+            labelled = self.label_cells(page)
+            glow = self.glows(page, labelled)["Consulate Hall"]
+            assert "evennia-maps-now-2" in glow["cls"].split(), glow
+            hall, _ = labelled["Consulate Hall"]
+            assert not hall["active"], hall
+            fixed = self.badges(page, labelled, "Consulate Hall")
+            assert "3 here · 7 inside" in fixed and lobby_rp in fixed, fixed
+            self.shot(page, "live-inside-fixed")
+            state["present"] = []
+            self.live(page, self.ids[OVERWORLD])
+            labelled = self.label_cells(page)
+            alone = self.badges(page, labelled, "Consulate Hall")
+            # Exactly "7 inside": no "N here" part once the hall is empty.
+            assert "7 inside" in alone, alone
+            assert not any(re.match(r"\d+ here", text) for text in alone), alone
+        finally:
+            page.unroute(is_tile_feed, busy_inside)
+
+        # (b) Real roleplay in the Consulate Lobby reaches the map on its next
+        # refresh, with no reload: the room-list focus stays put.
+        self.session.send("bob", "+unfindable off")
+        live = self.open(self.browser, "alice")
+        live.clock.install()
+        self.live(live, self.ids[OVERWORLD])
+        live.clock.pause_at(live.evaluate("Date.now()") + 1000)
+        labelled = self.label_cells(live)
+        before_badges = self.badges(live, labelled, "Consulate Hall")
+        assert not any("inside" in text for text in before_badges), before_badges
+        before_glow = self.glows(live, labelled)["Consulate Hall"]
+        live.locator("#evennia-maps-list-toggle").click()
+        live.locator("#evennia-maps-list button", has_text="Market Row").focus()
+        self.roleplay_in("Consulate Lobby")
+        with live.expect_response(lambda response: TILE_FEED.search(response.url)):
+            live.clock.run_for(60_000)
+        live.wait_for_timeout(300)
+        assert live.evaluate("document.activeElement.textContent").startswith("Market Row")
+        note = live.locator("#evennia-maps-list li", has_text="Consulate Hall").inner_text()
+        assert lobby_rp in note, note
+        tile = next(
+            t for t in self.tiles(live, self.ids[OVERWORLD]) if t["room_name"] == "Consulate Hall"
+        )
+        assert tile["inside"]["rp_now"] and tile["inside"]["present_count"] >= 2, tile["inside"]
+        assert not tile["rp_now"], tile
+        labelled = self.label_cells(live)
+        after_badges = self.badges(live, labelled, "Consulate Hall")
+        assert lobby_rp in after_badges, after_badges
+        after_glow = self.glows(live, labelled)["Consulate Hall"]
+
+        def level(glow):
+            return int(re.search(r"evennia-maps-now-(\d)", glow["cls"]).group(1))
+
+        assert level(after_glow) > level(before_glow), (before_glow, after_glow)
+        assert labelled["Consulate Hall"][0]["active"], "the own live scene keeps the border"
+        panel = self.open_room(live, labelled, "Consulate Hall")
+        section = panel["items"].get("Inside, via Consulate Lobby")
+        assert section and "Map inside, via Consulate Lobby" in section, panel
+        names = [self.host.credentials[actor]["name"] for actor in ("alice", "bob")]
+        inside_text = " ".join(section)
+        assert not any(name in inside_text for name in names), section
+        for text in (panel["text"], " ".join(after_badges), labelled["Consulate Hall"][1]):
+            assert INTERIOR not in text, text
+        map_link = [link for link in panel["links"] if link["text"].startswith("Map inside")]
+        assert [link["href"] for link in map_link] == [f"/map/{interior}/live/"], map_link
+        statuses = self.links_resolve(live, map_link)
+        self.shot(live, "live-inside-panel")
+
+        # (c) The open panel follows the next refresh: its "Inside" section
+        # is rebuilt from the new tile, and the focus stays on the same link
+        # while it exists, then falls back to the panel, never the page.
+        refreshed_inside = {"counts": None}
+
+        def changed_inside(route):
+            response = route.fetch()
+            payload = response.json()
+            for tile in payload["results"]:
+                if tile["room_name"] == "Consulate Hall":
+                    counts = refreshed_inside["counts"]
+                    tile["inside"] = {
+                        **counts,
+                        "interiors": (
+                            [{"plane_id": interior, "via": "Consulate Lobby", **counts}]
+                            if counts["present_count"]
+                            else []
+                        ),
+                    }
+            route.fulfill(response=response, json=payload)
+
+        quiet = {
+            "active_present_count": 0,
+            "has_active_scene": False,
+            "rp_now": False,
+            "active_scenes": [],
+            "upcoming_events": [],
+        }
+        live.route(is_tile_feed, changed_inside)
+        try:
+            map_inside = live.locator("#evennia-maps-panel a", has_text="Map inside")
+            map_inside.focus()
+            refreshed_inside["counts"] = {**quiet, "present_count": 4}
+            with live.expect_response(lambda response: TILE_FEED.search(response.url)):
+                live.clock.run_for(60_000)
+            live.wait_for_timeout(300)
+            quieter = self.panel_contents(live)
+            assert quieter["title"] == "Consulate Hall", quieter
+            assert "4 people" in quieter["text"], quieter["text"]
+            assert "RP happening now" not in quieter["text"], quieter["text"]
+            assert live.evaluate("document.activeElement.textContent").startswith(
+                "Map inside, via Consulate Lobby"
+            )
+            refreshed_inside["counts"] = {**quiet, "present_count": 0}
+            with live.expect_response(lambda response: TILE_FEED.search(response.url)):
+                live.clock.run_for(60_000)
+            live.wait_for_timeout(300)
+            emptied = self.panel_contents(live)
+            assert "Inside, via Consulate Lobby" not in emptied["sections"], emptied
+            assert live.evaluate("document.activeElement.id") == "evennia-maps-panel"
+        finally:
+            live.unroute(is_tile_feed, changed_inside)
+        live.keyboard.press("Escape")
+        self.note(
+            "inside_activity",
+            {
+                "fixed_glow": glow,
+                "fixed_badges": fixed,
+                "alone_badges": alone,
+                "before": {"badges": before_badges, "glow": before_glow},
+                "after": {"badges": after_badges, "glow": after_glow, "note": note},
+                "feed_inside": tile["inside"],
+                "panel": panel,
+                "map_link_statuses": statuses,
+                "refreshed_panel": {"quieter": quieter["text"], "emptied": emptied["sections"]},
             },
         )
 
@@ -1722,6 +1915,11 @@ class MapSuite:
                     (
                         "§1 active-scene highlight on portal and ordinary tiles",
                         self.active_scene_highlight,
+                    ),
+                    (
+                        "§6 activity inside the Consulate lights Consulate Hall: glow, badge, "
+                        "tooltip, panel",
+                        self.inside_activity,
                     ),
                 ]
                 for name, function in cases:

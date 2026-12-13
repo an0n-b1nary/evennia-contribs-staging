@@ -128,7 +128,7 @@ as a command would be a lie.
 | `MAPS_TERRAINS` | `{}` | `{terrain_key: {"label", "color", "sprite"}}`, each field optional: how a terrain looks on the web map. See [Terrain display](#terrain-display) |
 | `MAPS_TERRAIN_TILESET` | `{}` | `{terrain_key: sprite_url}`, the older sprite-only table; used when `MAPS_TERRAINS` gives a terrain no sprite |
 | `MAPS_UNMAPPABLE_ROOM_TYPES` | `()` | `room_type` values the auto-placer must never map — an OOC lounge, a chargen suite. Digging a directional exit into one places nothing; `+map/place` still honours an explicit request, and `/check` reports the result. **Not a privacy setting** — see below |
-| `MAPS_ROOM_VISIBILITY` | unset | Dotted path to a `callable(room) -> bool` replacing the default room-hiding rule. **Fails closed** — see below |
+| `MAPS_ROOM_VISIBILITY` | unset | Dotted path to a `callable(room[, viewer]) -> bool` replacing the default room-hiding rule. It may offer a batch form as its `.many` attribute: `many(rooms, viewer)` must return a dict mapping every room's pk to exactly `True`, `False` or `None` (`None` hides that room); any other value (`1`/`0` included), a pk the mapping doesn't hold (a defaultdict's default is not an answer) or an exception hides every room in the batch (logged). **Fails closed** — see below |
 | `MAPS_OVERLAY_URL_NAMES` | see below | Route names the map links out to, merged over the defaults |
 | `MAPS_TILES_URL_NAME` | `"api-plane-tiles"` | Route name of the tile feed. Set to `""` to turn the live map off |
 | `MAPS_TILE_DETAIL_URL_NAME` | `"api-plane-tile-detail"` | Route name of the room panel's detail route. Set to `""` and the panel shows only what the tile feed carries |
@@ -204,6 +204,15 @@ The tooltip names the room and portals, with directions where available
 ("Consulate Hall · Consulate Lobby (in)"). A directional marker requires agreement across
 all visible portals. The room panel has one **Go to** link per destination and shows the
 visible door names when they differ from the room name.
+
+**Activity inside.** A portal cell also carries what is going on in the places its `in`
+portals lead into (exits into a plane nested under this one, see
+[Coordinate-space nesting](#coordinate-space-nesting)): the people there, as a count, live
+scenes, roleplay happening now and upcoming events. It covers the target plane and the
+other floors of its stack, one level deep; portals out of an interior are never followed,
+and `out` or `neutral` portals add nothing. Every room inside passes the same visibility
+rules as a tile: a floor or room the viewer can't see adds nothing, not even to a count,
+and is never asked about. See [Activity inside a portal](#activity-inside-a-portal).
 
 ---
 
@@ -304,10 +313,15 @@ The live map's layer control lists four overlays:
 
 - **Active now** (on by default) puts one glow around each cell where something is
   happening now: a live scene (`has_active_scene`) or roleplay happening now
-  (`rp_now`, from `evennia-rptracker`). The glow is stronger the more people are
-  there (the `present` count the viewer is shown); presence alone never lights a
-  cell. It is the same glow whichever started it, and the tooltip says which ("Live
-  scene", "RP happening now"). It is drawn in a Leaflet pane of its own above the
+  (`rp_now`, from `evennia-rptracker`), in the cell's own room or, for a portal cell,
+  in a visible room inside a place its `in` doors lead into (`inside`, see
+  [Activity inside a portal](#activity-inside-a-portal)). The glow is stronger the
+  more people are in the active rooms: the `present` count the viewer is shown if
+  the cell's own room is active, plus `inside.active_present_count`. Presence alone,
+  here or inside, never lights a cell. It is the same glow whichever started it, and
+  the tooltip says which ("Live scene", "RP happening now", "RP happening now
+  inside, via Consulate Lobby"). The highlighted border stays for a live scene in
+  the cell's own room only. It is drawn in a Leaflet pane of its own above the
   tiles, never takes the pointer, scales its width with zoom, and sits just outside
   the cell, so a live scene's border stays visible inside it. A thin dark casing
   just outside the glow keeps it visible on light terrain.
@@ -315,6 +329,13 @@ The live map's layer control lists four overlays:
   in the last 90 days (`recent_rp_seconds`), or, when the feed has no RP weight, by
   the scenes logged there in that time (`recent_scene_count`).
 - **Lore pins** and **Hangouts** (off).
+
+A portal cell's tooltip and room-list entry count people inside next to those here
+("2 here · 5 inside", or "5 inside"), and add "Live scene inside, via …", "RP
+happening now inside, via …" and "Event soon inside, via …", naming each interior
+after its door's destination room. Its panel has one "Inside, via …" section per
+interior with anything going on: a summary, live scene and event links, and "Map
+inside, via …", a link to that interior's live map. Nobody inside is ever named.
 
 An activity key, stacked above the terrain key, says what each activity layer that
 is on measures, as text. On a narrow or short screen, or on any screen where, open,
@@ -325,9 +346,64 @@ The live map fetches the tiles of the floor on show again every minute while its
 is visible, and once when the tab regains focus or becomes visible. Nothing is
 fetched while the tab is hidden. A refresh updates tooltips, badges, overlays and the
 room list in place: the open room panel, the map position and the keyboard focus stay
-where they are. A failed refresh keeps the last data and tries again next time. The
+where they are. An open panel's "Inside, via …" sections are rebuilt from the new
+tile, with the focus kept on the same link while it is still there. A failed refresh keeps the last data and tries again next time. The
 map asks for 500 tiles a page (the API's maximum), so a refresh is one request for a
 plane of up to 500 tiles; larger planes take one request per 500 tiles.
+
+### Activity inside a portal
+
+Every tile in the feed has an `inside` object, at its empty value when the cell has no
+`in` portal:
+
+```json
+"inside": {
+  "present_count": 5,
+  "active_present_count": 2,
+  "has_active_scene": true,
+  "rp_now": false,
+  "active_scenes": [{"id": 5, "title": "..."}],
+  "upcoming_events": [{"id": 9, "title": "..."}],
+  "interiors": [
+    {"plane_id": 7, "via": "Taproom", "present_count": 5, "active_present_count": 2,
+     "has_active_scene": true, "rp_now": false, "active_scenes": [...], "upcoming_events": [...]}
+  ]
+}
+```
+
+- `interiors` has one entry per nested coordinate space the cell's `in` portals reach,
+  in portal order. An interior is named after the room its door leads into: `via` is
+  the `destination_name` of the first `in` portal on the cell that reaches it (the
+  "Go to" label). `plane_id` is that portal's plane, for a link to its map. The
+  interior plane's own name is never sent. An interior with nothing going on is still
+  listed, at zero.
+- The cell-level fields sum over the cell's distinct interiors: two doors into one
+  tavern count it once. Booleans are ORed, lists merged.
+- Maps decides how each overlay key rolls up; providers just answer per room:
+
+  | Overlay key | Rolls up as |
+  |---|---|
+  | `present` | `present_count` (names are never copied) and `active_present_count` (people in rooms with a live scene or RP now) |
+  | `has_active_scene` | `has_active_scene` (OR); marks the room active |
+  | `active_scenes` | merged, deduped by `id` |
+  | `rp_now` | `rp_now` (OR); marks the room active |
+  | `upcoming_events` | merged, deduped by `id` |
+  | `recent_rp_seconds`, `recent_scene_count`, `recent_scenes`, `has_lore`, `primary_region`, `hangout_type`, anything else | not rolled up |
+
+- Merged lists are not sorted: rooms are walked by floor elevation, then north to south,
+  west to east, and each room's list is appended in the provider's order (soonest first,
+  for the calendar); the first occurrence of an `id` wins. So an event in a room walked
+  later comes after one in a room walked earlier, even if it is sooner.
+- The cell's own fields (`present`, `has_active_scene`, `rp_now`, ...) stay its own
+  room's. `inside` is kept out of `portals`, so activity changing inside never redraws
+  the cell's shape.
+
+The feed's single `collect_tile_overlays` send covers the plane's rooms and every visible
+room inside. With a `.many` batch form, plane and room visibility for rooms inside are
+asked in batch, so the feed's cost is flat in the number of portal cells and rooms inside.
+The default rule reads each room's flags through Evennia's attribute cache: flat once the
+cache is warm, about two queries per never-seen room after a restart. A rule without
+`.many` is asked room by room (see [Privacy](#privacy)).
 
 ### Browsable API with Evennia's API disabled
 
@@ -365,6 +441,24 @@ shown. `MAPS_ROOM_VISIBILITY` replaces the rule wholesale; a configured-but-unus
 value **hides every room** rather than falling back to the default, because a game only
 overrides this when its rules are *stricter*, and silently reverting on a typo would
 publish exactly what the operator was trying to withhold.
+
+Where Maps needs many answers at once (portal destinations and the rooms inside portal
+cells), it asks in batch:
+`permissions.rooms_web_visible(rooms, viewer)` and
+`permissions.visible_plane_ids(planes, viewer=..., staff=...)` give exactly the answers
+`is_room_web_visible` and `is_plane_visible` give one by one. Their cost depends on the
+rule:
+
+- Without `MAPS_ROOM_VISIBILITY`, each room's `room_type`/`allow_teleport` flags are read
+  per room through Evennia's attribute cache. That costs no queries when the cache is
+  warm, and about two queries per never-seen room after a restart.
+- A `MAPS_ROOM_VISIBILITY` callable with a `.many` batch form is called once per batch
+  (see the Settings table for its contract). A batch that fails hides every room in it.
+- A callable without `.many` is asked room by room, and a plane's rooms only until the
+  first visible one. For portal destinations, that is no more often than before. But
+  every room inside a portal cell's interiors is then one call per tile-feed request
+  (every minute, per viewer), so a rule that costs a query per room should offer
+  `.many` to keep the feed's cost flat.
 
 ### Off-map room types
 
@@ -420,7 +514,7 @@ rules.
 | `recent_scenes` | `evennia-scenes` | Log links in the room panel |
 | `has_lore` | `evennia-lore` | Lore pin layer |
 | `upcoming_events` | `evennia-calendar` | Event links in the room panel |
-| `present` | `evennia-social` | "N here" in the tooltip, names in the room panel, and the Active now glow's strength (live map only) |
+| `present` | `evennia-social` | "N here" in the tooltip, names in the room panel, and the Active now glow's strength; on a portal cell, "N inside" for the rooms inside, counted, never named (live map only) |
 | `rp_now` | `evennia-rptracker` | "RP happening now" and the Active now glow (live map only) |
 | `recent_rp_seconds` | `evennia-rptracker` | Recent activity layer, in hours of roleplay |
 | `hangout_type` | *(read locally)* | Hangout marker layer |
@@ -653,6 +747,17 @@ The viewer is the selected character on web requests, the caller in-game,
 and `None` for anonymous/public rendering. Errors hide the room. Staff keep
 the existing command/web staff override; the callback need not implement it.
 If regions is installed, set `REGIONS_ROOM_VISIBILITY` to the same callback.
+
+A callback whose rule costs a query per room should also offer the batch form
+`callback.many = many(rooms, viewer) -> {room.pk: True | False | None}`, the
+contract Evennia Links' `room_visibility_many` uses (evennia-building's
+`room_visibility` already has one). Maps then answers portal destinations and the
+rooms inside portal cells in a fixed number of calls, however many there are: up
+to two batches for portal destinations and up to two for the rooms inside, per
+tile-feed request. The batch form must give the same answers the single form gives;
+`None` hides the room, and any other non-boolean value, a pk the mapping doesn't
+hold (a defaultdict's default is not an answer) or an exception hides every room
+in the batch (logged). Regions ignores `.many`.
 
 `MapPlane.visibility_room` optionally anchors **plane access** to a room's
 visibility. This guards names, direct URLs, empty planes, floor lists, portal

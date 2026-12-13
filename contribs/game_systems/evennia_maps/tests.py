@@ -2651,6 +2651,7 @@ class TestPlaneTilesApi(MapsApiTestCase):
             "present",
             "rp_now",
             "recent_rp_seconds",
+            "inside",
         ):
             self.assertIn(key, tile)
         self.assertEqual(tile["room_id"], self.room1.id)
@@ -2675,6 +2676,19 @@ class TestPlaneTilesApi(MapsApiTestCase):
         self.assertIs(tile["rp_now"], False)
         # Null, not 0: nobody answered the RP weight, so the map uses scenes.
         self.assertIsNone(tile["recent_rp_seconds"])
+        # No `in` portal here: activity inside is at its empty value.
+        self.assertEqual(
+            tile["inside"],
+            {
+                "present_count": 0,
+                "active_present_count": 0,
+                "has_active_scene": False,
+                "rp_now": False,
+                "active_scenes": [],
+                "upcoming_events": [],
+                "interiors": [],
+            },
+        )
 
     def test_an_answered_rp_weight_gives_every_room_a_number(self):
         with _provider(_rp_weight_answered_provider):
