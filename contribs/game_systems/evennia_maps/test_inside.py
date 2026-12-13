@@ -130,6 +130,14 @@ def integer_many(room, viewer=None):
 integer_many.many = lambda rooms, viewer=None: {room.pk: 1 for room in rooms}
 
 
+def list_many(room, viewer=None):
+    return True
+
+
+# A list "indexed by pk" in a small database would hand rooms each other's answers.
+list_many.many = lambda rooms, viewer=None: [True] * (max(room.pk for room in rooms) + 1)
+
+
 NONE_FOR = set()
 
 
@@ -274,7 +282,7 @@ class TestBatchVisibility(MapsTestCase):
 
     def test_a_broken_batch_form_hides_every_room_in_the_batch(self):
         rooms = self.rooms()
-        for name in ("raising_many", "omitting_many", "truthy_many", "integer_many"):
+        for name in ("raising_many", "omitting_many", "truthy_many", "integer_many", "list_many"):
             with (
                 self.subTest(policy=name),
                 self.settings(MAPS_ROOM_VISIBILITY=f"evennia_maps.test_inside.{name}"),
@@ -359,7 +367,9 @@ class TestSingleFormPolicyCalls(MapsTestCase):
             [door.pk for door in doors], source_plane=street, staff=False, viewer=self.char2
         )
         self.assertEqual(sum(len(found) for found in portals.values()), 2)
-        self.assertLessEqual(len(RECORDED), 6)
+        # Now: each home's hall once (anchor, first tile and destination reuse
+        # the answer). The base-commit logic asked 6 (the AM6 ceiling).
+        self.assertEqual(len(RECORDED), 2)
         # Each room is asked at most once.
         self.assertEqual(len(RECORDED), len(set(RECORDED)))
 
@@ -882,10 +892,29 @@ class TestInsidePrivacy(InsideTestCase):
         self.assertEqual(self.inside()["present_count"], 2)
         self.assertNotIn(self.cellar.pk, self.sent_rooms())
         self.assertEqual(self.inside(client=self.client)["present_count"], 3)
+        # The same room, now with char2 as a guest: char2's own request counts it.
+        restrict(self.cellar, self.char2)
+        self.assertEqual(self.inside()["present_count"], 3)
+        self.assertIn(self.cellar.pk, self.sent_rooms())
+
+    @override_settings(MAPS_ROOM_VISIBILITY="evennia_maps.test_inside.hide_restricted")
+    def test_the_game_policy_decides_floors_per_viewer(self):
+        _busy(self.loft, ["Dain"], rp_now=True)
+        anchor = _make_room("Loft anchor")
+        restrict(anchor, self.char1)
+        self.loft_floor.visibility_room = anchor
+        self.loft_floor.save()
+        self.assertEqual(self.inside()["present_count"], 0)
+        self.assertNotIn(self.loft.pk, self.sent_rooms())
+        # char2 becomes a guest of the anchor: the loft counts for char2.
+        restrict(anchor, self.char2)
+        inside = self.inside()
+        self.assertEqual((inside["present_count"], inside["rp_now"]), (1, True))
+        self.assertIn(self.loft.pk, self.sent_rooms())
 
     def test_a_broken_batch_form_hides_portals_and_inside(self):
         self.tavern_activity()
-        for name in ("raising_many", "omitting_many", "truthy_many"):
+        for name in ("raising_many", "omitting_many", "truthy_many", "list_many"):
             with (
                 self.subTest(policy=name),
                 self.settings(MAPS_ROOM_VISIBILITY=f"evennia_maps.test_inside.{name}"),

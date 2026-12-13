@@ -34,7 +34,7 @@ def room_visible_many(rooms, viewer=None):
 
     Building's batch form answers its managed rooms in a fixed number of
     queries; every room it leaves to the host (``None``) gets the host rule.
-    Maps and Links find this as ``room_visible.many``.
+    Maps finds this as ``room_visible.many`` (Regions ignores it).
     """
     rooms = [room for room in rooms if room is not None]
     managed = {}

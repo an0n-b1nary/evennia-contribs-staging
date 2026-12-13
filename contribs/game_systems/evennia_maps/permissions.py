@@ -18,7 +18,7 @@ Settings:
 
         The callable may offer a batch form as its ``many`` attribute, as
         Evennia Links' ``room_visibility_many`` does: ``many(rooms, viewer)``
-        is called once and must return a dict mapping every room's pk to
+        is called once and must return a dict (a Mapping) mapping every room's pk to
         exactly ``True``, ``False`` or ``None``. ``None`` hides that room
         (as ``bool(None)`` does in the single form). Any other value (``1``
         or ``0`` included), a missing pk or an exception hides every room in
@@ -44,6 +44,7 @@ game that installs both and overrides one rule should set both
 """
 
 import logging
+from collections.abc import Mapping
 
 from django.conf import settings
 
@@ -238,6 +239,9 @@ def rooms_web_visible(rooms, viewer=None) -> dict:
         return {pk: is_room_web_visible(room, viewer) for pk, room in rooms.items()}
     try:
         answers = many(list(rooms.values()), viewer)
+        # A list would be indexed by pk: each room could get another's answer.
+        if not isinstance(answers, Mapping):
+            raise TypeError("the batch form must return a dict keyed by room pk")
         result = {pk: answers[pk] for pk in rooms}
         if any(value is not None and type(value) is not bool for value in result.values()):
             raise ValueError("the batch form must answer True, False or None per room")

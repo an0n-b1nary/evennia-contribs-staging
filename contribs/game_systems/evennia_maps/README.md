@@ -389,9 +389,10 @@ Every tile in the feed has an `inside` object, at its empty value when the cell 
   | `upcoming_events` | merged, deduped by `id` |
   | `recent_rp_seconds`, `recent_scene_count`, `recent_scenes`, `has_lore`, `primary_region`, `hangout_type`, anything else | not rolled up |
 
-- Merged lists keep provider order (soonest event first, for the calendar): rooms are
-  walked by floor elevation, then north to south, west to east, and each room's list is
-  appended as the provider gave it; the first occurrence of an `id` wins.
+- Merged lists are not sorted: rooms are walked by floor elevation, then north to south,
+  west to east, and each room's list is appended in the provider's order (soonest first,
+  for the calendar); the first occurrence of an `id` wins. So an event in a room walked
+  later comes after one in a room walked earlier, even if it is sooner.
 - The cell's own fields (`present`, `has_active_scene`, `rp_now`, ...) stay its own
   room's. `inside` is kept out of `portals`, so activity changing inside never redraws
   the cell's shape.
@@ -441,8 +442,8 @@ Where Maps needs many answers at once (portal destinations and the rooms inside 
 cells), it asks in batch:
 `permissions.rooms_web_visible(rooms, viewer)` and
 `permissions.visible_plane_ids(planes, viewer=..., staff=...)` give exactly the answers
-`is_room_web_visible` and `is_plane_visible` give one by one, at a cost that doesn't grow
-with the number of portal cells:
+`is_room_web_visible` and `is_plane_visible` give one by one. Their cost depends on the
+rule:
 
 - Without `MAPS_ROOM_VISIBILITY`, each room's `room_type`/`allow_teleport` flags are read
   per room through Evennia's attribute cache. That costs no queries when the cache is
@@ -450,7 +451,10 @@ with the number of portal cells:
 - A `MAPS_ROOM_VISIBILITY` callable with a `.many` batch form is called once per batch
   (see the Settings table for its contract). A batch that fails hides every room in it.
 - A callable without `.many` is asked room by room, and a plane's rooms only until the
-  first visible one, as before, so it costs no more calls than it did.
+  first visible one. For portal destinations, that is no more often than before. But
+  every room inside a portal cell's interiors is then one call per tile-feed request
+  (every minute, per viewer), so a rule that costs a query per room should offer
+  `.many` to keep the feed's cost flat.
 
 ### Off-map room types
 
