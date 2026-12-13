@@ -8,6 +8,10 @@ All notable changes to `evennia-regions` will be documented here.
 
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.
 
+## [0.5.4] - 2026-12-11
+
+- Coordinate region archive and restore in the optional Lore topic ingress.
+
 ## 0.5.3 — 2026-10-20
 
 - Add the staff-only `regions-staff` guide: tasks and command permissions, safe changes, privacy and review queues. Package it for discovery by evennia-guides.

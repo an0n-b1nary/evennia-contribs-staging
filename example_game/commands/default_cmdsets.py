@@ -166,6 +166,8 @@ class CharacterCmdSet(default_cmds.CharacterCmdSet):
 
         # Social QoL (evennia_social) — CmdTel replaces Evennia's stock @tel.
         self.add(CmdFinger)
+        for command in _optional_commands("evennia_notices", "CmdFollow"):
+            self.add(command)
         self.add(CmdWhere)
         self.add(CmdHangouts)
         self.add(CmdIgnore)

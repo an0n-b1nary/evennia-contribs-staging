@@ -9,6 +9,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.7] - 2026-12-11
+
+- Provide published Lore topics using major tags and direct active region links.
+
 ## 0.10.6 — 2026-11-26
 
 - Link entries to eligible story threads with Plots 0.8.3 and filter plot relationships by the receiving character's access.

@@ -9,6 +9,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-11
+
+- Recheck directly linked posts for topic follows using existing Board visibility.
+
 ## 0.6.1 — 2026-11-18
 
 - Added optional account-owned Inbox alerts for subscribed boards and preserved the

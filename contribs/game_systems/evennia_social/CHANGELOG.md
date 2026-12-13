@@ -4,7 +4,11 @@ All notable changes to `evennia_social` are documented here.
 
 ## [Unreleased]
 
-## 0.12.0 — 2026-12-11
+## [0.12.1] - 2026-12-12
+
+- Offer a private topic enrollment from a matching visible profile theme.
+
+## [0.12.0] - 2026-12-11
 
 - Add `presence.web_viewer(viewer)`, the one rule for whether a web visitor's
   character is there for the same-room exception (connected in game), and

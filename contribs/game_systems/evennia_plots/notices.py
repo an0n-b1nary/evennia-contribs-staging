@@ -10,7 +10,14 @@ from uuid import uuid4
 
 from django.apps import apps
 from django.conf import settings
-from django.db import DatabaseError, OperationalError, connection, transaction
+from django.db import (
+    DEFAULT_DB_ALIAS,
+    DatabaseError,
+    OperationalError,
+    connections,
+    router,
+    transaction,
+)
 from django.db.models import F
 from django.utils import timezone
 from evennia.accounts.models import AccountDB
@@ -28,19 +35,30 @@ from evennia_links.notices import (
     transfer,
 )
 
-from .integrations.notices import SOURCE, PlotNoticeSource, Witnesses, event_for, event_key
+from .integrations.notices import (
+    MANAGED_STATES,
+    SOURCE,
+    PlotNoticeSource,
+    Witnesses,
+    event_for,
+    event_key,
+)
 from .models import PlotNoticeReceipt
 
 State = PlotNoticeReceipt.State
 logger = logging.getLogger("evennia")
 
 
-def _sqlite_retry(operation):
+def _sqlite_retry(operation, using=DEFAULT_DB_ALIAS):
     for attempt in range(3):
         try:
             return operation()
         except OperationalError as exc:
-            if connection.vendor != "sqlite" or "locked" not in str(exc).lower() or attempt == 2:
+            if (
+                connections[using].vendor != "sqlite"
+                or "locked" not in str(exc).lower()
+                or attempt == 2
+            ):
                 raise
             sleep(0.025 * (attempt + 1))
 
@@ -78,24 +96,24 @@ def _memberships(characters, accounts=None):
     return memberships
 
 
-def _reserve_writer():
-    if connection.vendor == "sqlite":
-        AccountDB.objects.filter(pk__lt=0).update(last_login=F("last_login"))
+def _reserve_writer(using=DEFAULT_DB_ALIAS):
+    if connections[using].vendor == "sqlite":
+        AccountDB.objects.using(using).filter(pk__lt=0).update(last_login=F("last_login"))
 
 
-def _lock_recipient_accounts(characters):
+def _lock_recipient_accounts(characters, *, using=DEFAULT_DB_ALIAS):
     # Account locks precede any receipt lock. Domain witnesses are ordinary reads.
-    _reserve_writer()
+    _reserve_writer(using)
     characters = [character for character in characters if not is_guest(character)]
-    memberships = _memberships(characters)
+    memberships = _memberships(characters, AccountDB.objects.using(using))
     accounts = {}
     for pk in sorted(set().union(*memberships.values())):
-        AccountDB.objects.filter(pk=pk).update(last_login=F("last_login"))
-        account = AccountDB.objects.select_for_update().filter(pk=pk).first()
+        AccountDB.objects.using(using).filter(pk=pk).update(last_login=F("last_login"))
+        account = AccountDB.objects.using(using).select_for_update().filter(pk=pk).first()
         if account is not None and not is_guest(account):
             account.attributes.reset_cache()
             accounts[pk] = account
-    memberships = _memberships(characters, AccountDB.objects.filter(pk__in=accounts))
+    memberships = _memberships(characters, AccountDB.objects.using(using).filter(pk__in=accounts))
     return {pk: [accounts[owner] for owner in sorted(owners)] for pk, owners in memberships.items()}
 
 
@@ -105,7 +123,7 @@ def _follow_mode(account):
     try:
         from evennia_notices.services import effective_mode
 
-        with transaction.atomic():
+        with transaction.atomic(using=account._state.db):
             return effective_mode(account, SOURCE)
     except (ImportError, DatabaseError):
         # Optional installation or upgrade can briefly make preferences unavailable.
@@ -150,7 +168,7 @@ def _snapshot(row, accounts, witnesses, *, ingress=False):
     return policies
 
 
-def record(kind, plot, actor, recipients, *, thread=None, activity=None, accounts=None):
+def record(kind, plot, actor, recipients, *, thread=None, activity=None, accounts=None, managed=()):
     """Stage receipts and arrange post-commit delivery for each exact recipient."""
     if actor is None and activity is None:
         return
@@ -162,8 +180,19 @@ def record(kind, plot, actor, recipients, *, thread=None, activity=None, account
     if not recipients:
         return
 
+    using = router.db_for_write(PlotNoticeReceipt, instance=plot)
     if accounts is None:
-        accounts = _lock_recipient_accounts([character for character, _ in recipients])
+        from evennia_links.topics import native_stage
+
+        if native_stage(
+            [character for character, _ in recipients],
+            lambda current, _: record(
+                kind, plot, actor, recipients, thread=thread, activity=activity, accounts=current
+            ),
+            using,
+        ):
+            return
+        accounts = _lock_recipient_accounts([character for character, _ in recipients], using=using)
     for character, owner in recipients:
         row = PlotNoticeReceipt(
             character=character,
@@ -184,18 +213,22 @@ def record(kind, plot, actor, recipients, *, thread=None, activity=None, account
                 _stage_transient(row)
             continue
 
-        witnesses = Witnesses([row])
+        witnesses = Witnesses([row], using=using)
         policies = _snapshot(row, owners, witnesses, ingress=True)
         all_denied = all(policy == "suppress" for policy in policies.values())
         if (activity is not None and all_denied) or (
             backend == "standalone" and (witnesses.status(row) != "visible" or all_denied)
         ):
             row.state = State.SUPPRESSED
+        elif character.pk in managed:
+            row.state = State.MANAGED_PENDING
         elif backend == "standalone" and _observed_offline(character, policies):
             row.state = State.STANDALONE_OFFLINE
-        row.save()
-        if row.state == State.PENDING:
-            transaction.on_commit(lambda row=row: _safe_route(row, fresh=True), robust=True)
+        row.save(using=using)
+        if row.state in (State.PENDING, State.MANAGED_PENDING):
+            transaction.on_commit(
+                lambda row=row: _safe_route(row, fresh=True), using=using, robust=True
+            )
 
 
 def _registered_sessions():
@@ -261,55 +294,72 @@ def _fallback_pending(*args):
     return RouteResult("fallback_pending")
 
 
-@transaction.atomic
 def _route(row_id, character, *, fresh=False, context=None):
-    accounts = _lock_recipient_accounts([character]).get(character.pk, [])
-    if not accounts or (context and context.account.pk not in {a.pk for a in accounts}):
-        return
-    row = (
-        PlotNoticeReceipt.objects.select_for_update()
-        .filter(pk=row_id, character=character, state=State.PENDING)
-        .first()
-    )
-    if row is None:
-        return
-
-    backend = _backend(row)
-    row.last_attempt = timezone.now()
-    witnesses = Witnesses([row])
-    status = witnesses.status(row)
-    policies = _snapshot(row, accounts, witnesses) if status == "visible" else {}
-    if status == "invalid" or (
-        policies and all(value == "suppress" for value in policies.values())
-    ):
-        row.state = State.SUPPRESSED
-    elif backend == "inbox":
-        event = event_for(row)
-        kwargs = dict(source=SOURCE, event=event, context=context, fallback=_fallback_pending)
-        result = (
-            notify(character, **kwargs)
-            if fresh
-            else transfer(character, transfer_id=event.event_id, **kwargs)
+    using = character._state.db or DEFAULT_DB_ALIAS
+    with transaction.atomic(using=using):
+        accounts = _lock_recipient_accounts([character], using=using).get(character.pk, [])
+        if not accounts or (context and context.account.pk not in {a.pk for a in accounts}):
+            return
+        row = (
+            PlotNoticeReceipt.objects.using(using)
+            .select_for_update()
+            .filter(
+                pk=row_id, character=character, state__in=(State.PENDING, State.MANAGED_PENDING)
+            )
+            .first()
         )
-        # Links validates the immutable event and matching fingerprint before
-        # returning duplicate, even if the old Inbox event was cleared.
-        if result.receipt and result.status in {"retained", "duplicate", "suppressed"}:
-            row.state = State.SUPPRESSED if result.status == "suppressed" else State.INBOX
-    elif backend == "standalone" and status == "visible":
-        sessions = [
-            item for item in _sessions(character) if policies.get(item.account.pk) == "allow"
-        ]
-        if sessions:
-            row.state = State.ATTEMPTING
-            row.claim = uuid4()
-            row.save(update_fields=["state", "claim", "last_attempt", "suppressed_accounts"])
-            return row, sessions
-    row.save(update_fields=["state", "last_attempt", "suppressed_accounts"])
+        if row is None:
+            return
+
+        backend = _backend(row)
+        managed = row.state == State.MANAGED_PENDING
+        if managed and (
+            backend != "standalone"
+            or (apps.is_installed("evennia_notices") and getattr(settings, "NOTICES_ENABLED", True))
+        ):
+            return
+        row.last_attempt = timezone.now()
+        witnesses = Witnesses([row])
+        status = witnesses.status(row)
+        if managed and status == "defer":
+            row.save(update_fields=["last_attempt"])
+            return
+        policies = _snapshot(row, accounts, witnesses) if status == "visible" else {}
+        if status == "invalid" or (
+            policies and all(value == "suppress" for value in policies.values())
+        ):
+            row.state = State.SUPPRESSED
+        elif backend == "inbox":
+            event = event_for(row)
+            kwargs = dict(source=SOURCE, event=event, context=context, fallback=_fallback_pending)
+            result = (
+                notify(character, **kwargs)
+                if fresh
+                else transfer(character, transfer_id=event.event_id, **kwargs)
+            )
+            # Links validates the immutable event and matching fingerprint before
+            # returning duplicate, even if the old Inbox event was cleared.
+            if result.receipt and result.status in {"retained", "duplicate", "suppressed"}:
+                row.state = State.SUPPRESSED if result.status == "suppressed" else State.INBOX
+        elif backend == "standalone" and status == "visible":
+            sessions = [
+                item for item in _sessions(character) if policies.get(item.account.pk) == "allow"
+            ]
+            if sessions:
+                row.state = State.MANAGED_ATTEMPTING if managed else State.ATTEMPTING
+                row.claim = uuid4()
+                row.save(update_fields=["state", "claim", "last_attempt", "suppressed_accounts"])
+                return row, sessions
+            if managed and _observed_offline(character, policies):
+                row.state = State.MANAGED_OFFLINE
+        row.save(update_fields=["state", "last_attempt", "suppressed_accounts"])
 
 
 def _safe_route(row, *, fresh=False, context=None):
     try:
-        claim = _sqlite_retry(lambda: _route(row.pk, row.character, fresh=fresh, context=context))
+        claim = _sqlite_retry(
+            lambda: _route(row.pk, row.character, fresh=fresh, context=context), row._state.db
+        )
         if claim:
             claimed, sessions = claim
             attempted, delivered, _ = _send(claimed, sessions)
@@ -319,38 +369,51 @@ def _safe_route(row, *, fresh=False, context=None):
         # A DB or adapter exception must also move behind peers on the next
         # bounded pass. This update cannot acknowledge an in-flight claim.
         try:
-            _sqlite_retry(lambda: _mark_retry(row.pk))
+            _sqlite_retry(lambda: _mark_retry(row.pk, row._state.db), row._state.db)
         except Exception:
             logger.warning("Plots notice retry position unavailable")
 
 
-@transaction.atomic
-def _mark_retry(row_id):
-    _reserve_writer()
-    PlotNoticeReceipt.objects.filter(pk=row_id, state=State.PENDING).update(
-        last_attempt=timezone.now()
-    )
+def _mark_retry(row_id, using):
+    with transaction.atomic(using=using):
+        _reserve_writer(using)
+        PlotNoticeReceipt.objects.using(using).filter(
+            pk=row_id, state__in=(State.PENDING, State.MANAGED_PENDING)
+        ).update(last_attempt=timezone.now())
 
 
-@transaction.atomic
 def _finalize(row, character, *, attempted, delivered):
-    accounts = _lock_recipient_accounts([character]).get(character.pk, [])
-    if delivered:
-        state = State.FALLBACK_DELIVERED
-    elif attempted:
-        state = State.UNCERTAIN
-    else:
-        state = State.PENDING
-    matches = PlotNoticeReceipt.objects.filter(pk=row.pk, claim=row.claim, state=State.ATTEMPTING)
-    if row.kind == PlotNoticeReceipt.Kind.FOLLOW:
-        current = matches.select_for_update().first()
-        if current is None:
-            return
-        policies = _snapshot(current, accounts, Witnesses([current]))
-        if not attempted and policies and all(policy == "suppress" for policy in policies.values()):
-            state = State.SUPPRESSED
-        matches.update(suppressed_accounts=current.suppressed_accounts)
-    matches.update(state=state, claim=None, last_attempt=timezone.now())
+    using = row._state.db or DEFAULT_DB_ALIAS
+    with transaction.atomic(using=using):
+        accounts = _lock_recipient_accounts([character], using=using).get(character.pk, [])
+        if delivered:
+            state = State.FALLBACK_DELIVERED
+        elif attempted:
+            state = State.UNCERTAIN
+        else:
+            state = State.PENDING
+        if row.state == State.MANAGED_ATTEMPTING:
+            state = {
+                State.PENDING: State.MANAGED_PENDING,
+                State.FALLBACK_DELIVERED: State.MANAGED_FALLBACK_DELIVERED,
+                State.UNCERTAIN: State.MANAGED_UNCERTAIN,
+            }[state]
+        matches = PlotNoticeReceipt.objects.using(using).filter(
+            pk=row.pk, claim=row.claim, state=row.state
+        )
+        if row.kind == PlotNoticeReceipt.Kind.FOLLOW:
+            current = matches.select_for_update().first()
+            if current is None:
+                return
+            policies = _snapshot(current, accounts, Witnesses([current]))
+            if (
+                not attempted
+                and policies
+                and all(policy == "suppress" for policy in policies.values())
+            ):
+                state = State.SUPPRESSED
+            matches.update(suppressed_accounts=current.suppressed_accounts)
+        matches.update(state=state, claim=None, last_attempt=timezone.now())
 
 
 _waiting_finalizations = {}
@@ -360,7 +423,8 @@ _finalizations_lock = Lock()
 def _settle(row, attempted, delivered):
     try:
         _sqlite_retry(
-            lambda: _finalize(row, row.character, attempted=attempted, delivered=delivered)
+            lambda: _finalize(row, row.character, attempted=attempted, delivered=delivered),
+            row._state.db,
         )
     except Exception:
         # The process knows whether it wrote to the socket. Keep that outcome
@@ -376,9 +440,11 @@ def _settle(row, attempted, delivered):
 def _current_claim(row, mode):
     if mode != "playable":
         return row
-    return PlotNoticeReceipt.objects.filter(
-        pk=row.pk, claim=row.claim, state=State.ATTEMPTING
-    ).first()
+    return (
+        PlotNoticeReceipt.objects.using(row._state.db)
+        .filter(pk=row.pk, claim=row.claim, state=row.state)
+        .first()
+    )
 
 
 def _write_policy(row, context, mode):
@@ -404,33 +470,36 @@ def _write_boundary(row, context, mode):
     current = _current_claim(row, mode)
     if current is None:
         return "invalid"
-    status = Witnesses([current]).status(current, account=context.account)
+    witnesses = Witnesses([current])
+    status = witnesses.status(current, account=context.account)
     if status != "visible":
         return status
     if not _same_connection(context, mode):
         return "defer"
-    policy = _policy(current, context.account, Witnesses([current]))
+    policy = _policy(current, context.account, witnesses)
     if policy == "suppress" and row.kind == PlotNoticeReceipt.Kind.FOLLOW:
         _sqlite_retry(lambda: _remember_follow_denial(current, context.account, mode))
     return policy
 
 
-@transaction.atomic
 def _remember_follow_denial(row, account, mode):
-    if mode != "playable":
-        row.suppressed_accounts = sorted({*row.suppressed_accounts, account.pk})
-        return
-    accounts = _lock_recipient_accounts([row.character]).get(row.character_id, [])
-    if account.pk not in {viewer.pk for viewer in accounts}:
-        return
-    current = (
-        PlotNoticeReceipt.objects.select_for_update()
-        .filter(pk=row.pk, claim=row.claim, state=State.ATTEMPTING)
-        .first()
-    )
-    if current is not None and account.pk not in current.suppressed_accounts:
-        current.suppressed_accounts = sorted({*current.suppressed_accounts, account.pk})
-        current.save(update_fields=["suppressed_accounts"])
+    using = row._state.db or DEFAULT_DB_ALIAS
+    with transaction.atomic(using=using):
+        if mode != "playable":
+            row.suppressed_accounts = sorted({*row.suppressed_accounts, account.pk})
+            return
+        accounts = _lock_recipient_accounts([row.character], using=using).get(row.character_id, [])
+        if account.pk not in {viewer.pk for viewer in accounts}:
+            return
+        current = (
+            PlotNoticeReceipt.objects.using(using)
+            .select_for_update()
+            .filter(pk=row.pk, claim=row.claim, state=row.state)
+            .first()
+        )
+        if current is not None and account.pk not in current.suppressed_accounts:
+            current.suppressed_accounts = sorted({*current.suppressed_accounts, account.pk})
+            current.save(update_fields=["suppressed_accounts"])
 
 
 def _send(row, sessions, *, mode="playable"):
@@ -477,7 +546,9 @@ def prepare(context, *, limit=100):
 
 
 def _drain(character, *, limit=100, context=None):
-    transaction.on_commit(lambda: _drain_committed(character, limit, context), robust=True)
+    transaction.on_commit(
+        lambda: _drain_committed(character, limit, context), using=character._state.db, robust=True
+    )
 
 
 def _drain_committed(character, limit, context):
@@ -489,10 +560,13 @@ def _drain_committed(character, limit, context):
         ][:limit]
     for outcome in waiting:
         _settle(*outcome)
+    states = (State.PENDING,)
+    if not apps.is_installed("evennia_notices") or not getattr(settings, "NOTICES_ENABLED", True):
+        states = (State.PENDING, State.MANAGED_PENDING)
     rows = list(
-        PlotNoticeReceipt.objects.filter(character=character, state=State.PENDING).order_by(
-            F("last_attempt").asc(nulls_first=True), "pk"
-        )[:limit]
+        PlotNoticeReceipt.objects.using(character._state.db)
+        .filter(character=character, state__in=states)
+        .order_by(F("last_attempt").asc(nulls_first=True), "pk")[:limit]
     )
     for row in rows:
         _safe_route(row, context=context)
@@ -504,27 +578,54 @@ def _snapshot_ignore(sender, viewer, kind=None, **kwargs):
     _snapshot_transient(viewer)
     if is_guest(viewer):
         return
-    account_roster = playable_accounts(AccountDB.objects.filter(pk=viewer.pk))
+    account_roster = playable_accounts(
+        AccountDB.objects.using(viewer._state.db).filter(pk=viewer.pk)
+    )
     character_ids = {character.pk for _, roster in account_roster for character in roster}
+    _snapshot_receipts(viewer, character_ids, (State.PENDING, State.ATTEMPTING))
+    if not apps.is_installed("evennia_notices"):
+        _snapshot_receipts(viewer, character_ids, MANAGED_STATES, managed=True)
+
+
+def snapshot_managed_ignore(sender, viewer, character_id, **kwargs):
+    from .integrations.topics import storage_ready
+
+    if not storage_ready(viewer._state.db):
+        return False
+    _snapshot_receipts(
+        viewer,
+        (character_id,),
+        MANAGED_STATES,
+        managed=True,
+    )
+    return True
+
+
+def _snapshot_receipts(viewer, character_ids, states, *, managed=False):
     rows = list(
-        PlotNoticeReceipt.objects.select_for_update()
-        .filter(character_id__in=character_ids, state__in=(State.PENDING, State.ATTEMPTING))
+        PlotNoticeReceipt.objects.using(viewer._state.db)
+        .select_for_update()
+        .filter(character_id__in=character_ids, state__in=states)
         .order_by("pk")
     )
-    witnesses = Witnesses(rows)
+    witnesses = Witnesses(rows, actors_only=managed)
     cache = {}
     changed = []
     for row in rows:
-        if witnesses.status(row) == "invalid":
+        if not managed and witnesses.status(row) == "invalid":
             continue
         policy = _ignore(row, viewer, witnesses, cache)
         if policy == "defer":
             raise RuntimeError("Plots notice ignore policy could not be checked")
+        if policy == "invalid":
+            continue
         if policy == "suppress" and viewer.pk not in row.suppressed_accounts:
             row.suppressed_accounts = sorted([*row.suppressed_accounts, viewer.pk])
             changed.append(row)
     if changed:
-        PlotNoticeReceipt.objects.bulk_update(changed, ["suppressed_accounts"])
+        PlotNoticeReceipt.objects.using(viewer._state.db).bulk_update(
+            changed, ["suppressed_accounts"]
+        )
 
 
 # Transient work is never rediscovered from domain rows on a later login.
@@ -633,6 +734,12 @@ def _puppet(sender, session=None, **kwargs):
 
 def register():
     from evennia.server.signals import SIGNAL_OBJECT_POST_PUPPET
+
+    from evennia_links.topics import managed_ignore_snapshot
+
+    managed_ignore_snapshot.connect(
+        snapshot_managed_ignore, dispatch_uid="evennia_plots.managed_ignore"
+    )
 
     SIGNAL_OBJECT_POST_PUPPET.connect(_puppet, dispatch_uid="evennia_plots.notices_puppet")
     ignore_policy_changing.connect(_snapshot_ignore, dispatch_uid="evennia_plots.notices_ignore")

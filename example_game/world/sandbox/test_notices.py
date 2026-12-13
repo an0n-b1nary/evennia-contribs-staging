@@ -50,6 +50,32 @@ class NoticeSeams(EvenniaTest):
         self.assertIn("1 new IC update", items[0].text)
         self.assertIn("1 new link", items[0].text)
 
+    def test_topic_demo_renders_only_for_selected_character(self):
+        from evennia_lore.models import LoreEntry
+        from evennia_notices import views
+        from evennia_notices.models import TopicFollow
+        from world.sandbox.notices_seed import emit_topic_demo
+
+        request = RequestFactory().get("/notices/")
+        request.user = self.account
+        request.session = {"puppet": self.char1.pk}
+        self.assertNotContains(views.inbox(request).render(), "Example Coast Gazette")
+        with self.captureOnCommitCallbacks(execute=True):
+            emit_topic_demo(self.account, self.char1)
+            emit_topic_demo(self.account, self.char1)
+        self.assertEqual(
+            list(TopicFollow.objects.values_list("character_id", flat=True)), [self.char1.pk]
+        )
+        self.assertContains(views.inbox(request).render(), "Example Coast Gazette")
+        self.assertContains(views.preferences(request).render(), ">Topics<")
+        request.user = self.account2
+        request.session["puppet"] = self.char2.pk
+        self.assertNotContains(views.inbox(request).render(), "Example Coast Gazette")
+        request.user = self.account
+        request.session["puppet"] = self.char1.pk
+        LoreEntry.objects.get(title__startswith="Example Coast Gazette").archive()
+        self.assertNotContains(views.inbox(request).render(), "Example Coast Gazette")
+
     def test_seed_without_recipient_creates_no_account_or_notice(self):
         before = AccountDB.objects.count()
         seed_subject_templates()

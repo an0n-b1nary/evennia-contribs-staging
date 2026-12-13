@@ -533,3 +533,45 @@ def prune_follow_demo(plots):
             title="Example scoped scene", creator_id__in=demos.values("creator_id")
         ).delete()
     PlotActivity.objects.filter(plot__in=demos).delete()
+
+
+def emit_topic_demo(account, character):
+    """Opt in only the explicitly chosen sandbox character."""
+    from django.apps import apps
+
+    from evennia_links.topics import make_topic, producer_unit
+    from evennia_lore.models import LoreEntry, LoreRegionLink, LoreTag
+    from evennia_notices.topics import change_follow
+    from evennia_plots.models import PlotTag, ScenePlotLink
+
+    plot = emit_plot_follow_demo(account, character)
+    using = character._state.db
+    key = make_topic("tag", "Example Coast").key
+    marker = f"sandbox_topics_{seed_subject_templates()}_{character.pk}"
+    if ServerConfig.objects.conf(marker, default=None):
+        return
+    tag, _ = LoreTag.objects.get_or_create(name="Example Coast", defaults={"is_major": True})
+    change_follow(NoticeContext(account, character), key)
+    with producer_unit(using):
+        plot_tag, _ = PlotTag.objects.get_or_create(name=tag.name, defaults={"is_major": True})
+        sender = plot.creator
+        entry = LoreEntry.create_entry(
+            f"Example Coast Gazette {plot.plot_number}",
+            sender,
+            summary="An example of public Lore metadata in a topic notice.",
+        )
+        entry.tags.add(tag)
+        plot.tags.add(plot_tag)
+        if apps.is_installed("evennia_regions"):
+            from evennia_regions.models import Region
+
+            region, _ = Region.objects.get_or_create(
+                name="Example Coast", defaults={"created_by": sender}
+            )
+            LoreRegionLink.create_link(entry, region.pk, linked_by=sender)
+        if apps.is_installed("evennia_scenes"):
+            from evennia_scenes.models import Scene
+
+            scene = Scene.objects.create(title="Example Coast gathering", creator=sender)
+            ScenePlotLink.create_link(scene, plot, linked_by=sender)
+        ServerConfig.objects.conf(marker, True)

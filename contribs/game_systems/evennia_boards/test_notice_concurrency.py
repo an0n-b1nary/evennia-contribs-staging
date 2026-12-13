@@ -12,7 +12,7 @@ from unittest.mock import patch
 from django.apps import apps
 from django.db import connections, transaction
 from django.db.backends.sqlite3.base import DatabaseWrapper
-from django.test import TransactionTestCase, override_settings
+from django.test import TransactionTestCase, override_settings, skipUnlessDBFeature
 from evennia.accounts.models import AccountDB
 
 from evennia_boards import notices
@@ -101,9 +101,9 @@ class BoardsWriterTests(TransactionTestCase):
         both_committed = Barrier(2, timeout=10)
         route = notices.post_committed
 
-        def overlap(*args):
+        def overlap(*args, **kwargs):
             both_committed.wait()
-            route(*args)
+            route(*args, **kwargs)
 
         with (
             patch.object(notices, "post_committed", side_effect=overlap),
@@ -117,6 +117,49 @@ class BoardsWriterTests(TransactionTestCase):
         self.assertEqual(sub.inbox_witness_post_id, latest)
         [item] = NoticeEvent.objects.filter(inactive_at__isnull=True, notice__source="boards")
         self.assertEqual(item.payload["post"], latest)
+
+    @override_settings(NOTICES_ENABLED=True)
+    def test_post_commit_discovery_uses_the_post_database_alias(self):
+        if not apps.is_installed("evennia_notices"):
+            self.skipTest("Inbox is physically optional")
+        from evennia_notices.models import DeliveryReceipt
+
+        original = connections["default"]
+        original.ensure_connection()
+        alias = "boards_source_alias"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "boards-source.sqlite3"
+            with sqlite3.connect(path) as database:
+                original.connection.backup(database)
+            config = {**original.settings_dict, "NAME": str(path), "OPTIONS": {"timeout": 10}}
+            connection = DatabaseWrapper(config, alias)
+            allowed_databases = type(self).databases
+            type(self).databases = {*allowed_databases, alias}
+            connections.databases[alias] = config
+            connections[alias] = connection
+            try:
+                account = AccountDB.objects.using(alias).create(username="alias-only-reader")
+                board = Board.objects.using(alias).create(name="Alias source board")
+                Subscription.objects.using(alias).create(account=account, board=board)
+                with patch("evennia_boards.models.router.db_for_write", return_value=alias):
+                    post = Post.create_post(board, None, "Alias-only title", "")
+
+                self.assertEqual(post._state.db, alias)
+                self.assertTrue(
+                    DeliveryReceipt.objects.using(alias)
+                    .filter(recipient__account=account, source="boards")
+                    .exists()
+                )
+                self.assertFalse(
+                    DeliveryReceipt.objects.using("default")
+                    .filter(recipient__account_id=account.pk, source="boards")
+                    .exists()
+                )
+            finally:
+                connection.close()
+                del connections[alias]
+                del connections.databases[alias]
+                type(self).databases = allowed_databases
 
     def test_overlapping_login_does_not_repeat_a_started_claim(self):
         sub = self.subscribe()
@@ -143,3 +186,81 @@ class BoardsWriterTests(TransactionTestCase):
         self.assertEqual(StandaloneNoticeClaim.objects.get().status, "delivered")
         sub.refresh_from_db()
         self.assertEqual(sub.discovery_post_id, post.pk)
+
+
+@override_settings(
+    LINKS_NOTICE_SOURCES={
+        **SOURCE,
+        "plots": "evennia_plots.integrations.notices.PlotNoticeSource",
+        "topics": "evennia_notices.topics.TopicsSource",
+    }
+)
+class BoardsRowLockTests(TransactionTestCase):
+    @skipUnlessDBFeature("has_select_for_update_nowait")
+    def test_compound_edit_and_link_defers_contending_discovery(self):
+        from evennia.utils.create import create_account, create_object
+
+        from evennia_links.notices import NoticeContext
+        from evennia_links.topics import make_topic, topic_write
+        from evennia_notices.models import DeliveryReceipt, TopicIngress
+        from evennia_notices.topics import change_follow
+        from evennia_plots.follows import change_follow as follow_plot
+        from evennia_plots.models import PlotBoardLink, PlotTag, PlotThread
+
+        TopicIngress.objects.get_or_create(pk=1)
+        account = create_account("Row lock reader", "", "synthetic-board-row-lock")
+        reader = create_object("evennia.DefaultCharacter", key="Row lock reader", nohome=True)
+        author = create_object("evennia.DefaultCharacter", key="Row lock writer", nohome=True)
+        account.characters.add(reader)
+        board = Board.objects.create(name="Row lock board")
+        subscription = Subscription.objects.create(account=account, board=board)
+        before = subscription.discovery_post_id
+        with patch.object(notices, "post_committed"):
+            post = Post.create_post(board, author, "Original post", "Body")
+        plot = PlotThread.create_thread("Row lock plot", author)
+        plot.activate()
+        follow_plot(plot, reader)
+        tag = PlotTag.objects.create(name="Row lock topic", is_major=True)
+        plot.tags.add(tag)
+        change_follow(NoticeContext(account, reader), make_topic("tag", tag.name).key)
+
+        account_locked, linking = Event(), Event()
+        route = notices._route_witness
+
+        def reserve(*args, **kwargs):
+            account_locked.set()
+            self.assertTrue(linking.wait(timeout=10))
+            return route(*args, **kwargs)
+
+        def discover():
+            try:
+                with connections["default"].cursor() as cursor:
+                    cursor.execute("SET lock_timeout = '10s'")
+                notices.prepare_account(account.pk)
+            finally:
+                connections.close_all()
+
+        with (
+            patch.object(notices, "_route_witness", side_effect=reserve),
+            ThreadPoolExecutor(max_workers=1) as pool,
+            self.assertLogs("evennia", level="WARNING") as logs,
+        ):
+            with topic_write(Post, author):
+                post.title = "Edited while linking"
+                post.save(update_fields=["title"])
+                discovery = pool.submit(discover)
+                self.assertTrue(account_locked.wait(timeout=10))
+                linking.set()
+                _, created = PlotBoardLink.create_link(plot, post, linked_by=author)
+                self.assertTrue(created)
+            discovery.result(timeout=15)
+
+        self.assertTrue(any("could not obtain lock on row" in message for message in logs.output))
+        subscription.refresh_from_db()
+        self.assertEqual(subscription.discovery_post_id, before)
+        receipts = DeliveryReceipt.objects.filter(recipient__account=account, source="boards")
+        self.assertFalse(receipts.exists())
+        notices.prepare_account(account.pk)
+        subscription.refresh_from_db()
+        self.assertEqual(subscription.discovery_post_id, post.pk)
+        self.assertEqual(receipts.count(), 1)

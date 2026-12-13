@@ -18,6 +18,10 @@ class BoardsConfig(AppConfig):
     verbose_name = "Evennia Boards"
 
     def ready(self):
+        from .integrations import topics
+
+        topics.register()
+
         import evennia_boards.listeners as _listeners
         import evennia_boards.signals  # noqa: F401
 

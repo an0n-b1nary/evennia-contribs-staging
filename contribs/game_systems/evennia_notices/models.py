@@ -4,6 +4,7 @@
 
 import secrets
 from typing import ClassVar
+from uuid import uuid4 as topic_generation
 
 from django.conf import settings
 from django.db import models
@@ -165,3 +166,94 @@ class ViewerSuppression(models.Model):
                 fields=("receipt", "account"), name="notices_viewer_suppression"
             )
         ]
+
+
+class TopicIngress(models.Model):
+    """Singleton ordering point for eligibility writers and enrollment changes."""
+
+    revision = models.PositiveBigIntegerField(default=0)
+
+
+class TopicFollow(models.Model):
+    """A private character enrollment in a normalized public topic."""
+
+    character = models.ForeignKey("objects.ObjectDB", on_delete=models.CASCADE)
+    namespace = models.CharField(max_length=6)
+    name = models.CharField(max_length=512)
+    generation = models.UUIDField(default=topic_generation, editable=False)
+    enrolled_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints: ClassVar = [
+            models.UniqueConstraint(
+                fields=("character", "namespace", "name"), name="notices_topic_follow_key"
+            )
+        ]
+        indexes: ClassVar = [models.Index(fields=("namespace", "name"))]
+
+
+class TopicOutbox(models.Model):
+    """A durable, per-character positive eligibility transition."""
+
+    recipient = models.ForeignKey(Recipient, on_delete=models.CASCADE)
+    occurrence = models.CharField(max_length=255, blank=True)
+    subject = models.CharField(max_length=255)
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_attempt = models.DateTimeField(null=True, blank=True)
+    settled_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes: ClassVar = [models.Index(fields=("settled_at", "last_attempt", "id"))]
+
+
+class TopicEvidence(models.Model):
+    """Exact enrollments and source proofs, independent of mutable Inbox envelopes."""
+
+    outbox = models.ForeignKey(TopicOutbox, on_delete=models.CASCADE, related_name="paths")
+    claim = models.ForeignKey(
+        "TopicItemReceipt", null=True, on_delete=models.CASCADE, related_name="paths"
+    )
+    enrollment_id = models.PositiveBigIntegerField()
+    generation = models.UUIDField()
+    witness = models.JSONField()
+    suppressed_accounts = models.JSONField(default=list)
+
+
+class TopicItemReceipt(models.Model):
+    """One durable Topic lifetime claim per character and canonical item."""
+
+    recipient = models.ForeignKey(Recipient, on_delete=models.CASCADE)
+    subject = models.CharField(max_length=255)
+    delivery = models.ForeignKey(DeliveryReceipt, null=True, on_delete=models.SET_NULL)
+
+    class Meta:
+        constraints: ClassVar = [
+            models.UniqueConstraint(fields=("recipient", "subject"), name="notices_topic_item_key")
+        ]
+
+
+class TopicOccurrenceReceipt(models.Model):
+    """Shared result of one occurrence, including independent account winners."""
+
+    recipient = models.ForeignKey(Recipient, on_delete=models.CASCADE)
+    occurrence = models.CharField(max_length=255)
+    plots = models.ForeignKey(
+        DeliveryReceipt, null=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    topics = models.ForeignKey(
+        DeliveryReceipt, null=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    grants = models.JSONField(default=dict)
+
+    class Meta:
+        constraints: ClassVar = [
+            models.UniqueConstraint(
+                fields=("recipient", "occurrence"), name="notices_topic_occurrence_key"
+            )
+        ]
+
+
+class TopicOrigin(models.Model):
+    """Immutable proof of intentional actorless host creation."""
+
+    subject = models.CharField(max_length=255, unique=True)

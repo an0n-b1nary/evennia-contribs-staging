@@ -89,3 +89,50 @@ class CmdNotices(StrictSwitchMixin, MuxCommand):
                 self.msg("\n".join(lines))
         except ValueError as exc:
             self.msg(str(exc))
+
+
+class CmdFollow(StrictSwitchMixin, MuxCommand):
+    """Privately follow public tags and Lore regions for this character.
+
+    Usage:
+      +follow <name>
+      +follow region/<name>
+      +follow/list
+      +follow/stop <name>
+
+    A tag beginning with region/ or tag/ can be addressed as tag/<name>.
+    New follows apply to future activity. Set delivery with +notices/settings.
+    """
+
+    key = "+follow"
+    locks = "cmd:all()"
+    switch_options = ("list", "stop")
+
+    def func(self):
+        from evennia_links.topics import Topic, catalog, parse_topic, topic_address
+
+        from .topics import change_follow, list_follows
+
+        try:
+            context = from_command(self.caller, self.session)
+            switch = self.switches[0] if self.switches else ""
+            if switch == "list":
+                if self.args.strip():
+                    raise ValueError("Usage: +follow/list")
+                follows = list_follows(context)
+                known = catalog(context.character._state.db)
+                addresses = [
+                    topic_address(known.get(key, Topic(key, key.name))).replace("|", "||")
+                    for key in follows
+                ]
+                self.msg(
+                    "Topic follows:\n" + "\n".join(addresses) if addresses else "No topic follows."
+                )
+            elif switch == "stop":
+                stopped = change_follow(context, parse_topic(self.args).key, stop=True)
+                self.msg("Topic unfollowed." if stopped else "You do not follow that topic.")
+            else:
+                added = change_follow(context, parse_topic(self.args).key)
+                self.msg("Topic followed." if added else "You already follow that topic.")
+        except ValueError as exc:
+            self.msg(str(exc))

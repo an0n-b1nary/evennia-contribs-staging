@@ -183,9 +183,10 @@ class Post(AbstractArchived):
         require_communication(author, "board", board)
 
         from evennia_boards.signals import post_created
+        from evennia_links.topics import producer_unit
 
         using = router.db_for_write(cls, instance=board)
-        with transaction.atomic(using=using):
+        with producer_unit(using), transaction.atomic(using=using):
             _lock_board_writer(board.pk, using)
             current_max = (
                 cls.all_objects.using(using)

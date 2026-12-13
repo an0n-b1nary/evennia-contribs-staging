@@ -28,6 +28,7 @@ from evennia_links.notices import (
     connected_contexts,
     evaluate,
     normalize_rendered,
+    notice_db,
     recipient_identity,
     source_available,
     source_registry,
@@ -96,24 +97,26 @@ def _retry(operation):
             time.sleep(0.025 * (attempt + 1))
 
 
-def _lock_account(account_id):
+def _lock_account(account_id, *, using="default"):
     # No-op UPDATE acquires SQLite's writer before any mutation-state read.
-    AccountDB.objects.filter(pk=account_id).update(last_login=F("last_login"))
-    return AccountDB.objects.select_for_update().get(pk=account_id)
+    accounts = AccountDB.objects.using(using)
+    accounts.filter(pk=account_id).update(last_login=F("last_login"))
+    return accounts.select_for_update().get(pk=account_id)
 
 
-def _recipient(kind, pk):
+def _recipient(kind, pk, *, using="default"):
+    recipients = Recipient.objects.using(using)
     fields = {f"{kind}_id": pk}
     # Attempt the write by ownership before even looking up an existing row.
     # A preliminary SELECT would make concurrent SQLite readers race to upgrade.
-    if not Recipient.objects.filter(**fields).update(revision=F("revision")):
+    if not recipients.filter(**fields).update(revision=F("revision")):
         try:
-            with transaction.atomic():
-                Recipient.objects.create(**fields)
+            with transaction.atomic(using=using):
+                recipients.create(**fields)
         except IntegrityError:
             pass
-        Recipient.objects.filter(**fields).update(revision=F("revision"))
-    return Recipient.objects.select_for_update().get(**fields)
+        recipients.filter(**fields).update(revision=F("revision"))
+    return recipients.select_for_update().get(**fields)
 
 
 def _scope(context):
@@ -147,7 +150,8 @@ def _fingerprint(event):
 def effective_mode(account, source, outstanding=False):
     """Return effective immediate/summary/off for routine or sought-seat activity."""
     choice = (
-        SourcePreference.objects.filter(account=account, source=source)
+        SourcePreference.objects.using(account._state.db)
+        .filter(account=account, source=source)
         .values_list("mode", flat=True)
         .first()
     )
@@ -161,7 +165,7 @@ def _group_envelope(owner, source, key, now):
     is_first = window is None or window.expires_at <= now
     envelope = None if is_first else window.envelope
     if envelope is None or envelope.retired_at is not None:
-        envelope = Notice.objects.create(recipient=owner, source=source)
+        envelope = Notice.objects.using(owner._state.db).create(recipient=owner, source=source)
         if is_first:
             owner.routine_groups.update_or_create(
                 source=source,
@@ -182,206 +186,250 @@ def route(recipient, *, source, event, context=None, transfer_id=None):
     """Persist one routing decision atomically, before acknowledging source work."""
     validate_event(event)
     kind, pk = recipient_identity(recipient)
-    fingerprint = _fingerprint(event)
-
+    using = recipient._state.db
     from evennia_links.characters import playable_accounts
 
     policy_accounts = (
         [recipient]
         if kind == "account"
         else list(
-            AccountDB.objects.filter(
+            AccountDB.objects.using(using)
+            .filter(
                 pk__in=[
                     account_id
-                    for account_id, chars in playable_accounts()
+                    for account_id, chars in playable_accounts(AccountDB.objects.using(using))
                     if pk in {c.pk for c in chars}
                 ]
-            ).order_by("pk")
+            )
+            .order_by("pk")
         )
     )
     if not policy_accounts:
         return RouteResult("retry")
 
     def operation():
-        with transaction.atomic():
+        with transaction.atomic(using=using):
             for account in sorted(policy_accounts, key=lambda a: a.pk):
-                _lock_account(account.pk)
-            owner = _recipient(kind, pk)
-            existing = (
-                owner.receipts.filter(source=source)
-                .filter(
-                    Q(event_id=event.event_id)
-                    | (Q(transfer_id=transfer_id) if transfer_id else Q(pk__in=[]))
-                )
-                .first()
-            )
-            if existing:
-                if existing.event_id != event.event_id or existing.fingerprint != fingerprint:
-                    raise ValueError("Notice identity reused with different event data")
-                if transfer_id and existing.transfer_id not in (None, transfer_id):
-                    raise ValueError("Notice transfer identity mismatch")
-                if transfer_id and existing.transfer_id is None:
-                    existing.transfer_id = transfer_id
-                    existing.save(update_fields=["transfer_id"])
-                return RouteResult("duplicate", str(existing.pk))
-            if not getattr(settings, "NOTICES_ENABLED", True):
-                return RouteResult("unavailable")
-            try:
-                adapter = source_registry()[source]
-            except (KeyError, ImportError, ValueError) as exc:
-                raise RetryRouting from exc
-            stored = StoredEvent(**event.__dict__, recipient_kind=kind, recipient_id=pk)
-            viewer_outcomes = {}
-            viewer_suppressed = {}
-            for account in policy_accounts:
-                current = (
-                    context
-                    if context and context.account.pk == account.pk
-                    else NoticeContext(account, recipient if kind == "character" else None)
-                )
-                outcome = evaluate(adapter, [stored], current)[event.event_id]
-                mode = effective_mode(account, source, bool(event.action_kind))
-                if mode == "off" and not event.action_kind:
-                    viewer_suppressed[account.pk] = "preference"
-                elif outcome.status in {"hidden", "invalid"}:
-                    viewer_suppressed[account.pk] = outcome.status
-                elif outcome.status == "defer" and outcome.reason != "context":
+                _lock_account(account.pk, using=using)
+            owner = _recipient(kind, pk, using=using)
+            if source == "plots" and kind == "character":
+                from .topics import blocks_legacy_route
+
+                if blocks_legacy_route(owner, event.event_id):
                     raise RetryRouting
-                viewer_outcomes[account.pk] = (outcome, current, mode)
-            suppressed = len(viewer_suppressed) == len(policy_accounts)
-            row = None
-            if not suppressed:
-                sources = set(
-                    owner.notices.filter(
-                        retired_at__isnull=True,
-                        events__inactive_at__isnull=True,
-                        events__cleared_at__isnull=True,
-                        events__read_at__isnull=True,
-                        events__action_kind__isnull=True,
-                    ).values_list("source", flat=True)
-                )
-                limit = getattr(settings, "NOTICES_ROUTINE_LIMIT", 500)
-                if not event.action_kind and len(sources | {source}) > limit:
-                    raise RetryRouting
-                prior_events = (
-                    list(
-                        NoticeEvent.objects.filter(
-                            notice__recipient=owner,
-                            notice__source=source,
-                            replacement_key=event.replacement_key,
-                            inactive_at__isnull=True,
-                            notice__retired_at__isnull=True,
-                        ).select_related("notice__recipient")
-                    )
-                    if event.replacement_key
-                    else []
-                )
-                old_actions = [e for e in prior_events if e.action_kind]
-                for _, old_context, _ in viewer_outcomes.values():
-                    if old_actions:
-                        outcomes = evaluate(adapter, [_stored(e) for e in old_actions], old_context)
-                        if any(o.outstanding or o.status == "defer" for o in outcomes.values()):
-                            raise RetryRouting
-                if prior_events:
-                    now = timezone.now()
-                    NoticeEvent.objects.filter(pk__in=[e.pk for e in prior_events]).update(
-                        inactive_at=now, inactive_reason="replaced"
-                    )
-                    for parent_id in {e.notice_id for e in prior_events}:
-                        if not NoticeEvent.objects.filter(
-                            notice_id=parent_id, inactive_at__isnull=True
-                        ).exists():
-                            Notice.objects.filter(pk=parent_id).update(retired_at=now)
-                if event.replacement_key:
-                    # A slot whose constituents all went inactive (e.g. a decision that
-                    # maintenance resolved) still holds the active-slot key; free it.
-                    Notice.objects.filter(
-                        recipient=owner,
-                        source=source,
-                        replacement_key=event.replacement_key,
-                        retired_at__isnull=True,
-                        is_compacted=False,
-                    ).exclude(events__inactive_at__isnull=True).update(retired_at=timezone.now())
-                key = None
-                group_key = getattr(adapter, "routine_group_key", None)
-                if not event.action_kind and not event.replacement_key and group_key:
-                    key = group_key(stored)
-                    if key is not None and (not isinstance(key, str) or not 0 < len(key) <= 128):
-                        raise RetryRouting
-                is_first = True
-                if key is not None:
-                    if not any(
-                        outcome.status == "visible"
-                        for aid, (outcome, _, _) in viewer_outcomes.items()
-                        if aid not in viewer_suppressed
-                    ):
-                        raise RetryRouting
-                    envelope, is_first = _group_envelope(owner, source, key, timezone.now())
-                else:
-                    for collision_attempt in range(3):
-                        try:
-                            with transaction.atomic():
-                                envelope = Notice.objects.create(
-                                    recipient=owner,
-                                    source=source,
-                                    replacement_key=event.replacement_key,
-                                )
-                            break
-                        except IntegrityError:
-                            if collision_attempt == 2:
-                                raise
-                row = NoticeEvent.objects.create(
-                    notice=envelope,
-                    event_id=event.event_id,
-                    occurred_at=event.occurred_at,
-                    replacement_key=event.replacement_key,
-                    subject=asdict(event.subject) if event.subject else None,
-                    actors=[asdict(a) for a in event.actors],
-                    payload=event.payload,
-                    action_kind=event.action_kind,
-                    routine_grouped=key is not None,
-                )
-                if (
-                    is_first
-                    and transfer_id is None
-                    and any(
-                        o.status == "visible" and mode == "immediate"
-                        for aid, (o, _, mode) in viewer_outcomes.items()
-                        if aid not in viewer_suppressed
-                    )
-                ):
-                    row.hint_attempted_at = timezone.now()
-                    row.save(update_fields=["hint_attempted_at"])
-                    if key is None:
-                        transaction.on_commit(lambda: _immediate(recipient, source, event.event_id))
-                    else:
-                        transaction.on_commit(
-                            lambda: _grouped_immediate(recipient, source, row.pk), robust=True
-                        )
-                _compact_locked(owner)
-                Recipient.objects.filter(pk=owner.pk).update(revision=F("revision") + 1)
-            receipt = DeliveryReceipt.objects.create(
-                recipient=owner,
+            return _route_locked(
+                owner,
+                recipient,
                 source=source,
-                event_id=event.event_id,
+                event=event,
+                context=context,
                 transfer_id=transfer_id,
-                fingerprint=fingerprint,
-                disposition="suppressed" if suppressed else "retained",
-                stored_event=row,
+                policy_accounts=policy_accounts,
             )
-            if row is not None:
-                ViewerSuppression.objects.bulk_create(
-                    [
-                        ViewerSuppression(receipt=receipt, account_id=aid, reason=reason)
-                        for aid, reason in viewer_suppressed.items()
-                    ]
-                )
-            return RouteResult(receipt.disposition, str(receipt.pk))
 
     try:
         return _retry(operation)
     except (RetryRouting, OperationalError):
         return RouteResult("retry")
+
+
+def _route_locked(
+    owner,
+    recipient,
+    *,
+    source,
+    event,
+    context=None,
+    transfer_id=None,
+    policy_accounts,
+    grants=None,
+):
+    """Ingest under the exact prelocked account set and Recipient."""
+    using = owner._state.db
+    kind, pk = owner.identity
+    fingerprint = _fingerprint(event)
+    existing = (
+        owner.receipts.filter(source=source)
+        .filter(
+            Q(event_id=event.event_id)
+            | (Q(transfer_id=transfer_id) if transfer_id else Q(pk__in=[]))
+        )
+        .first()
+    )
+    if existing:
+        if existing.event_id != event.event_id or existing.fingerprint != fingerprint:
+            raise ValueError("Notice identity reused with different event data")
+        if transfer_id and existing.transfer_id not in (None, transfer_id):
+            raise ValueError("Notice transfer identity mismatch")
+        if transfer_id and existing.transfer_id is None:
+            existing.transfer_id = transfer_id
+            existing.save(update_fields=["transfer_id"])
+        return RouteResult("duplicate", str(existing.pk))
+    if not getattr(settings, "NOTICES_ENABLED", True):
+        return RouteResult("unavailable")
+    try:
+        adapter = source_registry()[source]
+    except (KeyError, ImportError, ValueError) as exc:
+        raise RetryRouting from exc
+    stored = StoredEvent(**event.__dict__, recipient_kind=kind, recipient_id=pk)
+    viewer_outcomes = {}
+    viewer_suppressed = {}
+    for account in policy_accounts:
+        current = (
+            context
+            if context and context.account.pk == account.pk
+            else NoticeContext(account, recipient if kind == "character" else None)
+        )
+        outcome = (
+            Evaluation("hidden")
+            if grants is not None and account.pk not in grants
+            else evaluate(adapter, [stored], current)[event.event_id]
+        )
+        mode = effective_mode(account, source, bool(event.action_kind))
+        if grants is not None and account.pk not in grants:
+            viewer_suppressed[account.pk] = "route"
+        elif mode == "off" and not event.action_kind:
+            viewer_suppressed[account.pk] = "preference"
+        elif outcome.status in {"hidden", "invalid"}:
+            viewer_suppressed[account.pk] = outcome.status
+        elif outcome.status == "defer" and outcome.reason != "context":
+            raise RetryRouting
+        viewer_outcomes[account.pk] = (outcome, current, mode)
+    suppressed = len(viewer_suppressed) == len(policy_accounts)
+    row = None
+    if not suppressed:
+        sources = set(
+            owner.notices.filter(
+                retired_at__isnull=True,
+                events__inactive_at__isnull=True,
+                events__cleared_at__isnull=True,
+                events__read_at__isnull=True,
+                events__action_kind__isnull=True,
+            ).values_list("source", flat=True)
+        )
+        limit = getattr(settings, "NOTICES_ROUTINE_LIMIT", 500)
+        if not event.action_kind and len(sources | {source}) > limit:
+            raise RetryRouting
+        prior_events = (
+            list(
+                NoticeEvent.objects.using(using)
+                .filter(
+                    notice__recipient=owner,
+                    notice__source=source,
+                    replacement_key=event.replacement_key,
+                    inactive_at__isnull=True,
+                    notice__retired_at__isnull=True,
+                )
+                .select_related("notice__recipient")
+            )
+            if event.replacement_key
+            else []
+        )
+        old_actions = [e for e in prior_events if e.action_kind]
+        for _, old_context, _ in viewer_outcomes.values():
+            if old_actions:
+                outcomes = evaluate(adapter, [_stored(e) for e in old_actions], old_context)
+                if any(o.outstanding or o.status == "defer" for o in outcomes.values()):
+                    raise RetryRouting
+        if prior_events:
+            now = timezone.now()
+            NoticeEvent.objects.using(using).filter(pk__in=[e.pk for e in prior_events]).update(
+                inactive_at=now, inactive_reason="replaced"
+            )
+            for parent_id in {e.notice_id for e in prior_events}:
+                if (
+                    not NoticeEvent.objects.using(using)
+                    .filter(notice_id=parent_id, inactive_at__isnull=True)
+                    .exists()
+                ):
+                    Notice.objects.using(using).filter(pk=parent_id).update(retired_at=now)
+        if event.replacement_key:
+            # A slot whose constituents all went inactive (e.g. a decision that
+            # maintenance resolved) still holds the active-slot key; free it.
+            Notice.objects.using(using).filter(
+                recipient=owner,
+                source=source,
+                replacement_key=event.replacement_key,
+                retired_at__isnull=True,
+                is_compacted=False,
+            ).exclude(events__inactive_at__isnull=True).update(retired_at=timezone.now())
+        key = None
+        group_key = getattr(adapter, "routine_group_key", None)
+        if not event.action_kind and not event.replacement_key and group_key:
+            key = group_key(stored)
+            if key is not None and (not isinstance(key, str) or not 0 < len(key) <= 128):
+                raise RetryRouting
+        is_first = True
+        if key is not None:
+            if not any(
+                outcome.status == "visible"
+                for aid, (outcome, _, _) in viewer_outcomes.items()
+                if aid not in viewer_suppressed
+            ):
+                raise RetryRouting
+            envelope, is_first = _group_envelope(owner, source, key, timezone.now())
+        else:
+            for collision_attempt in range(3):
+                try:
+                    with transaction.atomic(using=using):
+                        envelope = Notice.objects.using(using).create(
+                            recipient=owner,
+                            source=source,
+                            replacement_key=event.replacement_key,
+                        )
+                    break
+                except IntegrityError:
+                    if collision_attempt == 2:
+                        raise
+        row = NoticeEvent.objects.using(using).create(
+            notice=envelope,
+            event_id=event.event_id,
+            occurred_at=event.occurred_at,
+            replacement_key=event.replacement_key,
+            subject=asdict(event.subject) if event.subject else None,
+            actors=[asdict(a) for a in event.actors],
+            payload=event.payload,
+            action_kind=event.action_kind,
+            routine_grouped=key is not None,
+        )
+        if (
+            is_first
+            and transfer_id is None
+            and any(
+                o.status == "visible" and mode == "immediate"
+                for aid, (o, _, mode) in viewer_outcomes.items()
+                if aid not in viewer_suppressed
+            )
+        ):
+            row.hint_attempted_at = timezone.now()
+            row.save(update_fields=["hint_attempted_at"])
+            if key is None:
+                transaction.on_commit(
+                    lambda: _immediate(recipient, source, event.event_id), using=using
+                )
+            else:
+                transaction.on_commit(
+                    lambda: _grouped_immediate(recipient, source, row.pk), using=using, robust=True
+                )
+        _compact_locked(owner)
+        Recipient.objects.using(using).filter(pk=owner.pk).update(revision=F("revision") + 1)
+    receipt = DeliveryReceipt.objects.using(using).create(
+        recipient=owner,
+        source=source,
+        event_id=event.event_id,
+        transfer_id=transfer_id,
+        fingerprint=fingerprint,
+        disposition="suppressed" if suppressed else "retained",
+        stored_event=row,
+    )
+    if row is not None:
+        ViewerSuppression.objects.using(using).bulk_create(
+            [
+                ViewerSuppression(receipt=receipt, account_id=aid, reason=reason)
+                for aid, reason in viewer_suppressed.items()
+            ]
+        )
+    return RouteResult(receipt.disposition, str(receipt.pk))
 
 
 def _evaluate_rows(rows, context):
@@ -390,20 +438,37 @@ def _evaluate_rows(rows, context):
     groups = {}
     for row in rows:
         groups.setdefault((row.notice.recipient_id, row.notice.source), []).append(row)
+    from .topics import managed_rows
+
     outcomes = {}
+    protected = managed_rows(rows)
     policy_cache = {}
     for (_, source), batch in groups.items():
         adapter = registry.get(source)
         for offset in range(0, len(batch), 100):
             chunk = batch[offset : offset + 100]
+            visible = []
+            account_id = getattr(context.account, "pk", None)
+            for row in chunk:
+                managed = protected.get(row.pk)
+                if managed is None:
+                    visible.append(row)
+                elif account_id is not None and managed.grants.get(str(account_id)) != source:
+                    outcomes[row.pk] = Evaluation("hidden")
+                elif adapter is None or (
+                    source == "plots" and not getattr(adapter, "supports_managed_topics", False)
+                ):
+                    outcomes[row.pk] = Evaluation("defer", reason="unavailable")
+                else:
+                    visible.append(row)
             result = (
-                evaluate(adapter, [_stored(r) for r in chunk], context, policy_cache=policy_cache)
+                evaluate(adapter, [_stored(r) for r in visible], context, policy_cache=policy_cache)
                 if adapter
                 else {}
             )
             for row in chunk:
-                outcomes[row.pk] = result.get(
-                    row.event_id, Evaluation("defer", reason="unavailable")
+                outcomes.setdefault(
+                    row.pk, result.get(row.event_id, Evaluation("defer", reason="unavailable"))
                 )
     return outcomes, registry
 
@@ -421,8 +486,11 @@ def project(
     """Project a bounded page or one explicitly addressed authorized envelope."""
     if not getattr(settings, "NOTICES_ENABLED", True):
         return []
-    owners = Recipient.objects.filter(_scope(context))
-    envelopes = Notice.objects.filter(recipient__in=owners).order_by("created_at", "pk")
+    using = notice_db(context)
+    owners = Recipient.objects.using(using).filter(_scope(context))
+    envelopes = (
+        Notice.objects.using(using).filter(recipient__in=owners).order_by("created_at", "pk")
+    )
     if source:
         envelopes = envelopes.filter(source=source)
     if public_ref is not None:
@@ -442,7 +510,9 @@ def project(
         )
     elif status == "pending":
         envelopes = envelopes.filter(events__action_kind__isnull=False)
-    legacy_rows = NoticeEvent.objects.filter(notice_id=OuterRef("pk"), routine_grouped=False)
+    legacy_rows = NoticeEvent.objects.using(using).filter(
+        notice_id=OuterRef("pk"), routine_grouped=False
+    )
     if status == "history":
         legacy_rows = legacy_rows.filter(
             Q(notice__retired_at__isnull=False)
@@ -501,13 +571,16 @@ def project(
 
 
 def _project_rows(candidates, context, status, render, event_ids):
+    using = notice_db(context)
     ids = [row.pk for row in candidates]
-    rows_query = NoticeEvent.objects.filter(notice_id__in=ids)
+    rows_query = NoticeEvent.objects.using(using).filter(notice_id__in=ids)
     if event_ids is not None:
         rows_query = rows_query.filter(pk__in=event_ids)
-    suppressed = ViewerSuppression.objects.filter(
-        account=context.account, receipt__stored_event__isnull=False
-    ).values_list("receipt__stored_event_id", flat=True)
+    suppressed = (
+        ViewerSuppression.objects.using(using)
+        .filter(account=context.account, receipt__stored_event__isnull=False)
+        .values_list("receipt__stored_event_id", flat=True)
+    )
     rows = list(
         rows_query.exclude(pk__in=suppressed)
         .select_related("notice__recipient")
@@ -578,14 +651,18 @@ def mutate(context, public_ref, operation):
     if operation not in {"read", "clear"}:
         raise ValueError("Unknown notice operation")
 
+    using = notice_db(context)
+
     def change():
-        with transaction.atomic():
-            _lock_account(context.account.pk)
+        with transaction.atomic(using=using):
+            _lock_account(context.account.pk, using=using)
             owners = list(
-                Recipient.objects.filter(_scope(context)).order_by("account_id", "character_id")
+                Recipient.objects.using(using)
+                .filter(_scope(context))
+                .order_by("account_id", "character_id")
             )
             for owner in owners:
-                Recipient.objects.filter(pk=owner.pk).update(revision=F("revision"))
+                Recipient.objects.using(using).filter(pk=owner.pk).update(revision=F("revision"))
             item = next(iter(project(context, status="all", public_ref=public_ref)), None)
             if item is None:
                 raise ValueError("Notice not available")
@@ -593,14 +670,23 @@ def mutate(context, public_ref, operation):
                 raise ValueError("This decision must be resolved at its source")
             now = timezone.now()
             ids = [e.pk for e in item.events]
+            from .topics import sibling_rows
+
+            ids.extend(sibling_rows(item.events))
             if operation == "read":
-                NoticeEvent.objects.filter(pk__in=ids, read_at__isnull=True).update(read_at=now)
+                NoticeEvent.objects.using(using).filter(pk__in=ids, read_at__isnull=True).update(
+                    read_at=now
+                )
             else:
-                NoticeEvent.objects.filter(pk__in=ids, read_at__isnull=True).update(read_at=now)
-                NoticeEvent.objects.filter(pk__in=ids, cleared_at__isnull=True).update(
+                NoticeEvent.objects.using(using).filter(pk__in=ids, read_at__isnull=True).update(
+                    read_at=now
+                )
+                NoticeEvent.objects.using(using).filter(pk__in=ids, cleared_at__isnull=True).update(
                     cleared_at=now
                 )
-            Recipient.objects.filter(pk=item.notice.recipient_id).update(revision=F("revision") + 1)
+            Recipient.objects.using(using).filter(pk=item.notice.recipient_id).update(
+                revision=F("revision") + 1
+            )
             return item
 
     return _retry(change)
@@ -620,10 +706,12 @@ def set_preference(context, source, mode):
     if not source_available(adapter, context):
         raise UnknownPreference("Unknown source or preference")
 
+    using = notice_db(context)
+
     def change():
-        with transaction.atomic():
-            _lock_account(context.account.pk)
-            return SourcePreference.objects.update_or_create(
+        with transaction.atomic(using=using):
+            _lock_account(context.account.pk, using=using)
+            return SourcePreference.objects.using(using).update_or_create(
                 account=context.account, source=source, defaults={"mode": mode}
             )[0]
 
@@ -672,8 +760,10 @@ def _compact_locked(owner, now=None):
         target.replacement_key = None
         target.save(update_fields=["is_compacted", "replacement_key"])
         others = [n.pk for n in batch if n.pk != target.pk]
-        NoticeEvent.objects.filter(notice_id__in=others).update(notice=target)
-        Notice.objects.filter(pk__in=others).delete()
+        NoticeEvent.objects.using(owner._state.db).filter(notice_id__in=others).update(
+            notice=target
+        )
+        Notice.objects.using(owner._state.db).filter(pk__in=others).delete()
         total -= len(others)
         changed += len(others)
     if total > limit:
@@ -683,11 +773,13 @@ def _compact_locked(owner, now=None):
 
 def _immediate(recipient, source, event_id):
     """Dispatch only the immutable new event, wherever compaction moved it."""
+    using = recipient._state.db
     try:
         kind, pk = recipient_identity(recipient)
         row_id = (
-            DeliveryReceipt.objects.filter(
-                recipient__in=Recipient.objects.filter(**{f"{kind}_id": pk}),
+            DeliveryReceipt.objects.using(using)
+            .filter(
+                recipient__in=Recipient.objects.using(using).filter(**{f"{kind}_id": pk}),
                 source=source,
                 event_id=event_id,
             )
@@ -716,6 +808,16 @@ def _grouped_immediate(recipient, source, row_id):
         try:
             items = project(context, event_ids=[row_id], source=source, page_size=None)
             for item in items:
+                if source in {"topics", "plots"}:
+                    from evennia.server.sessionhandler import SESSIONS
+
+                    if not any(current is session for current in SESSIONS.get_sessions()):
+                        continue
+                    context.account.attributes.reset_cache()
+                    refreshed = project(context, event_ids=[row_id], source=source, page_size=None)
+                    if not refreshed:
+                        continue
+                    item = refreshed[0]
                 if (
                     effective_mode(context.account, source) == "immediate"
                     and authorize_context(context)
@@ -758,6 +860,12 @@ def maintain(now=None):
     """Recheck source state, compact and prune aged acknowledged history."""
     if not getattr(settings, "NOTICES_ENABLED", True):
         return {"removed": 0, "compacted": 0}
+    from .topics import drain, prune_evidence
+
+    try:
+        drain()
+    except Exception:
+        logger.exception("Topics outbox maintenance drain failed; continuing Inbox cleanup")
     now = now or timezone.now()
     cutoff = now - timedelta(days=getattr(settings, "NOTICES_RETENTION_DAYS", 30))
     removed = compacted = 0
@@ -803,44 +911,60 @@ def maintain(now=None):
             Notice.objects.filter(recipient=owner, events__isnull=True).delete()
             owner.routine_groups.filter(expires_at__lte=now).delete()
             compacted += _compact_locked(owner, now)
+    prune_evidence(cutoff)
     return {"removed": removed, "compacted": compacted}
 
 
 def snapshot_ignore(sender, viewer, kind=None, **kwargs):
     """Remove activity already suppressed by old policy before unignore can revive it."""
-    if kind is not None:
+    if kind not in (None, "notices"):
         return
     from evennia_links.characters import web_roster
 
-    contexts = [NoticeContext(viewer)] + [NoticeContext(viewer, c) for c in web_roster(viewer)]
-    with transaction.atomic():
-        _lock_account(viewer.pk)
-        for context in contexts:
-            for owner in Recipient.objects.filter(_scope(context)).order_by("pk"):
-                Recipient.objects.filter(pk=owner.pk).update(revision=F("revision"))
-                rows = list(
-                    NoticeEvent.objects.filter(notice__recipient=owner).select_related(
-                        "notice__recipient"
-                    )
-                )
-                outcomes, _ = _evaluate_rows(rows, context)
-                if any(
-                    r.actors
-                    and outcomes[r.pk].status == "defer"
-                    and outcomes[r.pk].reason != "context"
-                    for r in rows
-                ):
-                    raise RetryRouting("Cannot safely snapshot current notice ignore policy")
+    from .topics import managed_rows, snapshot_paths
 
-                hidden_ids = [r.pk for r in rows if outcomes[r.pk].status == "hidden"]
-                invalid_ids = [r.pk for r in rows if outcomes[r.pk].status == "invalid"]
-                if owner.character_id:
-                    receipts = DeliveryReceipt.objects.filter(stored_event_id__in=hidden_ids)
-                    for receipt in receipts:
-                        ViewerSuppression.objects.get_or_create(
-                            receipt=receipt, account=viewer, defaults={"reason": "hidden"}
-                        )
-                    NoticeEvent.objects.filter(pk__in=invalid_ids).delete()
-                else:
-                    NoticeEvent.objects.filter(pk__in=hidden_ids + invalid_ids).delete()
-                Notice.objects.filter(recipient=owner, events__isnull=True).delete()
+    using = viewer._state.db
+    with transaction.atomic(using=using):
+        viewer = _lock_account(viewer.pk, using=using)
+        roster = {character.pk: character for character in web_roster(viewer)}
+        owners = list(
+            Recipient.objects.using(using)
+            .select_for_update()
+            .filter(Q(account=viewer) | Q(character_id__in=roster))
+            .order_by("pk")
+        )
+        for owner in owners:
+            if owner.character_id:
+                snapshot_paths(owner, viewer)
+            if kind is not None:
+                continue
+            context = NoticeContext(viewer, roster.get(owner.character_id))
+            rows = list(
+                NoticeEvent.objects.using(using)
+                .filter(notice__recipient=owner)
+                .exclude(notice__source="topics")
+                .select_related("notice__recipient")
+            )
+            managed = managed_rows(rows)
+            rows = [row for row in rows if row.pk not in managed]
+            outcomes, _ = _evaluate_rows(rows, context)
+            if any(
+                r.actors and outcomes[r.pk].status == "defer" and outcomes[r.pk].reason != "context"
+                for r in rows
+            ):
+                raise RetryRouting("Cannot safely snapshot current notice ignore policy")
+
+            hidden_ids = [r.pk for r in rows if outcomes[r.pk].status == "hidden"]
+            invalid_ids = [r.pk for r in rows if outcomes[r.pk].status == "invalid"]
+            if owner.character_id:
+                receipts = DeliveryReceipt.objects.using(using).filter(
+                    stored_event_id__in=hidden_ids
+                )
+                for receipt in receipts:
+                    ViewerSuppression.objects.using(using).get_or_create(
+                        receipt=receipt, account=viewer, defaults={"reason": "hidden"}
+                    )
+                NoticeEvent.objects.using(using).filter(pk__in=invalid_ids).delete()
+            else:
+                NoticeEvent.objects.using(using).filter(pk__in=hidden_ids + invalid_ids).delete()
+            Notice.objects.using(using).filter(recipient=owner, events__isnull=True).delete()

@@ -14,6 +14,10 @@ class CalendarConfig(AppConfig):
     verbose_name = "Evennia Calendar"
 
     def ready(self):
+        from .integrations import topics
+
+        topics.register()
+
         from django.apps import apps
         from django.conf import settings
 

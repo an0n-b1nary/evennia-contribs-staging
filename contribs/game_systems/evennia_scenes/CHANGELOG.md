@@ -6,6 +6,10 @@
 
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.
 
+## [0.8.6] - 2026-12-11
+
+- Recheck directly linked scenes for topic follows using existing Scene visibility.
+
 ## 0.8.5 — 2026-11-26
 
 - Show eligible story-scoped plot backlinks for the selected playable character when Plots 0.8.3 is installed.

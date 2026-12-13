@@ -209,6 +209,16 @@ def available_sources(context):
     }
 
 
+def notice_db(context):
+    """Use the actual account/character storage for scoped notice reads."""
+    from django.db import DEFAULT_DB_ALIAS
+
+    for instance in (context.account, context.character):
+        if instance is not None and getattr(getattr(instance, "_state", None), "db", None):
+            return instance._state.db
+    return DEFAULT_DB_ALIAS
+
+
 def recipient_identity(recipient):
     """Return canonical ownership, rejecting arbitrary objects and non-playables."""
     from evennia.accounts.models import AccountDB
@@ -221,7 +231,10 @@ def recipient_identity(recipient):
     if (
         isinstance(recipient, ObjectDB)
         and recipient.pk
-        and any(recipient.pk in {c.pk for c in chars} for _, chars in playable_accounts())
+        and any(
+            recipient.pk in {c.pk for c in chars}
+            for _, chars in playable_accounts(AccountDB.objects.using(recipient._state.db))
+        )
     ):
         return "character", recipient.pk
     raise ValueError("Notice recipient must be an account or playable character")
@@ -239,9 +252,10 @@ def authorize_context(context, recipient=None):
         or not context.account.pk
     ):
         return False
-    if context.character is not None and context.character.pk not in {
-        c.pk for c in web_roster(context.account)
-    }:
+    if context.character is not None and (
+        context.character._state.db != context.account._state.db
+        or context.character.pk not in {c.pk for c in web_roster(context.account)}
+    ):
         return False
     if context.session is not None and (
         context.session.get_account() != context.account
@@ -251,7 +265,7 @@ def authorize_context(context, recipient=None):
     if recipient is None:
         return True
     kind, pk = recipient_identity(recipient)
-    return pk == (
+    return recipient._state.db == notice_db(context) and pk == (
         context.account.pk if kind == "account" else getattr(context.character, "pk", None)
     )
 
@@ -271,7 +285,7 @@ def evaluate(source, events, context, policy_cache=None):
         for kind, model in (("account", AccountDB), ("character", ObjectDB)):
             ids = {a.id for e in events for a in e.actors if a.kind == kind}
             if ids:
-                actors[kind] = model.objects.in_bulk(ids)
+                actors[kind] = model.objects.using(notice_db(context)).in_bulk(ids)
         policy_cache = {} if policy_cache is None else policy_cache
         result = {}
         for event in events:

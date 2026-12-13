@@ -3,6 +3,7 @@
 from django.contrib import admin
 from django.contrib.admin.utils import unquote
 
+from evennia_links.topic_writers import TopicWriterAdmin
 from evennia_plots.follows import reconcile
 from evennia_plots.models import (
     PlotArc,
@@ -86,7 +87,7 @@ class PlotBoardLinkInline(admin.TabularInline):
 
 
 @admin.register(PlotTag)
-class PlotTagAdmin(admin.ModelAdmin):
+class PlotTagAdmin(TopicWriterAdmin, admin.ModelAdmin):
     list_display = ["name", "is_major", "created_by_name", "created_at"]  # noqa: RUF012
     list_filter = ["is_major"]  # noqa: RUF012
     search_fields = ["name"]  # noqa: RUF012
@@ -114,7 +115,7 @@ class PlotWriterAdmin(admin.ModelAdmin):
 
 
 @admin.register(PlotThread)
-class PlotThreadAdmin(PlotWriterAdmin):
+class PlotThreadAdmin(TopicWriterAdmin, PlotWriterAdmin):
     list_display = [  # noqa: RUF012
         "plot_number",
         "name",
@@ -185,7 +186,7 @@ class ThreadLinkAdmin(admin.ModelAdmin):
 
 
 @admin.register(ScenePlotLink)
-class ScenePlotLinkAdmin(admin.ModelAdmin):
+class ScenePlotLinkAdmin(TopicWriterAdmin, admin.ModelAdmin):
     list_display = ["scene_id", "thread", "created_by_name", "created_at"]  # noqa: RUF012
     readonly_fields = ["created_at"]  # noqa: RUF012
 
@@ -198,7 +199,7 @@ class PlotCalendarLinkAdmin(admin.ModelAdmin):
 
 
 @admin.register(PlotBoardLink)
-class PlotBoardLinkAdmin(admin.ModelAdmin):
+class PlotBoardLinkAdmin(TopicWriterAdmin, admin.ModelAdmin):
     list_display = ["thread", "post_id", "is_ic_post", "created_by_name", "created_at"]  # noqa: RUF012
     list_filter = ["is_ic_post"]  # noqa: RUF012
     readonly_fields = ["created_at"]  # noqa: RUF012

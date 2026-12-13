@@ -71,6 +71,35 @@ class BoardsActivityTests(EvenniaTest):
         self.assertFalse(PostReadSuppression.objects.exists())
         self.assertIsNone(self.account.attributes.get("boards_web_read"))
 
+    @override_settings(
+        LINKS_NOTICE_SOURCES={**SOURCE, "topics": "evennia_notices.topics.TopicsSource"}
+    )
+    def test_unavailable_post_reservation_defers_without_checkpoint(self):
+        from django.db.models.query import QuerySet
+
+        post = self.post(author=self.char2, live=False)
+        previous = self.subscription.discovery_post_id
+        original = QuerySet.select_for_update
+        requested = []
+
+        def busy(query, *args, **kwargs):
+            if query.model is Post:
+                requested.append(kwargs.get("nowait", False))
+                raise OperationalError("Post witness is held")
+            return original(query, *args, **kwargs)
+
+        with (
+            patch.object(connection.features, "has_select_for_update_nowait", True),
+            patch.object(QuerySet, "select_for_update", busy),
+        ):
+            prepare_account(self.account.pk)
+        self.assertEqual(requested, [True])
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.discovery_post_id, previous)
+        self.assertFalse(self.alerts())
+        prepare_account(self.account.pk)
+        self.assertEqual(self.alerts()[0].events[0].payload["post"], post.pk)
+
     def test_own_posts_do_not_alert_or_renew_the_board_alert(self):
         self.account.characters.add(self.char1)
         self.post(author=self.char1)

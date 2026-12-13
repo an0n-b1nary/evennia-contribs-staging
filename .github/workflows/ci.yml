@@ -966,6 +966,136 @@ jobs:
           python scripts/ci_run_notices_tests.py {game} --absent evennia_social
           --coverage "$NOTICE_TEST_COVERAGE"
 
+  notices-topics:
+    needs: scope
+    if: contains(fromJSON(needs.scope.outputs.jobs), 'notices-topics')
+    runs-on: ubuntu-latest
+    # Isolated Topics profiles, the PostgreSQL contention case and the populated
+    # Topics upgrade run apart from other populated upgrades (#163 timing).
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: topics_ci
+          POSTGRES_USER: topics_ci
+          POSTGRES_PASSWORD: topics_ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The populated Topics upgrade archives the historical base commit.
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v10.3.2
+        with:
+          version: "0.13.5"
+      - name: Topics with Lore
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py
+          --package contribs/base_systems/evennia_links
+          --package contribs/game_systems/evennia_notices
+          --package contribs/game_systems/evennia_lore --
+          python scripts/ci_run_notices_tests.py {game} --topics-profile lore
+      - name: Topics with Plots
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py
+          --package contribs/base_systems/evennia_links
+          --package contribs/game_systems/evennia_notices
+          --package contribs/game_systems/evennia_plots --
+          python scripts/ci_run_notices_tests.py {game} --topics-profile plots
+      - name: Topics with Calendar
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py
+          --package contribs/base_systems/evennia_links
+          --package contribs/game_systems/evennia_notices
+          --package contribs/game_systems/evennia_calendar --
+          python scripts/ci_run_notices_tests.py {game} --topics-profile calendar
+      - name: Topics with regions and Lore
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py
+          --package contribs/base_systems/evennia_links
+          --package contribs/game_systems/evennia_notices
+          --package contribs/game_systems/evennia_lore
+          --package contribs/game_systems/evennia_regions --
+          python scripts/ci_run_notices_tests.py {game} --topics-profile regions
+      - name: Topics with Calendar and Scenes
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py
+          --package contribs/base_systems/evennia_links
+          --package contribs/game_systems/evennia_notices
+          --package contribs/game_systems/evennia_calendar
+          --package contribs/game_systems/evennia_scenes --
+          python scripts/ci_run_notices_tests.py {game} --topics-profile calendar-scenes
+      - name: Topics with Calendar and Boards
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py
+          --package contribs/base_systems/evennia_links
+          --package contribs/game_systems/evennia_notices
+          --package contribs/game_systems/evennia_calendar
+          --package contribs/game_systems/evennia_boards --
+          python scripts/ci_run_notices_tests.py {game} --topics-profile calendar-boards
+      - name: Topics with Plots and Scenes
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py
+          --package contribs/base_systems/evennia_links
+          --package contribs/game_systems/evennia_notices
+          --package contribs/game_systems/evennia_plots
+          --package contribs/game_systems/evennia_scenes --
+          python scripts/ci_run_notices_tests.py {game} --topics-profile plots-scenes
+      - name: Topics with Plots and Boards
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py
+          --package contribs/base_systems/evennia_links
+          --package contribs/game_systems/evennia_notices
+          --package contribs/game_systems/evennia_plots
+          --package contribs/game_systems/evennia_boards --
+          python scripts/ci_run_notices_tests.py {game} --topics-profile plots-boards
+      - name: Topics with Social and Lore
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py
+          --package contribs/base_systems/evennia_links
+          --package contribs/game_systems/evennia_notices
+          --package contribs/game_systems/evennia_lore
+          --package contribs/game_systems/evennia_posing
+          --package contribs/game_systems/evennia_social --
+          python scripts/ci_run_notices_tests.py {game} --topics-profile social
+      - name: Compound Boards writer against a contending Inbox reader
+        if: ${{ !cancelled() }}
+        env:
+          TOPICS_POSTGRES_PORT: ${{ job.services.postgres.ports[5432] }}
+          TOPICS_POSTGRES_PASSWORD: topics_ci
+        run: >-
+          python scripts/ci_profile.py
+          --package contribs/base_systems/evennia_links
+          --package contribs/game_systems/evennia_notices
+          --package contribs/game_systems/evennia_boards
+          --package contribs/game_systems/evennia_plots --
+          python scripts/ci_run_notices_tests.py {game} --topics-row-locks
+      - name: Populated Topics upgrade and Inbox removal
+        if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.notice_upgrades), 'topics') }}
+        run: >-
+          python scripts/ci_profile.py --
+          python scripts/ci_run_topics_upgrade.py {game}
+          --base 60c324019abdb08ab0ff4689ebe09e9e73eeab6d
+
   notices-sources:
     needs: scope
     if: contains(fromJSON(needs.scope.outputs.jobs), 'notices-sources')
@@ -995,6 +1125,7 @@ jobs:
           python scripts/ci_run_notices_tests.py {game} --minimal
           --absent evennia_social --absent evennia_calendar
           --absent evennia_lore --absent evennia_boards
+          --absent evennia_plots --absent evennia_regions
           --absent evennia_accessibility
       - name: Minimal independent Boards source
         if: ${{ !cancelled() }}

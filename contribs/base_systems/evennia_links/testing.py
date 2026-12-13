@@ -51,6 +51,8 @@ test starts.
 
 import functools
 
+from django.db import connections, router
+from django.db.models.signals import post_migrate
 from django.test.runner import ParallelTestSuite
 from django.test.signals import setting_changed
 from evennia.server.tests.testrunner import EvenniaTestSuiteRunner
@@ -171,6 +173,28 @@ def discard_thread_work():
     pool.stop()
 
 
+def _restore_topic_ingress_after_flush(*, sender, using, **kwargs):
+    """Restore the migrated singleton after Django clears a test database."""
+    if sender.label != "evennia_notices" or "apps" in kwargs:
+        return
+    try:
+        ingress = sender.get_model("TopicIngress")
+    except LookupError:
+        return
+    if (
+        router.allow_migrate_model(using, ingress)
+        and ingress._meta.db_table in connections[using].introspection.table_names()
+    ):
+        ingress.objects.using(using).get_or_create(pk=1)
+
+
+def _connect_test_fixtures():
+    post_migrate.connect(
+        _restore_topic_ingress_after_flush,
+        dispatch_uid="evennia_links.test_topic_ingress",
+    )
+
+
 def _prepare_worker(settings_module):
     """Set up a spawned or forkserver test worker the way the parent was.
 
@@ -198,6 +222,7 @@ def _prepare_worker(settings_module):
     settings.TEST_ENVIRONMENT = True
     isolate_tasks()
     discard_thread_work()
+    _connect_test_fixtures()
 
 
 class _ParallelTestSuite(ParallelTestSuite):
@@ -219,6 +244,7 @@ class TestRunner(EvenniaTestSuiteRunner):
         super().setup_test_environment(**kwargs)
         isolate_tasks()
         discard_thread_work()
+        _connect_test_fixtures()
 
 
 class EditorPersistenceMixin:

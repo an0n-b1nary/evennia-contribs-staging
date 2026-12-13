@@ -647,53 +647,61 @@ class CmdCalendar(StrictSwitchMixin, MuxCommand):
     # ------------------------------------------------------------------
 
     def _tag(self):
-        if "=" not in self.args:
-            self.caller.msg("Usage: |w+calendar/tag <id>=<tag name>|n")
-            return
-        id_part, tag_part = self.args.split("=", 1)
-        event, err = _lookup_event(id_part)
-        if err:
-            self.caller.msg(err)
-            return
-        if not _is_event_owner(self.caller, event):
-            self.caller.msg("|rYou can only tag your own events.|n")
-            return
-        from evennia_calendar.models import EventTag
+        from evennia_calendar.models import CalendarEvent
+        from evennia_links.topics import topic_write
 
-        tag_name = tag_part.strip()
-        try:
-            tag = EventTag.objects.get(name__iexact=tag_name)
-        except EventTag.DoesNotExist:
-            self.caller.msg(
-                f"No tag '{tag_name}' exists. Use |w+calendar/tags|n to see available tags.\n"
-                "(Staff can create tags via the Django admin.)"
-            )
-            return
-        event.tags.add(tag)
-        self.caller.msg(f"Tag '{tag.name}' added to event #{event.pk}.")
+        with topic_write(CalendarEvent, self.caller):
+            if "=" not in self.args:
+                self.caller.msg("Usage: |w+calendar/tag <id>=<tag name>|n")
+                return
+            id_part, tag_part = self.args.split("=", 1)
+            event, err = _lookup_event(id_part)
+            if err:
+                self.caller.msg(err)
+                return
+            if not _is_event_owner(self.caller, event):
+                self.caller.msg("|rYou can only tag your own events.|n")
+                return
+            from evennia_calendar.models import EventTag
+
+            tag_name = tag_part.strip()
+            try:
+                tag = EventTag.objects.get(name__iexact=tag_name)
+            except EventTag.DoesNotExist:
+                self.caller.msg(
+                    f"No tag '{tag_name}' exists. Use |w+calendar/tags|n to see available tags.\n"
+                    "(Staff can create tags via the Django admin.)"
+                )
+                return
+            event.tags.add(tag)
+            self.caller.msg(f"Tag '{tag.name}' added to event #{event.pk}.")
 
     def _untag(self):
-        if "=" not in self.args:
-            self.caller.msg("Usage: |w+calendar/untag <id>=<tag name>|n")
-            return
-        id_part, tag_part = self.args.split("=", 1)
-        event, err = _lookup_event(id_part)
-        if err:
-            self.caller.msg(err)
-            return
-        if not _is_event_owner(self.caller, event):
-            self.caller.msg("|rYou can only untag your own events.|n")
-            return
-        from evennia_calendar.models import EventTag
+        from evennia_calendar.models import CalendarEvent
+        from evennia_links.topics import topic_write
 
-        tag_name = tag_part.strip()
-        try:
-            tag = EventTag.objects.get(name__iexact=tag_name)
-        except EventTag.DoesNotExist:
-            self.caller.msg(f"No tag '{tag_name}' found.")
-            return
-        event.tags.remove(tag)
-        self.caller.msg(f"Tag '{tag.name}' removed from event #{event.pk}.")
+        with topic_write(CalendarEvent, self.caller):
+            if "=" not in self.args:
+                self.caller.msg("Usage: |w+calendar/untag <id>=<tag name>|n")
+                return
+            id_part, tag_part = self.args.split("=", 1)
+            event, err = _lookup_event(id_part)
+            if err:
+                self.caller.msg(err)
+                return
+            if not _is_event_owner(self.caller, event):
+                self.caller.msg("|rYou can only untag your own events.|n")
+                return
+            from evennia_calendar.models import EventTag
+
+            tag_name = tag_part.strip()
+            try:
+                tag = EventTag.objects.get(name__iexact=tag_name)
+            except EventTag.DoesNotExist:
+                self.caller.msg(f"No tag '{tag_name}' found.")
+                return
+            event.tags.remove(tag)
+            self.caller.msg(f"Tag '{tag.name}' removed from event #{event.pk}.")
 
     def _tags(self):
         from evennia_calendar.models import EventTag

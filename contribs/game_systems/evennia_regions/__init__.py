@@ -23,7 +23,7 @@ Web/API surface (requires [web] extra):
     from evennia_regions.api.views import RegionViewSet
 """
 
-__version__ = "0.5.3"
+__version__ = "0.5.4"
 
 from evennia_regions.signals import region_created
 

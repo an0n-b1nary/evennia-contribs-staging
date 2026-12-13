@@ -13,6 +13,34 @@ import ci_run_notices_tests as runner
 class NoticeRunnerTests(unittest.TestCase):
     """No optional profile may quietly retain the allegedly absent distribution."""
 
+    def test_social_topics_profile_runs_the_finger_action_case(self):
+        self.assertEqual(
+            runner.TOPICS_PROFILES["social"],
+            (
+                ("lore", "social", "posing"),
+                "test_social_profile_theme_offers_private_topic_follow_action",
+            ),
+        )
+
+    def test_topics_row_lock_profile_migrates_before_starting_evennia(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            game = Path(temporary)
+            (game / "server/conf").mkdir(parents=True)
+            completed = Mock(returncode=0, stdout="Ran 1 test\nOK")
+            with (
+                patch.object(runner, "pip_install_command", return_value=["uv", "pip", "install"]),
+                patch.object(runner.shutil, "which", return_value="evennia"),
+                patch.object(runner.subprocess, "run", return_value=completed) as run,
+            ):
+                self.assertEqual(runner.run_topics_row_locks(game), 0)
+            install, migrate, test = [call.args[0] for call in run.call_args_list]
+            self.assertIn("psycopg[binary]>=3.2,<4", install)
+            self.assertEqual(migrate[1:4], ["-m", "django", "migrate"])
+            self.assertIn("--settings=server.conf.notices_test_settings", migrate)
+            self.assertIn("--skip-checks", migrate)
+            self.assertEqual(test[:2], ["evennia", "test"])
+            self.assertIn("evennia_boards.test_notice_concurrency.BoardsRowLockTests", test)
+
     def test_importable_absent_package_is_rejected_before_running(self):
         with (
             patch.object(runner, "find_spec", return_value=object()),
@@ -397,7 +425,7 @@ class PlotFollowProfileTests(unittest.TestCase):
                 self.assertEqual(runner.run_mixed(game, "scenes"), 0)
             seed, install, verify = calls.mock_calls
             self.assertEqual([seed[0], install[0], verify[0]], ["run", "install", "run"])
-            self.assertEqual(seed.kwargs["env"]["ECS_PLOT_MIXED_VERSION"], "0.8.5")
+            self.assertEqual(seed.kwargs["env"]["ECS_PLOT_MIXED_VERSION"], "0.8.6")
             self.assertEqual(verify.kwargs["env"]["ECS_PLOT_MIXED_VERSION"], "0.8.4")
             self.assertEqual(seed.kwargs["env"]["ECS_PLOT_MIXED_MIGRATE"], "1")
             self.assertEqual(verify.kwargs["env"]["ECS_PLOT_MIXED_MIGRATE"], "0")

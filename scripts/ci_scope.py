@@ -33,8 +33,19 @@ EVERY_CONTRIB = None
 
 # Profile name in ci.yml -> sources it exercises, runner and any extra files it
 # reads. The dependency graph covers the packages those sources depend on.
-# notices-sources runs these steps and reads every path listed here.
+# notices-topics runs the Topics step; notices-sources runs the other upgrades.
 NOTICE_UPGRADES = {
+    "topics": (
+        {
+            "evennia_boards",
+            "evennia_calendar",
+            "evennia_lore",
+            "evennia_plots",
+            "evennia_regions",
+            "evennia_scenes",
+        },
+        ("scripts/ci_run_topics_upgrade.py",),
+    ),
     "resources": (
         {"evennia_rp_resources", "evennia_plots"},
         ("scripts/ci_run_resources_notices_upgrade.py",),
@@ -55,6 +66,9 @@ NOTICE_UPGRADES = {
         ("scripts/ci_run_notices_upgrade.py", "scripts/ci_notices_partner_tests.py"),
     ),
 }
+NOTICE_SOURCE_UPGRADE_PATHS = tuple(
+    path for name, (_, reads) in NOTICE_UPGRADES.items() if name != "topics" for path in reads
+)
 
 SHARED_NOTICE_CONTRIBS = {"evennia_links", "evennia_notices"}
 SHARED_NOTICE_UPGRADE_PATHS = (
@@ -68,34 +82,47 @@ SHARED_NOTICE_UPGRADE_PATHS = (
 )
 
 LIVE_PLAYTEST_PATHS = ("example_game/", "scripts/playtest.py", "scripts/playtesting/")
+NOTICE_TEST_INPUTS = (
+    "scripts/ci_run_notices_tests.py",
+    "scripts/ci_notices_partner_tests.py",
+    "scripts/ci_plot_follow_mixed_tests.py",
+)
 
 # Job name in ci.yml -> (contribs it installs and exercises, other paths it
 # reads). EVERY_CONTRIB marks jobs that install every contrib. Partners
 # a job only verifies as absent aren't listed: their changes can't reach it.
 JOBS = {
+    "notices-topics": (
+        {
+            "evennia_notices",
+            "evennia_boards",
+            "evennia_calendar",
+            "evennia_lore",
+            "evennia_plots",
+            "evennia_posing",
+            "evennia_regions",
+            "evennia_scenes",
+            "evennia_social",
+        },
+        (*NOTICE_TEST_INPUTS, "scripts/ci_run_topics_upgrade.py"),
+    ),
     "notices-partners": (
         EVERY_CONTRIB,
         # The runner copies the fixture module into each host game.
-        (
-            "scripts/ci_run_notices_tests.py",
-            "scripts/ci_notices_partner_tests.py",
-            "scripts/ci_plot_follow_mixed_tests.py",
-        ),
+        NOTICE_TEST_INPUTS,
     ),
     # Reads every upgrade input outside contribs/, so a change that selects a
     # populated upgrade also selects the job that runs it.
     "notices-sources": (
         EVERY_CONTRIB,
         (
-            "scripts/ci_run_notices_tests.py",
-            "scripts/ci_notices_partner_tests.py",
-            "scripts/ci_plot_follow_mixed_tests.py",
+            *NOTICE_TEST_INPUTS,
             "scripts/ci_run_resources_tests.py",
             "scripts/ci_resources_partner_tests.py",
             # The upgrades copy the base commit's example game but run the
             # current settings.
             "example_game/server/conf/",
-            *(path for _, reads in NOTICE_UPGRADES.values() for path in reads),
+            *NOTICE_SOURCE_UPGRADE_PATHS,
         ),
     ),
     "lore-items-partners": (
@@ -281,6 +308,7 @@ NO_PARTNER_JOB = (
     "scripts/test_ci_install_contribs.py",
     "scripts/test_ci_profile.py",
     "scripts/test_ci_run_partner_tests.py",
+    "scripts/test_ci_run_notices_tests.py",
     "scripts/test_ci_scope.py",
 )
 
@@ -362,6 +390,10 @@ def select_checks(
             for name, (sources, reads) in NOTICE_UPGRADES.items()
             if sources & affected or any(path in paths for path in reads)
         ]
+    if "topics" in upgrades:
+        direct.add("notices-topics")
+    if any(name != "topics" for name in upgrades):
+        direct.add("notices-sources")
     return [job for job in JOBS if job in direct], upgrades, reasons
 
 

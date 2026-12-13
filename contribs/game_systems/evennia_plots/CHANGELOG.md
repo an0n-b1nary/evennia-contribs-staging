@@ -9,6 +9,14 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-11
+
+- Provide major-tagged plots and direct links for topic follows while preserving native plot follow receipts.
+- Preserve managed Topics/Plots history when rolling back both packages by
+  restoring the matching pre-upgrade database backup or using compatible
+  maintained reader code. See the Notices Topic follows rollout notes.
+
+
 ## 0.8.3 — 2026-11-26
 
 - Store private character follows for plots and story threads. Migrate legacy notes and route eligible lifecycle and link activity to the optional Inbox.
