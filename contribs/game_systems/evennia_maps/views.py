@@ -40,7 +40,13 @@ shares with the game process, so they cost a handful of queries per room
 only on a cold cache and one for the whole grid once warm. Batching those
 would mean reaching into Evennia's Attribute storage directly — the
 coupling ``MapsRoomMixin.set_terrain()`` exists to avoid — to fix a cost
-that self-heals.
+that self-heals. The live map's tile feed checks portal destinations and
+the rooms inside portal cells in batch (``permissions.rooms_web_visible``):
+without ``MAPS_ROOM_VISIBILITY``, interior rooms' ``room_type``/
+``allow_teleport`` flags are read per room through Evennia's attribute
+cache, which costs no queries when the cache is warm and about two queries
+per never-seen room after a restart. The SVG map shows no portals and no
+activity inside, so its cost is unchanged.
 """
 
 from django.conf import settings

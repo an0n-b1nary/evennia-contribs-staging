@@ -62,6 +62,41 @@ class PortalSerializer(serializers.Serializer):
     exit_names = serializers.ListField(child=serializers.CharField())
 
 
+class InteriorSerializer(serializers.Serializer):
+    """
+    Activity in one nested plane (all floors of its stack) behind a cell's
+    ``in`` portals: counts and links only, never who. Named ``via`` the
+    destination room of the first door on the cell that leads there — the
+    plane's own name is never sent. Built by evennia_maps.inside.roll_up().
+    """
+
+    plane_id = serializers.IntegerField()
+    via = serializers.CharField()
+    present_count = serializers.IntegerField()
+    active_present_count = serializers.IntegerField()
+    has_active_scene = serializers.BooleanField()
+    rp_now = serializers.BooleanField()
+    active_scenes = MapPopupLinkSerializer(many=True)
+    upcoming_events = MapPopupLinkSerializer(many=True)
+
+
+class InsideSerializer(serializers.Serializer):
+    """
+    A portal cell's activity inside: the sum over its distinct interiors
+    (counts add, flags OR, lists merged by id), plus each interior. At its
+    empty value (zeros, False, empty lists) for a cell with no ``in``
+    portal.
+    """
+
+    present_count = serializers.IntegerField()
+    active_present_count = serializers.IntegerField()
+    has_active_scene = serializers.BooleanField()
+    rp_now = serializers.BooleanField()
+    active_scenes = MapPopupLinkSerializer(many=True)
+    upcoming_events = MapPopupLinkSerializer(many=True)
+    interiors = InteriorSerializer(many=True)
+
+
 class RoomTileSerializer(serializers.Serializer):
     """
     Serializes the plain dicts built by ``PlaneViewSet.tiles()``, not
@@ -112,3 +147,6 @@ class RoomTileSerializer(serializers.Serializer):
     # when no provider answers the RP weight: the map then falls back to
     # recent_scene_count. 0 when a provider answers and the room has none.
     recent_rp_seconds = serializers.IntegerField(allow_null=True)
+    # Activity in nested planes behind this cell's `in` portals, counts only;
+    # see evennia_maps/inside.py. The own-room fields above stay own-room only.
+    inside = InsideSerializer()

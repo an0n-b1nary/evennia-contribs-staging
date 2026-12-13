@@ -205,6 +205,15 @@ The tooltip names the room and portals, with directions where available
 all visible portals. The room panel has one **Go to** link per destination and shows the
 visible door names when they differ from the room name.
 
+**Activity inside.** A portal cell also carries what is going on in the places its `in`
+portals lead into (exits into a plane nested under this one, see
+[Coordinate-space nesting](#coordinate-space-nesting)): the people there, as a count, live
+scenes, roleplay happening now and upcoming events. It covers the target plane and the
+other floors of its stack, one level deep; portals out of an interior are never followed,
+and `out` or `neutral` portals add nothing. Every room inside passes the same visibility
+rules as a tile: a floor or room the viewer can't see adds nothing, not even to a count,
+and is never asked about. See [Activity inside a portal](#activity-inside-a-portal).
+
 ---
 
 ## Programmatic API
@@ -329,6 +338,56 @@ where they are. A failed refresh keeps the last data and tries again next time. 
 map asks for 500 tiles a page (the API's maximum), so a refresh is one request for a
 plane of up to 500 tiles; larger planes take one request per 500 tiles.
 
+### Activity inside a portal
+
+Every tile in the feed has an `inside` object, at its empty value when the cell has no
+`in` portal:
+
+```json
+"inside": {
+  "present_count": 5,
+  "active_present_count": 2,
+  "has_active_scene": true,
+  "rp_now": false,
+  "active_scenes": [{"id": 5, "title": "..."}],
+  "upcoming_events": [{"id": 9, "title": "..."}],
+  "interiors": [
+    {"plane_id": 7, "via": "Taproom", "present_count": 5, "active_present_count": 2,
+     "has_active_scene": true, "rp_now": false, "active_scenes": [...], "upcoming_events": [...]}
+  ]
+}
+```
+
+- `interiors` has one entry per nested coordinate space the cell's `in` portals reach,
+  in portal order. An interior is named after the room its door leads into: `via` is
+  the `destination_name` of the first `in` portal on the cell that reaches it (the
+  "Go to" label). `plane_id` is that portal's plane, for a link to its map. The
+  interior plane's own name is never sent. An interior with nothing going on is still
+  listed, at zero.
+- The cell-level fields sum over the cell's distinct interiors: two doors into one
+  tavern count it once. Booleans are ORed, lists merged.
+- Maps decides how each overlay key rolls up; providers just answer per room:
+
+  | Overlay key | Rolls up as |
+  |---|---|
+  | `present` | `present_count` (names are never copied) and `active_present_count` (people in rooms with a live scene or RP now) |
+  | `has_active_scene` | `has_active_scene` (OR); marks the room active |
+  | `active_scenes` | merged, deduped by `id` |
+  | `rp_now` | `rp_now` (OR); marks the room active |
+  | `upcoming_events` | merged, deduped by `id` |
+  | `recent_rp_seconds`, `recent_scene_count`, `recent_scenes`, `has_lore`, `primary_region`, `hangout_type`, anything else | not rolled up |
+
+- Merged lists keep provider order (soonest event first, for the calendar): rooms are
+  walked by floor elevation, then north to south, west to east, and each room's list is
+  appended as the provider gave it; the first occurrence of an `id` wins.
+- The cell's own fields (`present`, `has_active_scene`, `rp_now`, ...) stay its own
+  room's. `inside` is kept out of `portals`, so activity changing inside never redraws
+  the cell's shape.
+
+The feed's single `collect_tile_overlays` send covers the plane's rooms and every visible
+room inside, so its cost is flat in the number of portal cells and rooms inside. Plane
+and room visibility for rooms inside are asked in batch (see [Privacy](#privacy)).
+
 ### Browsable API with Evennia's API disabled
 
 With `REST_API_ENABLED = False`, mounting this router still serves JSON, but
@@ -366,7 +425,8 @@ value **hides every room** rather than falling back to the default, because a ga
 overrides this when its rules are *stricter*, and silently reverting on a typo would
 publish exactly what the operator was trying to withhold.
 
-Where Maps needs many answers at once (portal destinations), it asks in batch:
+Where Maps needs many answers at once (portal destinations and the rooms inside portal
+cells), it asks in batch:
 `permissions.rooms_web_visible(rooms, viewer)` and
 `permissions.visible_plane_ids(planes, viewer=..., staff=...)` give exactly the answers
 `is_room_web_visible` and `is_plane_visible` give one by one, at a cost that doesn't grow

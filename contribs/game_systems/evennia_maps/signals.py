@@ -34,7 +34,9 @@ collect_tile_overlays — the web tile-overlay seam. Sent once per map
                   these cannot simply be read off the partner models.
                   The live map also passes viewer (the web character, or
                   None); providers that don't need it ignore it via
-                  **kwargs.
+                  **kwargs. On the live map, room_ids also include the
+                  visible rooms inside nested planes behind the plane's
+                  ``in`` portals (see evennia_maps.inside).
 
 collect_tile_detail — the room-panel seam. Sent once per click on the live
                   map, for one room, with kwargs room_id (int), room (the

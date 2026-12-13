@@ -21,6 +21,7 @@ from evennia_maps.api.filters import PlaneFilter
 from evennia_maps.api.pagination import MapsCursorPagination, TilePagination
 from evennia_maps.api.serializers import PlaneSerializer, RoomTileSerializer
 from evennia_maps.detail import build_detail
+from evennia_maps.inside import empty_inside, interior_rooms, roll_up
 from evennia_maps.models import MapPlane, RoomTile
 from evennia_maps.nesting import parents_for, plane_space, portal_direction
 from evennia_maps.overlays import collect_overlays
@@ -201,6 +202,11 @@ class PlaneViewSet(ReadOnlyModelViewSet):
         never per tile. Each provider answers under its own privacy rule
         and a provider that raises simply contributes nothing; see
         evennia_maps/overlays.py.
+
+        The same send covers the rooms inside nested planes behind the
+        plane's ``in`` portals, those this viewer may see; their answers
+        roll up onto the portal cell's ``inside`` field (see
+        evennia_maps/inside.py). Interior rooms are never tiles here.
         """
         plane = self.get_object()
         staff = is_staff_user(request)
@@ -209,7 +215,15 @@ class PlaneViewSet(ReadOnlyModelViewSet):
 
         room_ids = [tile.room_id for tile in tiles]
         portals = portals_by_room(room_ids, source_plane=plane, staff=staff, viewer=viewer)
-        overlays = collect_overlays(room_ids, staff=staff, viewer=viewer)
+        targets, inside_ids = interior_rooms(
+            portals, source_plane=plane, staff=staff, viewer=viewer
+        )
+        overlays = collect_overlays(
+            [*room_ids, *(room_id for ids in inside_ids.values() for room_id in ids)],
+            staff=staff,
+            viewer=viewer,
+        )
+        inside = roll_up(targets, inside_ids, overlays)
         primary_region = overlays.get("primary_region", {})
         has_active_scene = overlays.get("has_active_scene", {})
         recent_scene_counts = overlays.get("recent_scene_count", {})
@@ -248,6 +262,7 @@ class PlaneViewSet(ReadOnlyModelViewSet):
                 "recent_rp_seconds": (
                     None if rp_seconds is None else int(rp_seconds.get(tile.room_id, 0))
                 ),
+                "inside": inside.get(tile.room_id) or empty_inside(),
             }
             for tile in tiles
         ]

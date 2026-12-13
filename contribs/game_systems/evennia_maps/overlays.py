@@ -70,6 +70,30 @@ answers it, the feed sends ``null`` and the map sizes Recent activity by
 ``recent_scene_count`` instead. evennia_rptracker leaves it out for players
 when evennia_social is absent, so they keep the scene-count fallback.
 
+Rooms inside portal cells
+-------------------------
+The live map's tile feed also asks about the rooms of nested planes behind
+a cell's ``in`` portals (the target plane and the other floors of its
+stack, one level deep), in the same single send, so ``room_ids`` may
+include rooms that are not drawn on the plane. Only rooms this viewer may
+see are sent: Maps applies plane and room visibility first. Providers
+answer per room exactly as they already do; Maps, not the provider, decides
+how each key rolls up onto the portal cell's ``inside`` field
+(evennia_maps/inside.py):
+
+=====================  =================================================
+Key                    Rolls up as
+=====================  =================================================
+``present``            ``present_count`` (a count; names are never
+                       copied) and ``active_present_count`` (people in
+                       rooms with a live scene or RP now)
+``has_active_scene``   ``has_active_scene`` (OR); marks the room active
+``active_scenes``      merged list, deduped by ``id``
+``rp_now``             ``rp_now`` (OR); marks the room active
+``upcoming_events``    merged list, deduped by ``id``
+anything else          not rolled up (``recent_*``, lore, region, ...)
+=====================  =================================================
+
 ``hangout_type`` is *not* collected here. It is a bare room attribute with
 no table and no privacy rule, so evennia_maps reads it duck-typed exactly
 as it already reads ``terrain_tags`` — see ``views.tile_hangout_type``.
@@ -89,7 +113,8 @@ evennia_maps being installed, e.g.::
 **Every provider must stay one bulk query per overlay.** The whole design
 rests on the tile cost being flat in tile count;
 ``test_overlay_query_count_is_flat_in_tile_count`` is what stands between
-it and an N+1 per tile.
+it and an N+1 per tile, and ``evennia_maps.test_inside.TestInsideQueryCost``
+keeps the cost flat in portal cells and in rooms inside them too.
 
 Outbound links
 --------------

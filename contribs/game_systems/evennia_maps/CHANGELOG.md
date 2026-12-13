@@ -11,6 +11,14 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- The tile feed carries `inside` on every tile: activity in the places a cell's `in`
+  portals lead into (the nested plane and the other floors of its stack, one level
+  deep). It counts the people there (`present_count`, and `active_present_count` for
+  those in rooms with a live scene or RP now), says whether a live scene or roleplay is
+  happening now, and merges live scenes and upcoming events, per interior (`interiors`,
+  each named `via` the door's destination room) and for the whole cell. Names are never
+  rolled up, and the interior plane's name is never sent. Only rooms and floors the
+  viewer may see count; one overlay send covers the plane's rooms and the rooms inside.
 - `permissions.rooms_web_visible(rooms, viewer)` and
   `permissions.visible_plane_ids(planes, viewer=..., staff=...)`: the room and plane
   visibility checks for many rooms or planes at once, with the same answers as
@@ -24,9 +32,11 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The tile feed checks portal destinations' planes and rooms in batch, so its cost no
   longer grows with the number of portal cells. A `MAPS_ROOM_VISIBILITY` callable with a
   `.many` attribute (such as evennia-building's `room_visibility`) is now asked in batch
-  for portal destinations; a batch that raises, leaves out a room or answers anything
+  for portal destinations and the rooms inside portal cells; a batch that raises, leaves out a room or answers anything
   but `True`, `False` or `None` hides every room in it (logged). A callable without
   `.many` is still asked room by room, never more often than before.
+- `collect_tile_overlays` from the live map's tile feed also lists the visible rooms
+  inside nested planes behind the plane's `in` portals. Providers need no change.
 
 ## [0.14.0] - 2026-12-11
 
