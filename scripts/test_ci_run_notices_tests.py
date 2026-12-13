@@ -13,6 +13,15 @@ import ci_run_notices_tests as runner
 class NoticeRunnerTests(unittest.TestCase):
     """No optional profile may quietly retain the allegedly absent distribution."""
 
+    def test_social_topics_profile_runs_the_finger_action_case(self):
+        self.assertEqual(
+            runner.TOPICS_PROFILES["social"],
+            (
+                ("lore", "social", "posing"),
+                "test_social_profile_theme_offers_private_topic_follow_action",
+            ),
+        )
+
     def test_importable_absent_package_is_rejected_before_running(self):
         with (
             patch.object(runner, "find_spec", return_value=object()),

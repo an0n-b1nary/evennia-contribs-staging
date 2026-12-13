@@ -66,6 +66,9 @@ NOTICE_UPGRADES = {
         ("scripts/ci_run_notices_upgrade.py", "scripts/ci_notices_partner_tests.py"),
     ),
 }
+NOTICE_SOURCE_UPGRADE_PATHS = tuple(
+    path for name, (_, reads) in NOTICE_UPGRADES.items() if name != "topics" for path in reads
+)
 
 SHARED_NOTICE_CONTRIBS = {"evennia_links", "evennia_notices"}
 SHARED_NOTICE_UPGRADE_PATHS = (
@@ -101,7 +104,7 @@ JOBS = {
             "evennia_scenes",
             "evennia_social",
         },
-        NOTICE_TEST_INPUTS,
+        (*NOTICE_TEST_INPUTS, "scripts/ci_run_topics_upgrade.py"),
     ),
     "notices-partners": (
         EVERY_CONTRIB,
@@ -119,7 +122,7 @@ JOBS = {
             # The upgrades copy the base commit's example game but run the
             # current settings.
             "example_game/server/conf/",
-            *(path for _, reads in NOTICE_UPGRADES.values() for path in reads),
+            *NOTICE_SOURCE_UPGRADE_PATHS,
         ),
     ),
     "lore-items-partners": (
@@ -135,6 +138,8 @@ JOBS = {
             "evennia_building",
             "evennia_lore",
             "evennia_social",
+            # The fixture asserts the tracker's rp_now and recent_rp_seconds keys.
+            "evennia_rptracker",
         },
         (
             "scripts/ci_partner_tests.py",
@@ -222,6 +227,11 @@ JOBS = {
         {"evennia_rp_crafting", "evennia_rp_resources"},
         ("scripts/ci_run_crafting_core_tests.py",),
     ),
+    "rptracker-partners": (
+        {"evennia_rptracker", "evennia_maps", "evennia_social", "evennia_scenes"},
+        # The runner copies the fixture module into each host game.
+        ("scripts/ci_run_rptracker_tests.py", "scripts/ci_rptracker_partner_tests.py"),
+    ),
     "npc-partners": (
         {
             "evennia_npcs",
@@ -298,6 +308,7 @@ NO_PARTNER_JOB = (
     "scripts/test_ci_install_contribs.py",
     "scripts/test_ci_profile.py",
     "scripts/test_ci_run_partner_tests.py",
+    "scripts/test_ci_run_notices_tests.py",
     "scripts/test_ci_scope.py",
 )
 
@@ -379,6 +390,10 @@ def select_checks(
             for name, (sources, reads) in NOTICE_UPGRADES.items()
             if sources & affected or any(path in paths for path in reads)
         ]
+    if "topics" in upgrades:
+        direct.add("notices-topics")
+    if any(name != "topics" for name in upgrades):
+        direct.add("notices-sources")
     return [job for job in JOBS if job in direct], upgrades, reasons
 
 

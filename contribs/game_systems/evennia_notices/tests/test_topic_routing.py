@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from django.apps import apps
 from django.test import override_settings
-from evennia.utils.test_resources import EvenniaTest
+from evennia.utils.test_resources import EvenniaCommandTestMixin, EvenniaTest
 
 from evennia_links.notices import NoticeContext
 from evennia_links.topics import catalog, make_topic
@@ -22,7 +22,7 @@ REGISTRY = {
 
 
 @override_settings(LINKS_NOTICE_SOURCES=REGISTRY)
-class TopicRoutingTests(EvenniaTest):
+class TopicRoutingTests(EvenniaCommandTestMixin, EvenniaTest):
     def setUp(self):
         super().setUp()
         self.account.characters.add(self.char1)
@@ -66,6 +66,40 @@ class TopicRoutingTests(EvenniaTest):
         self.assertEqual(len(project(self.context)), 1)
         item.archive()
         self.assertFalse(project(self.context))
+
+    def test_social_profile_theme_offers_private_topic_follow_action(self):
+        self.require("lore", "social")
+        from evennia.utils.create import create_object
+
+        from evennia_lore.models import LoreTag
+        from evennia_social.commands.finger import CmdFinger
+        from evennia_social.tests.base import SocialTestCharacter
+
+        LoreTag.objects.create(name="Signal", is_major=True)
+        LoreTag.objects.create(name="Hidden Signal", is_major=True)
+        viewer = create_object(SocialTestCharacter, key="Topic Profile Viewer", location=self.room1)
+        target = create_object(SocialTestCharacter, key="Topic Profile Target", location=self.room1)
+        self.account.characters.add(viewer)
+        self.account2.characters.add(target)
+        target.followed_themes = {
+            "Signal": {"public": True, "detail": "visible matched detail"},
+            "Unmatched": {"public": True, "detail": "visible unmatched detail"},
+            "Hidden Signal": {"public": False, "detail": "private detail"},
+        }
+
+        formatted = CmdFinger._format_themes(viewer, target)
+        result = self.call(CmdFinger(), f"/themes {target.key}", caller=viewer)
+
+        self.assertIn("|lc+follow Signal|ltFollow this topic|le", formatted)
+        self.assertNotIn("+follow Unmatched", formatted)
+        self.assertNotIn("Hidden Signal", formatted)
+        self.assertIn("Signal (public)", result)
+        self.assertIn("Follow this topic", result)
+        self.assertIn('"visible matched detail"', result)
+        self.assertIn("Unmatched (public)", result)
+        self.assertIn('"visible unmatched detail"', result)
+        self.assertNotIn("Hidden Signal", result)
+        self.assertNotIn("private detail", result)
 
     def test_stopped_generation_cannot_replay(self):
         self.require("calendar")

@@ -2,9 +2,17 @@
 
 ## [Unreleased]
 
-## [0.8.18] - 2026-12-11
+## [0.8.19] - 2026-12-12
 
 - Add the optional topic catalog and transactional producer capability.
+
+## [0.8.18] - 2026-12-13
+
+- Add `travel.room_visibility_many(rooms, viewer)`, `room_visibility` for many rooms
+  at once. A `LINKS_ROOM_VISIBILITY` policy may offer a batch form as its `many`
+  attribute, called once for all the rooms; without one each room is asked in turn.
+  A batch that raises, leaves out a room or gives an answer other than True, False or
+  None denies every room.
 
 ## 0.8.17 — 2026-11-26
 

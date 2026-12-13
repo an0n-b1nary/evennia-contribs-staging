@@ -44,7 +44,8 @@ Key                  Owner         Value
                                    primary region, for the tile link
 ``active_scenes``    scenes        ``[{"id": int, "title": str}, ...]`` for live scenes
 ``has_active_scene`` scenes        ``True`` for a room with a live scene
-``recent_scene_count`` scenes      ``int`` — heatmap weight
+``recent_scene_count`` scenes      ``int`` — Recent activity weight when no
+                                   ``recent_rp_seconds`` is answered
 ``recent_scenes``    scenes        ``[{"id": int, "title": str}, ...]``
 ``has_lore``         lore          ``True`` where lore is attached
 ``upcoming_events``  calendar      ``[{"id": int, "title": str}, ...]``
@@ -52,11 +53,22 @@ Key                  Owner         Value
                                    in the room, findable ones only for players,
                                    plus anyone in the viewer's own room when the
                                    viewer is connected (live map only, see below)
+``rp_now``           rptracker     ``True`` where roleplay is happening now,
+                                   filtered for the viewer (live map only)
+``recent_rp_seconds`` rptracker    ``int`` — seconds of roleplay in the last 90
+                                   days; the Recent activity weight
 ===================  ============  ===============================================
 
-``present`` reaches only the live map's tile API, which requires a login.
-The SVG map can be served to logged-out visitors, so it never shows who is
-where.
+``present`` and ``rp_now`` reach only the live map's tile API, which
+requires a login. The SVG map can be served to logged-out visitors, so it
+never shows who is where or that people are roleplaying somewhere now.
+
+``recent_rp_seconds`` is answered per feed, not per room: a provider that
+answers it at all (even with ``{}``) owns the Recent activity weight, and
+the tile feed gives every room a number (0 for none). When no provider
+answers it, the feed sends ``null`` and the map sizes Recent activity by
+``recent_scene_count`` instead. evennia_rptracker leaves it out for players
+when evennia_social is absent, so they keep the scene-count fallback.
 
 ``hangout_type`` is *not* collected here. It is a bare room attribute with
 no table and no privacy rule, so evennia_maps reads it duck-typed exactly

@@ -66,7 +66,10 @@ TOPICS_PROFILES = {
     ),
     "plots-scenes": (("plots", "scenes"), "test_preference_matrix_selects_one_native_group"),
     "plots-boards": (("plots", "boards"), "test_plots_board_direct_link"),
-    "social": (("lore", "social", "posing"), "test_lore_major_promotion_and_public_metadata_only"),
+    "social": (
+        ("lore", "social", "posing"),
+        "test_social_profile_theme_offers_private_topic_follow_action",
+    ),
 }
 TOPICS_TEST = "evennia_notices.tests.test_topic_routing.TopicRoutingTests"
 TOPICS_SOURCE = "evennia_notices.topics.TopicsSource"
@@ -88,7 +91,7 @@ def check_plots_metadata():
     """Exercise the real wheel and editable metadata outside the inventory tree."""
     source = Path(__file__).resolve().parents[1] / "contribs/game_systems/evennia_plots"
     installed = importlib.metadata.distribution("evennia-plots")
-    expected = {"evennia>=6.0", "evennia-links>=0.8.18"}
+    expected = {"evennia>=6.0", "evennia-links>=0.8.19"}
 
     def dependencies(requirements):
         return {item for item in requirements if ";" not in item}

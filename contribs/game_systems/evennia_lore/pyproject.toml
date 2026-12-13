@@ -22,7 +22,7 @@ classifiers = [
 # Core: models + commands + trickle engine + 4 bridge models. No web/API deps.
 # evennia-links is HARD because shipped models inherit AbstractArchived,
 # AbstractVersion, AbstractAuthoredLink, and use connect_soft_ref_cleanup.
-dependencies = ["evennia>=6.0", "evennia-links>=0.8.18,<0.9"]
+dependencies = ["evennia>=6.0", "evennia-links>=0.8.19,<0.9"]
 
 [project.optional-dependencies]
 inbox = ["evennia-notices>=0.1.1,<0.2"]

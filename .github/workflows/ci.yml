@@ -640,6 +640,47 @@ jobs:
           python scripts/ci_profile.py --exclude evennia-scenes --exclude evennia-plots --exclude evennia-rp-contest --exclude evennia-posing --exclude evennia-social --exclude evennia-rptracker --exclude evennia-xp --exclude evennia-rp-chargen --exclude evennia-rp-equipment --
           python scripts/ci_run_npc_tests.py {game} --absent evennia_scenes --absent evennia_plots --absent evennia_rp_contest --absent evennia_posing --absent evennia_rptracker --absent evennia_xp --absent evennia_rp_chargen
 
+  rptracker-partners:
+    needs: scope
+    if: contains(fromJSON(needs.scope.outputs.jobs), 'rptracker-partners')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v10.3.2
+        with:
+          version: "0.13.5"
+      # The tracker's map overlays with Maps, Social and Scenes each physically
+      # absent, and Maps without the tracker (its scene-count fallback).
+      - name: all-present
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py --
+          python scripts/ci_run_rptracker_tests.py {game}
+      - name: no-maps
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py --exclude evennia-maps --
+          python scripts/ci_run_rptracker_tests.py {game} --absent evennia_maps
+      - name: no-social
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py --exclude evennia-social --
+          python scripts/ci_run_rptracker_tests.py {game} --absent evennia_social
+      - name: no-scenes
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py --exclude evennia-scenes --
+          python scripts/ci_run_rptracker_tests.py {game} --absent evennia_scenes
+      - name: no-tracker
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py --exclude evennia-rptracker --
+          python scripts/ci_run_rptracker_tests.py {game} --absent evennia_rptracker
+
   live-playtest:
     # Runs alongside the sandbox gate rather than after it: neither uses the
     # other's output, and chaining them set the wall time of every full run
@@ -929,8 +970,8 @@ jobs:
     needs: scope
     if: contains(fromJSON(needs.scope.outputs.jobs), 'notices-topics')
     runs-on: ubuntu-latest
-    # Isolated Topics profiles and the PostgreSQL contention case run apart
-    # from the populated upgrades so neither extends the upgrade critical path.
+    # Isolated Topics profiles, the PostgreSQL contention case and the populated
+    # Topics upgrade run apart from other populated upgrades (#163 timing).
     timeout-minutes: 15
     services:
       postgres:
@@ -948,6 +989,9 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The populated Topics upgrade archives the historical base commit.
+          fetch-depth: 0
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -984,6 +1028,12 @@ jobs:
           --package contribs/game_systems/evennia_boards
           --package contribs/game_systems/evennia_plots --
           python scripts/ci_run_notices_tests.py {game} --topics-row-locks
+      - name: Populated Topics upgrade and Inbox removal
+        if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.notice_upgrades), 'topics') }}
+        run: >-
+          python scripts/ci_profile.py --
+          python scripts/ci_run_topics_upgrade.py {game}
+          --base 60c324019abdb08ab0ff4689ebe09e9e73eeab6d
 
   notices-sources:
     needs: scope
@@ -1085,12 +1135,6 @@ jobs:
           --package contribs/game_systems/evennia_notices
           --package contribs/game_systems/evennia_rp_resources --
           python scripts/ci_run_resources_tests.py {game} --absent evennia_plots
-      - name: Populated Topics upgrade and Inbox removal
-        if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.notice_upgrades), 'topics') }}
-        run: >-
-          python scripts/ci_profile.py --
-          python scripts/ci_run_topics_upgrade.py {game}
-          --base 60c324019abdb08ab0ff4689ebe09e9e73eeab6d
       - name: Populated Resources source upgrade and Inbox removal
         if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.notice_upgrades), 'resources') }}
         run: >-

@@ -10,7 +10,7 @@ readme = "README.md"
 license = {text = "BSD-3-Clause"}
 authors = [{name = "an0n-b1nary"}]
 requires-python = ">=3.12"
-dependencies = ["evennia>=6.0", "evennia-links>=0.8.18"]
+dependencies = ["evennia>=6.0", "evennia-links>=0.8.19"]
 classifiers = ["Framework :: Django", "License :: OSI Approved :: BSD License", "Programming Language :: Python :: 3.12", "Programming Language :: Python :: 3.13", "Programming Language :: Python :: 3.14"]
 
 [tool.setuptools]

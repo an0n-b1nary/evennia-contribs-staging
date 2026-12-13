@@ -111,6 +111,21 @@ class SelectJobsTests(unittest.TestCase):
         self.assertEqual(
             self.select("scripts/ci_run_boards_notices_upgrade.py"), ["notices-sources"]
         )
+        self.assertEqual(self.select("scripts/ci_run_topics_upgrade.py"), ["notices-topics"])
+
+    def test_rptracker_runner_and_fixture_select_their_job(self):
+        for path in (
+            "scripts/ci_run_rptracker_tests.py",
+            "scripts/ci_rptracker_partner_tests.py",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(self.select(path), ["rptracker-partners"])
+
+    def test_the_tracker_runs_with_its_map_partners(self):
+        selected = self.select("contribs/game_systems/evennia_rptracker/integrations/maps.py")
+        for job in ("rptracker-partners", "calendar-partners"):
+            with self.subTest(job=job):
+                self.assertIn(job, selected)
 
     def test_plots_upgrade_runner_selects_notices_sources(self):
         self.assertEqual(
@@ -148,7 +163,7 @@ class SelectJobsTests(unittest.TestCase):
                 )
         self.assertEqual(
             self.select("scripts/ci_run_notices_upgrade.py"),
-            ["notices-sources", "economy-partners"],
+            ["notices-topics", "notices-sources", "economy-partners"],
         )
 
     def test_example_game_selects_the_jobs_that_copy_it(self):
@@ -208,7 +223,10 @@ class NoticeUpgradeSelectionTests(unittest.TestCase):
     def select(self, *paths):
         jobs, upgrades, _ = scope.select_checks(list(paths))
         if upgrades:
-            self.assertIn("notices-sources", jobs)
+            if "topics" in upgrades:
+                self.assertIn("notices-topics", jobs)
+            if any(name != "topics" for name in upgrades):
+                self.assertIn("notices-sources", jobs)
         return upgrades
 
     def test_source_change_selects_its_populated_upgrade(self):
@@ -254,12 +272,7 @@ class NoticeUpgradeSelectionTests(unittest.TestCase):
                 self.assertEqual(self.select(path), list(scope.NOTICE_UPGRADES))
 
     def test_every_upgrade_input_selects_the_job_that_runs_upgrades(self):
-        paths = [
-            *scope.SHARED_NOTICE_UPGRADE_PATHS,
-            *(path for _, reads in scope.NOTICE_UPGRADES.values() for path in reads),
-        ]
-        self.assertTrue(paths)
-        for path in paths:
+        for path in scope.SHARED_NOTICE_UPGRADE_PATHS:
             with self.subTest(path=path):
                 jobs, upgrades, _ = scope.select_checks([path])
                 self.assertTrue(upgrades)
@@ -267,6 +280,15 @@ class NoticeUpgradeSelectionTests(unittest.TestCase):
                 # An input that went unclassified would pass only through the
                 # select-everything fallback.
                 self.assertNotEqual(jobs, list(scope.JOBS))
+        for name, (_, reads) in scope.NOTICE_UPGRADES.items():
+            expected_job = "notices-topics" if name == "topics" else "notices-sources"
+            for path in reads:
+                with self.subTest(path=path):
+                    jobs, upgrades, _ = scope.select_checks([path])
+                    self.assertIn(name, upgrades)
+                    self.assertIn(expected_job, jobs)
+                    if name == "topics":
+                        self.assertEqual(jobs, [expected_job])
 
 
 class WorkflowAgreementTests(unittest.TestCase):
@@ -327,16 +349,30 @@ class WorkflowAgreementTests(unittest.TestCase):
         jobs = workflow_jobs()
         labels = set(scope.partner_graph(scope.REPO_ROOT / "contribs"))
         steps = jobs["notices-sources"].split("\n      - name: Populated ")[1:]
-        self.assertEqual(len(steps), len(scope.NOTICE_UPGRADES))
-        for (name, (sources, (runner, *_))), step in zip(
-            scope.NOTICE_UPGRADES.items(), steps, strict=True
-        ):
+        source_upgrades = [
+            (name, data) for name, data in scope.NOTICE_UPGRADES.items() if name != "topics"
+        ]
+        self.assertEqual(len(steps), len(source_upgrades))
+        for (name, (sources, (runner, *_))), step in zip(source_upgrades, steps, strict=True):
             with self.subTest(name=name):
                 self.assertLessEqual(sources, labels)
                 self.assertIn(
                     f"contains(fromJSON(needs.scope.outputs.notice_upgrades), '{name}')", step
                 )
                 self.assertIn(f"python {runner} {{game}}", step)
+        topic_steps = [
+            step
+            for name, step in workflow_steps(jobs["notices-topics"])
+            if name == "Populated Topics upgrade and Inbox removal"
+        ]
+        self.assertEqual(len(topic_steps), 1)
+        topic_step = topic_steps[0]
+        self.assertIn(
+            "contains(fromJSON(needs.scope.outputs.notice_upgrades), 'topics')", topic_step
+        )
+        self.assertIn("python scripts/ci_run_topics_upgrade.py {game}", topic_step)
+        self.assertIn("--base 60c324019abdb08ab0ff4689ebe09e9e73eeab6d", topic_step)
+        self.assertNotIn("ci_run_topics_upgrade.py", jobs["notices-sources"])
         self.assertIn("notice_upgrades: ${{ steps.select.outputs.notice_upgrades }}", jobs["scope"])
         self.assertNotIn("notice_upgrades", jobs["notices-partners"])
 
@@ -408,6 +444,9 @@ class WorkflowAgreementTests(unittest.TestCase):
         self.assertIn("--topics-profile", block)
         self.assertIn("--topics-row-locks", block)
         self.assertIn("image: postgres:", block)
+        self.assertIn("fetch-depth: 0", block)
+        self.assertEqual(block.count("ci_run_topics_upgrade.py"), 1)
+        self.assertNotIn("ci_run_topics_upgrade.py", workflow_jobs()["notices-sources"])
 
     def test_grouped_profiles_run_in_exactly_one_group(self):
         # building-partners and economy-partners split their profiles into

@@ -9,6 +9,35 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-11
+
+### Added
+
+- Map overlays for evennia-maps: `rp_now` (rooms with roleplay happening now:
+  two or more characters who posed there in activated sessions within
+  `RPTRACKER_ACTIVE_NOW_WINDOW`, default 900 seconds) and `recent_rp_seconds`
+  (hours of roleplay per room over 90 days, overlapping sessions counted once).
+  For players both leave out flagged sessions and sessions linked to a scene that
+  isn't web-readable, `rp_now` counts only characters findable to the viewer, and
+  hours count only sessions recorded as findable with a findable partner. Without
+  evennia-social players get no tracked roleplay and the map falls back to scene
+  counts, and so with an evennia-social older than 0.12.0, which logs one
+  warning while room tracking carries on. Staff see everything. See the README's
+  "Map overlays" section.
+- `RPSession.findable` and `RPSessionPartner.findable` (migration 0004), sampled on
+  every pose through evennia-social and sticky once False. Earlier sessions stay
+  `None` and never count for players.
+- `tracker.recent_posers()`, `findability.py`, and the `social` extra
+  (`evennia-social>=0.12.0,<0.13`).
+- Settings `RPTRACKER_ACTIVE_NOW_WINDOW` and `RPTRACKER_MAPS_APP_LABEL`.
+
+### Changed
+
+- Room sessions now record `last_activity_at` (the last pose) on every flush, and
+  a session is flushed once right after it activates, so an active session has its
+  partners on record from the start.
+- The channel `who` list asks Social's presence rules through `findability.py`.
+
 - Mark `ICChannel.is_ic = True` so Social's channel receiver filtering treats IC lines as character posts, including visible-post exceptions.
 
 - In character communication mode, list online channel puppets and newcomer

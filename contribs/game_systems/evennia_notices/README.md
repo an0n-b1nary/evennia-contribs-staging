@@ -12,7 +12,7 @@ See the packaged [guide](guides/notices.md) for player commands and preferences.
 
 ## Host and source integration
 
-Install `evennia-notices` and `evennia-links>=0.8.17`, register the app, command
+Install `evennia-notices` and `evennia-links>=0.8.19`, register the app, command
 and URLs, then call `ensure_notice_maintenance()` on server startup. Run
 `evennia maintain_notices` to invoke the same idempotent maintenance manually.
 `NOTICES_ENABLED`, `NOTICES_RETENTION_DAYS` and `NOTICES_ROUTINE_LIMIT` configure

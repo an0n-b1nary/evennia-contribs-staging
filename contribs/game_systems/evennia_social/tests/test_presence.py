@@ -12,15 +12,26 @@ import re
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from django.test import override_settings
+from evennia.utils import create
 from evennia.utils.ansi import strip_ansi
 
 from evennia_social import presence
 from evennia_social.commands import CmdHangouts, CmdUnfindable, CmdWhere, CmdWho
-from evennia_social.tests.base import SocialCommandTestCase, SocialTestCase
+from evennia_social.tests.base import SocialCommandTestCase, SocialTestCase, SocialTestCharacter
 
 _CONNECTED = "evennia_social.commands.discovery.get_connected_characters"
 # The retired staff level. Stored values still read as unfindable.
 _DARK = "dark"
+
+# Rooms asked of the counting visibility policy below, in order.
+_VISIBILITY_CALLS = []
+
+
+def counted_visibility(room, viewer=None):
+    """A LINKS_ROOM_VISIBILITY policy that records each room it is asked about."""
+    _VISIBILITY_CALLS.append(room.pk)
+    return room.attributes.get("test_visibility")
 
 
 class TestPresenceRules(SocialTestCase):
@@ -72,6 +83,66 @@ class TestPresenceRules(SocialTestCase):
         self.assertEqual(presence.staff_marker(self.char2), "")
         presence.set_visibility(self.char2, presence.UNFINDABLE)
         self.assertEqual(presence.staff_marker(self.char2), " (unfindable)")
+
+
+class TestWebViewer(SocialTestCase):
+    def test_a_connected_viewer_is_kept(self):
+        with patch.object(self.char2.sessions, "count", return_value=1):
+            self.assertIs(presence.web_viewer(self.char2), self.char2)
+
+    def test_an_offline_viewer_is_the_public(self):
+        self.assertIsNone(presence.web_viewer(self.char2))
+
+    def test_no_viewer_is_the_public(self):
+        self.assertIsNone(presence.web_viewer(None))
+
+
+@override_settings(LINKS_ROOM_VISIBILITY="evennia_social.tests.test_presence.counted_visibility")
+class TestFindableAmong(SocialTestCase):
+    def setUp(self):
+        super().setUp()
+        _VISIBILITY_CALLS.clear()
+        self.addCleanup(_VISIBILITY_CALLS.clear)
+        self.char3 = create.create_object(
+            SocialTestCharacter, key="Ashwren", location=self.room2, home=self.room2
+        )
+        self.char4 = create.create_object(
+            SocialTestCharacter, key="Brisk", location=self.room2, home=self.room2
+        )
+        self.everyone = [self.char1, self.char2, self.char3, self.char4]
+
+    def _one_by_one(self, viewer=None):
+        return {c.pk for c in self.everyone if presence.is_findable(c, viewer)}
+
+    def test_matches_is_findable_for_each_viewer(self):
+        presence.set_visibility(self.char2, presence.UNFINDABLE)
+        presence.set_visibility(self.char4, presence.UNFINDABLE)
+        self.room1.db.test_visibility = False
+        for viewer in (None, self.char1, self.char2, self.char3):
+            with self.subTest(viewer=getattr(viewer, "key", None)):
+                self.assertEqual(
+                    presence.findable_among(self.everyone, viewer), self._one_by_one(viewer)
+                )
+        self.assertEqual(presence.findable_among(self.everyone), {self.char3.pk})
+
+    def test_asks_the_room_policy_once_per_room(self):
+        presence.findable_among(self.everyone)
+        self.assertEqual(sorted(_VISIBILITY_CALLS), sorted([self.room1.pk, self.room2.pk]))
+
+    def test_a_batch_policy_is_asked_once_for_every_room(self):
+        def many(rooms, viewer=None):
+            batches.append(sorted(room.pk for room in rooms))
+            return {room.pk: counted_visibility(room, viewer) for room in rooms}
+
+        batches = []
+        self.room1.db.test_visibility = False
+        with patch.object(counted_visibility, "many", many, create=True):
+            self.assertEqual(presence.findable_among(self.everyone), {self.char3.pk, self.char4.pk})
+        self.assertEqual(batches, [sorted([self.room1.pk, self.room2.pk])])
+
+    def test_nothing_in_nothing_out(self):
+        self.assertEqual(presence.findable_among([]), set())
+        self.assertEqual(presence.findable_among([None]), set())
 
 
 class TestDiscoveryHonoursPresence(SocialTestCase):

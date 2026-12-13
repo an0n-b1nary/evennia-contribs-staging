@@ -283,16 +283,24 @@ Scenes and calendar would earn their mounts even if nothing else did:
 and silently drops whichever does not resolve, so without those two includes
 the tile popups would list recent logs and upcoming events as plain text.
 
-**Eight tile overlays, zero overlay settings.** `evennia_maps` knows where
+**Eleven tile overlays, zero overlay settings.** `evennia_maps` knows where
 rooms are and nothing else. Once per map render it sends `collect_tile_overlays`.
-Five contribs each answer for the rooms they know about, from providers they
+Seven contribs each answer for the rooms they know about, from providers they
 connect themselves in their own `AppConfig.ready()`:
 - `evennia_regions`: `primary_region`;
 - `evennia_scenes`: `has_active_scene`, `active_scenes`, `recent_scene_count`
   and `recent_scenes`;
 - `evennia_lore`: `has_lore`;
 - `evennia_calendar`: `upcoming_events`;
-- `evennia_social`: `present`, who's here.
+- `evennia_social`: `present`, who's here;
+- `evennia_building`: `frontier`, a growth room's public metadata, for staff or
+  once building is revealed;
+- `evennia_rptracker`: `rp_now` (roleplay happening now, for the live map's
+  "Active now" layer) and `recent_rp_seconds` (hours of roleplay over 90 days,
+  for "Recent activity"). The seed records tracked sessions in The Archive
+  (3 hours, two overlapping sessions) and Market Row (1 hour), plus a flagged
+  one in The Overlook that only staff see. Without the tracker, "Recent
+  activity" counts scenes instead.
 
 Nothing in `settings.py` configures this. Uninstall a partner and its layer is
 simply absent. `world/sandbox/tests.py` (`TestMapOverlaySeam`) is the
@@ -1479,9 +1487,10 @@ Three mechanisms, for three different needs:
 11. **Overlays light up and link out** — on the live map, toggle the overlay
     controls: the Consulate Hall shows the active-scene highlight (its portal
     border takes the active colour) and an upcoming event, the Archive shows
-    the heaviest heat (three closed scenes against Market Row's one) and
-    recent logs, three rooms show different hangout letters, and tiles are
-    labelled `The Commons` *or* `The Waterfront` rather than all the same.
+    the heaviest Recent activity circle (3 hours of tracked RP against
+    Market Row's 1) and recent logs, three rooms show different hangout
+    letters, and tiles are labelled `The Commons` *or* `The Waterfront`
+    rather than all the same.
     Click a tile to open its room panel, and click through to the region,
     the scene log and the event page. Open Market Row's panel
     and check its lore, plot and gathering sections, then narrow the window

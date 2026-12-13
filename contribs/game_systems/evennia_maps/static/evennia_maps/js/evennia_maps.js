@@ -19,11 +19,28 @@
  * A portal cell opens the room panel like any other room; the panel lists
  * one "Go to <destination>" link per portal, and the tooltip names them.
  *
- * Overlays: the activity heatmap, lore pins, and hangout markers are
- * toggleable Leaflet overlay layers built from fields already present on
- * each tile (recent_scene_count, has_lore, hangout_type) — no extra fetch.
- * Every overlay is privacy-filtered server-side exactly like the base tile
- * data; this file never re-derives visibility.
+ * Overlays: "Active now", "Recent activity", lore pins and hangout markers
+ * are toggleable Leaflet overlay layers built from fields already present on
+ * each tile — no extra fetch. Every overlay is privacy-filtered server-side
+ * exactly like the base tile data; this file never re-derives visibility.
+ *
+ * Active now (on by default) is one glow per cell where a live scene
+ * (has_active_scene) or roleplay happening now (rp_now, from
+ * evennia_rptracker) is going on; it is stronger when more people are here
+ * (tile.present). Presence alone never lights a cell. The glow sits in a
+ * pane of its own above the tiles, so sprite <img> cells never cover it.
+ * Recent activity (off by default) is a circle per cell sized by hours of
+ * roleplay in the last 90 days (recent_rp_seconds), or by scenes logged
+ * (recent_scene_count) when the feed sends no RP weight. A key in the corner
+ * says what each layer that is on measures.
+ *
+ * Refresh: the tiles of the floor on show are fetched again every minute
+ * while the tab is visible, and once when the tab regains focus or becomes
+ * visible, one request each (planes of up to 500 tiles). Nothing is fetched
+ * while the tab is hidden. A refresh updates tooltips, badges, overlays and
+ * the room list in place; the open room panel, the map position and the
+ * keyboard focus stay where they are. A failed refresh keeps the last data
+ * and tries again next time.
  *
  * The room panel: clicking a tile (or its room-list button) asks the
  * room-detail route about that one room and shows the answer beside the
@@ -62,6 +79,23 @@
   // lands inside a single tile's footprint. Geometry in map units scales with
   // zoom, which a marker's iconSize (screen pixels) cannot.
   var TILE_PX = 32;
+
+  // Refresh: once a minute while visible, at most once per MIN_GAP_MS for
+  // focus and visibility events, and one request for a plane of up to
+  // PAGE_SIZE tiles (the API's maximum page size).
+  var REFRESH_MS = 60000;
+  var MIN_GAP_MS = 5000;
+  var PAGE_SIZE = 500;
+
+  // The Recent activity window, the same 90 days the providers count over.
+  var RECENT_DAYS = 90;
+
+  // Active now: the glow's stroke width in screen pixels at each strength,
+  // capped at a quarter of the cell's on-screen size so it never swamps the
+  // neighbours when zoomed out.
+  var GLOW_PX = [0, 3, 5, 7, 9];
+  var CASING_PX = 1;
+  var NOW_PANE = "evennia-maps-now";
 
   // Colours for the cells Leaflet draws as SVG paths. A path takes its colours
   // from Leaflet's inline attributes rather than from CSS, so init() reads the
@@ -181,7 +215,9 @@
         });
     }
 
-    return fetchPage(urlFor(urlTemplate, planeId));
+    var first = urlFor(urlTemplate, planeId);
+    first += (first.indexOf("?") === -1 ? "?" : "&") + "page_size=" + PAGE_SIZE;
+    return fetchPage(first);
   }
 
   function escapeHtml(text) {
@@ -241,20 +277,19 @@
     return "rgb(" + channels.join(", ") + ")";
   }
 
-  function addHover(layer, tile) {
+  function addHover(layer, record) {
     // Sprite tiles are <img> elements and brighten through CSS (:hover); a
     // swatch or a portal cell is an SVG path whose fill is an inline Leaflet
-    // attribute, so it is restyled here instead.
-    if (tile.sprite_url && !isPortal(tile)) {
+    // attribute, so it is restyled here instead. The colours are read from
+    // the cell's record, not captured, because a refresh can change them.
+    if (record.tile.sprite_url && !isPortal(record.tile)) {
       return;
     }
-    var base = layer.options.fillColor;
-    var stroke = layer.options.color;
     layer.on("mouseover", function () {
-      layer.setStyle({ fillColor: lighten(base, 0.25), color: palette.hover, weight: 2 });
+      layer.setStyle({ fillColor: lighten(record.fill, 0.25), color: palette.hover, weight: 2 });
     });
     layer.on("mouseout", function () {
-      layer.setStyle({ fillColor: base, color: stroke, weight: 1 });
+      layer.setStyle({ fillColor: record.fill, color: record.stroke, weight: 1 });
     });
   }
 
@@ -264,7 +299,10 @@
       items.push(tile.present.length + " here");
     }
     if (tile.has_active_scene) {
-      items.push("Scene now");
+      items.push("Live scene");
+    }
+    if (tile.rp_now) {
+      items.push("RP happening now");
     }
     if (tile.upcoming_events && tile.upcoming_events.length) {
       items.push("Event soon");
@@ -515,6 +553,7 @@
     var closeButton = panel.querySelector(".evennia-maps-panel-close");
     var request = 0;
     var trigger = null;
+    var triggerRoom = null;
 
     function setOpen(open) {
       panel.hidden = !open;
@@ -542,6 +581,7 @@
     function open(tile, planeId, from) {
       var mine = (request += 1);
       trigger = from || null;
+      triggerRoom = from ? tile.room_id : null;
       var fallback = detailFromTile(tile, urls);
       // From the tile feed, which has already left out portals the viewer
       // may not see, so the fetched and the fallback panel agree.
@@ -593,19 +633,145 @@
         });
     }
 
-    return { open: open, close: close };
+    function retarget(roomId, button) {
+      // The room list was rebuilt under an open panel: closing it should
+      // still return focus to that room's (new) button.
+      if (trigger && triggerRoom === roomId) {
+        trigger = button;
+      }
+    }
+
+    return { open: open, close: close, retarget: retarget };
   }
 
-  function heatmapMarker(tile) {
-    var count = tile.recent_scene_count || 0;
-    if (!count) {
+  function rpWeighted(tiles) {
+    // The tracker answers the weight for the whole feed or not at all: a
+    // number on every tile, or null on every tile.
+    return tiles.some(function (tile) {
+      return tile.recent_rp_seconds !== null && tile.recent_rp_seconds !== undefined;
+    });
+  }
+
+  function heatRadius(weight, rpMode) {
+    // Hours of roleplay saturate at about 16 hours; scene counts at 6.
+    return rpMode ? Math.min(4 + 3 * Math.sqrt(weight), 16) : Math.min(4 + weight * 2, 16);
+  }
+
+  function hoursLabel(seconds) {
+    var hours = seconds / 3600;
+    if (hours < 1) {
+      return "Under an hour of roleplay in the last " + RECENT_DAYS + " days";
+    }
+    var shown = hours < 10 ? Math.round(hours * 10) / 10 : Math.round(hours);
+    return "About " + shown + " hour" + (shown === 1 ? "" : "s") +
+      " of roleplay in the last " + RECENT_DAYS + " days";
+  }
+
+  function heatmapMarker(tile, rpMode) {
+    var weight;
+    var label;
+    if (rpMode) {
+      var seconds = tile.recent_rp_seconds || 0;
+      if (!seconds) {
+        return null;
+      }
+      weight = seconds / 3600;
+      label = hoursLabel(seconds);
+    } else {
+      weight = tile.recent_scene_count || 0;
+      if (!weight) {
+        return null;
+      }
+      label = weight + " scene" + (weight === 1 ? "" : "s") + " in the last " + RECENT_DAYS + " days";
+    }
+    return L.circleMarker(cellCenter(tile), {
+      radius: heatRadius(weight, rpMode),
+      className: "evennia-maps-heatmap-marker",
+    }).bindTooltip(label);
+  }
+
+  function isActiveNow(tile) {
+    // Presence alone never lights a cell; it only strengthens the glow.
+    return !!(tile.has_active_scene || tile.rp_now);
+  }
+
+  function glowLevel(tile) {
+    var here = (tile.present || []).length;
+    return here >= 7 ? 4 : here >= 4 ? 3 : here >= 2 ? 2 : 1;
+  }
+
+  function glowWeight(level, zoom) {
+    var cellPx = TILE_PX * Math.pow(2, zoom);
+    return Math.max(0.5, Math.min(GLOW_PX[level], cellPx / 4));
+  }
+
+  function outsetBounds(tile, px, zoom) {
+    // The cell's bounds pushed out by px screen pixels on every side.
+    var out = px / Math.pow(2, zoom);
+    var bounds = cellBounds(tile);
+    return [
+      [bounds[0][0] - out, bounds[0][1] - out],
+      [bounds[1][0] + out, bounds[1][1] + out],
+    ];
+  }
+
+  function glowOffset(weight) {
+    // Leaflet rounds path points to whole pixels, so the glow's centre line
+    // goes a whole number of pixels out: far enough that the stroke's inner
+    // edge stays clear of the cell's 1px border on all four sides.
+    return Math.ceil(weight / 2 + 0.5);
+  }
+
+  function glowBounds(tile, weight, zoom) {
+    // Drawn just outside the cell, so a live scene's 1px border stays visible
+    // inside it.
+    return outsetBounds(tile, glowOffset(weight), zoom);
+  }
+
+  function casingBounds(tile, weight, zoom) {
+    // A thin dark line against the glow's outer edge, so it stands out on
+    // light terrain as well as on the dark ground.
+    return outsetBounds(tile, glowOffset(weight) + weight / 2 + CASING_PX / 2, zoom);
+  }
+
+  function nowMarker(tile, renderer, zoom) {
+    // Returns [casing, glow] (casing first, so it is drawn underneath), or
+    // null when the room isn't active now.
+    if (!isActiveNow(tile)) {
       return null;
     }
-    var radius = Math.min(4 + count * 2, 16);
-    return L.circleMarker(cellCenter(tile), {
-      radius: radius,
-      className: "evennia-maps-heatmap-marker",
-    }).bindTooltip(count + " recent scene" + (count === 1 ? "" : "s"));
+    var level = glowLevel(tile);
+    var weight = glowWeight(level, zoom);
+    var casing = L.rectangle(casingBounds(tile, weight, zoom), {
+      pane: NOW_PANE,
+      renderer: renderer,
+      className: "evennia-maps-now-casing",
+      interactive: false,
+      fill: false,
+      weight: CASING_PX,
+    });
+    var glow = L.rectangle(glowBounds(tile, weight, zoom), {
+      pane: NOW_PANE,
+      renderer: renderer,
+      className: "evennia-maps-now evennia-maps-now-" + level,
+      interactive: false,
+      fill: false,
+      weight: weight,
+    });
+    glow.nowTile = tile;
+    glow.nowLevel = level;
+    glow.nowCasing = casing;
+    return [casing, glow];
+  }
+
+  function fitGlow(glow, zoom) {
+    if (!glow.nowTile) {
+      return; // a casing: its glow refits it
+    }
+    var weight = glowWeight(glow.nowLevel, zoom);
+    glow.setStyle({ weight: weight });
+    glow.setBounds(glowBounds(glow.nowTile, weight, zoom));
+    glow.nowCasing.setBounds(casingBounds(glow.nowTile, weight, zoom));
   }
 
   function lorePinMarker(tile) {
@@ -642,31 +808,87 @@
     }).bindTooltip(escapeHtml(label));
   }
 
-  function populateLayer(groups, tiles, onSelect) {
-    groups.tiles.clearLayers();
-    groups.heatmap.clearLayers();
-    groups.lore.clearLayers();
-    groups.hangouts.clearLayers();
+  function cellStroke(tile) {
+    if (tile.has_active_scene) {
+      return palette.active;
+    }
+    return isPortal(tile) ? palette.portal : palette.edge;
+  }
 
+  function buildCells(group, tiles, onSelect) {
+    // Returns {room_id: record}. A record holds the cell's current tile and
+    // colours; click and hover read it, so a refresh can update a cell in
+    // place without rebinding anything.
+    group.clearLayers();
+    var records = {};
     tiles.forEach(function (tile) {
       // A portal cell is a room like any other: same tooltip, same panel. Its
       // panel carries the "Go to" links.
       var cellLayers = isPortal(tile) ? portalLayers(tile) : [tileLayer(tile)];
       var cell = cellLayers[0];
+      var record = {
+        tile: tile,
+        cell: cell,
+        fill: cell.options.fillColor,
+        stroke: cell.options.color,
+      };
+      records[tile.room_id] = record;
       cell.bindTooltip(tooltipContent(tile), {
         sticky: true,
         direction: "top",
         className: "evennia-maps-tooltip",
       });
       cell.on("click", function () {
-        onSelect(tile, null);
+        onSelect(record.tile, null);
       });
-      addHover(cell, tile);
+      addHover(cell, record);
       cellLayers.forEach(function (layer) {
-        groups.tiles.addLayer(layer);
+        group.addLayer(layer);
       });
+    });
+    return records;
+  }
 
-      var heatmap = heatmapMarker(tile);
+  function updateCell(record, tile) {
+    // Shape (terrain, sprite, colour, portals) is unchanged here; only what a
+    // refresh can change on a cell in place: tooltip and live-scene border.
+    record.tile = tile;
+    record.cell.setTooltipContent(tooltipContent(tile));
+    var element = record.cell.getElement ? record.cell.getElement() : null;
+    if (tile.sprite_url && !isPortal(tile)) {
+      var className =
+        "evennia-maps-tile" + (tile.has_active_scene ? " evennia-maps-tile-active" : "");
+      record.cell.options.className = className;
+      if (element) {
+        element.classList.toggle("evennia-maps-tile-active", !!tile.has_active_scene);
+      }
+      return;
+    }
+    record.stroke = cellStroke(tile);
+    record.cell.setStyle({ color: record.stroke });
+    if (isPortal(tile) && element) {
+      element.classList.toggle("evennia-maps-tile-active", !!tile.has_active_scene);
+    }
+  }
+
+  function buildOverlays(groups, tiles, nowRenderer, zoom) {
+    // Shared across floors, so rebuilt whole from the floor on show. Clearing
+    // and refilling in one task paints once.
+    var rpMode = rpWeighted(tiles);
+    groups.now.clearLayers();
+    groups.heatmap.clearLayers();
+    groups.lore.clearLayers();
+    groups.hangouts.clearLayers();
+    // Every casing before any glow, so a neighbour's casing never crosses a
+    // glow already drawn.
+    var glows = [];
+    tiles.forEach(function (tile) {
+      var marker = nowMarker(tile, nowRenderer, zoom);
+      if (marker) {
+        groups.now.addLayer(marker[0]);
+        glows.push(marker[1]);
+      }
+      var heatmap = heatmapMarker(tile, rpMode);
       if (heatmap) {
         groups.heatmap.addLayer(heatmap);
       }
@@ -679,8 +901,43 @@
         groups.hangouts.addLayer(hangout);
       }
     });
+    glows.forEach(function (glow) {
+      groups.now.addLayer(glow);
+    });
+    return rpMode;
+  }
 
-    return groups;
+  function shapeKey(tile) {
+    return JSON.stringify([
+      tile.room_id,
+      tile.x,
+      tile.y,
+      tile.terrain,
+      tile.sprite_url,
+      tile.terrain_color,
+      tile.portals,
+    ]);
+  }
+
+  function planeShape(tiles) {
+    return tiles.map(shapeKey).sort().join("\n");
+  }
+
+  function terrainKey(tiles) {
+    return terrainRows(tiles)
+      .map(function (tile) {
+        return [tile.terrain, tile.terrain_label, tile.sprite_url, tile.terrain_color].join("|");
+      })
+      .join("\n");
+  }
+
+  function listKey(tiles) {
+    return tiles
+      .map(function (tile) {
+        return [tile.room_id, tile.room_name, tile.primary_region_name, isPortal(tile)].join("|");
+      })
+      .sort()
+      .join("\n");
   }
 
   function boundsFor(tiles) {
@@ -731,7 +988,22 @@
     });
   }
 
+  // Narrow or short screens start with both keys closed, so the stacked pair
+  // never covers the map or the layer control above it; the player's choice
+  // is kept after that. Read once, for the first render only.
+  var KEYS_START_OPEN = !(
+    window.matchMedia && window.matchMedia("(max-width: 640px), (max-height: 760px)").matches
+  );
+
   function renderLegend(box, tiles) {
+    // A refresh re-renders the key only when the terrains changed; keep the
+    // player's open/closed choice when it does, even across a floor with no
+    // terrain rows.
+    var previous = box.querySelector("details");
+    if (previous) {
+      box.dataset.open = String(previous.open);
+    }
+    var wasOpen = box.dataset.open ? box.dataset.open === "true" : KEYS_START_OPEN;
     box.textContent = "";
     var rows = terrainRows(tiles);
     box.hidden = !rows.length;
@@ -739,7 +1011,7 @@
       return;
     }
     var details = document.createElement("details");
-    details.open = true;
+    details.open = wasOpen;
     var summary = document.createElement("summary");
     summary.textContent = "Terrain";
     details.appendChild(summary);
@@ -754,10 +1026,37 @@
     box.appendChild(details);
   }
 
-  function renderRoomList(listEl, tiles, onSelect) {
+  function roomNote(tile) {
+    return [tile.terrain_label].concat(badges(tile)).filter(Boolean).join(" · ");
+  }
+
+  function setRoomNote(entry, tile) {
+    var text = roomNote(tile);
+    if (!text) {
+      if (entry.note) {
+        entry.note.remove();
+        entry.note = null;
+      }
+      return;
+    }
+    if (!entry.note) {
+      entry.note = document.createElement("span");
+      entry.note.className = "text-muted small ml-2";
+      entry.item.appendChild(entry.note);
+    }
+    if (entry.note.textContent !== text) {
+      entry.note.textContent = text;
+    }
+  }
+
+  function renderRoomList(listEl, tiles, currentTile, onSelect) {
     // The keyboard and screen-reader route to every tile: rooms grouped by
     // region, each a button that centres the map on the room and opens its
-    // panel, returning focus to the button when the panel closes.
+    // panel, returning focus to the button when the panel closes. Returns
+    // {room_id: {button, item, note}} so a refresh can update the notes in
+    // place. A button opens the room as it is now (currentTile), not as it
+    // was when the list was drawn.
+    var entries = {};
     listEl.textContent = "";
     var groups = {};
     tiles.forEach(function (tile) {
@@ -783,21 +1082,64 @@
             button.type = "button";
             button.className = "btn btn-link btn-sm p-0";
             button.textContent = tile.room_name + (isPortal(tile) ? " (portal)" : "");
+            button.dataset.roomId = tile.room_id;
             button.addEventListener("click", function () {
-              onSelect(tile, button);
+              onSelect(currentTile(tile.room_id) || tile, button);
             });
             item.appendChild(button);
-            var detail = [tile.terrain_label].concat(badges(tile)).filter(Boolean);
-            if (detail.length) {
-              var note = document.createElement("span");
-              note.className = "text-muted small ml-2";
-              note.textContent = detail.join(" · ");
-              item.appendChild(note);
-            }
+            var entry = { button: button, item: item, note: null };
+            setRoomNote(entry, tile);
+            entries[tile.room_id] = entry;
             list.appendChild(item);
           });
         listEl.appendChild(list);
       });
+    return entries;
+  }
+
+  function activityKeyLines(showNow, showRecent, rpMode) {
+    var lines = [];
+    if (showNow) {
+      lines.push(
+        "Active now: a glow marks a live scene or roleplay happening now; " +
+          "it is stronger when more people are here."
+      );
+    }
+    if (showRecent) {
+      lines.push(
+        "Recent activity: circle size shows " +
+          (rpMode ? "hours of roleplay" : "scenes logged") +
+          " here in the last " + RECENT_DAYS + " days."
+      );
+    }
+    return lines;
+  }
+
+  function renderActivityKey(box, lines) {
+    // Plain text, so it reads the same to a screen reader as it looks; hidden
+    // while neither activity layer is on. Keeps its open/closed state, even
+    // across a spell with both layers off.
+    var previous = box.querySelector("details");
+    if (previous) {
+      box.dataset.open = String(previous.open);
+    }
+    var wasOpen = box.dataset.open ? box.dataset.open === "true" : KEYS_START_OPEN;
+    box.textContent = "";
+    box.hidden = !lines.length;
+    if (!lines.length) {
+      return;
+    }
+    var details = document.createElement("details");
+    details.open = wasOpen;
+    var summary = document.createElement("summary");
+    summary.textContent = "Activity";
+    details.appendChild(summary);
+    lines.forEach(function (text) {
+      var line = document.createElement("p");
+      line.textContent = text;
+      details.appendChild(line);
+    });
+    box.appendChild(details);
   }
 
   function showError(container, message) {
@@ -810,6 +1152,13 @@
       container.parentNode.insertBefore(banner, container.nextSibling);
     }
     banner.textContent = message;
+  }
+
+  function clearError(container) {
+    var banner = container.parentNode.querySelector(".evennia-maps-error");
+    if (banner) {
+      banner.remove();
+    }
   }
 
   function init() {
@@ -830,10 +1179,21 @@
     var map = L.map(container, { crs: L.CRS.Simple, minZoom: -4, maxZoom: 4 });
     map.setView([0, 0], 0);
 
+    // The Active now glow gets a pane above the tiles (overlayPane is 400)
+    // and below markers and tooltips. Sprite cells are <img> elements that
+    // would otherwise cover a glow drawn in the tiles' own SVG. The pane
+    // never takes the pointer, so the cell beneath keeps its tooltip, hover
+    // and click.
+    var nowPane = map.createPane(NOW_PANE);
+    nowPane.style.zIndex = 450;
+    nowPane.style.pointerEvents = "none";
+    var nowRenderer = L.svg({ pane: NOW_PANE });
+
     // One group per sibling elevation, created eagerly and empty so the
     // layer control holds a stable object; contents arrive lazily.
     var groupsById = {};
-    var loading = {};
+    // A floor's first fetch, while it is pending or after it succeeded.
+    var firstLoad = {};
     layers.forEach(function (layer) {
       groupsById[layer.id] = L.layerGroup();
     });
@@ -845,6 +1205,7 @@
     // ever the active base layer), so they're rebuilt from that elevation's
     // tiles on every load() rather than kept per-plane like groupsById.
     var overlayGroups = {
+      now: L.layerGroup(),
       heatmap: L.layerGroup(),
       lore: L.layerGroup(),
       hangouts: L.layerGroup(),
@@ -858,6 +1219,25 @@
       liveMap: container.dataset.liveMapUrlTemplate,
     };
     var panel = makePanel(map, container.dataset.tileDetailUrlTemplate, urls);
+
+    // What is on show, so a refresh can update it in place.
+    var activePlaneId = currentPlaneId;
+    var cellsByPlane = {}; // planeId -> {room_id: record}
+    var shapeByPlane = {}; // planeId -> planeShape() of what was drawn
+    var fetchedAt = {}; // planeId -> Date.now() of its cached tiles
+    // planeId -> the floor's last tiles fetched successfully. A floor switch
+    // draws from these, never from a refresh still on its way, so a floor
+    // always shows its own glows and room list.
+    var tilesByPlane = {};
+    var listEntries = {};
+    var shownListKey = null;
+    var shownTerrainKey = null;
+    var rpMode = false;
+
+    function currentTile(roomId) {
+      var record = (cellsByPlane[activePlaneId] || {})[roomId];
+      return record ? record.tile : null;
+    }
 
     function selectFor(planeId) {
       return function (tile, from) {
@@ -887,6 +1267,36 @@
     };
     legend.addTo(map);
 
+    // Same corner as the terrain key, so Leaflet stacks the two rather than
+    // letting them overlap on a narrow screen.
+    var activityKey = L.control({ position: "bottomright" });
+    activityKey.onAdd = function () {
+      var box = L.DomUtil.create("div", "evennia-maps-activity-key");
+      L.DomEvent.disableClickPropagation(box);
+      L.DomEvent.disableScrollPropagation(box);
+      box.hidden = true;
+      return box;
+    };
+    activityKey.addTo(map);
+
+    var shownActivityKey = null;
+
+    function updateActivityKey() {
+      // Re-rendered only when its text changes, so a refresh doesn't take
+      // keyboard focus off its summary.
+      var lines = activityKeyLines(
+        map.hasLayer(overlayGroups.now),
+        map.hasLayer(overlayGroups.heatmap),
+        rpMode
+      );
+      var key = lines.join("\n");
+      if (key === shownActivityKey) {
+        return;
+      }
+      shownActivityKey = key;
+      renderActivityKey(activityKey.getContainer(), lines);
+    }
+
     var listToggle = document.getElementById("evennia-maps-list-toggle");
     var listEl = document.getElementById("evennia-maps-list");
     if (listToggle && listEl) {
@@ -897,45 +1307,238 @@
       });
     }
 
-    function load(planeId, fit) {
-      if (!loading[planeId]) {
-        loading[planeId] = fetchAllTiles(tilesUrlTemplate, planeId);
+    function renderList(planeId, tiles, force) {
+      if (!listToggle || !listEl) {
+        return;
       }
-      return loading[planeId]
-        .then(function (tiles) {
-          var onSelect = selectFor(planeId);
-          populateLayer(
-            {
-              tiles: groupsById[planeId],
-              heatmap: overlayGroups.heatmap,
-              lore: overlayGroups.lore,
-              hangouts: overlayGroups.hangouts,
-            },
-            tiles,
-            onSelect
-          );
-          renderLegend(legend.getContainer(), tiles);
-          if (listToggle && listEl) {
-            renderRoomList(listEl, tiles, onSelect);
-            listToggle.hidden = !tiles.length;
+      var key = listKey(tiles);
+      if (!force && key === shownListKey) {
+        tiles.forEach(function (tile) {
+          if (listEntries[tile.room_id]) {
+            setRoomNote(listEntries[tile.room_id], tile);
           }
-          var bounds = fit ? boundsFor(tiles) : null;
-          if (bounds) {
-            map.fitBounds(bounds, { padding: [40, 40], maxZoom: 2 });
+        });
+        return;
+      }
+      // Rooms came, went or were renamed: draw the list again, and put the
+      // keyboard focus back on the same room's button if it was in the list.
+      var focused = listEl.contains(document.activeElement)
+        ? document.activeElement.dataset.roomId
+        : null;
+      listEntries = renderRoomList(listEl, tiles, currentTile, selectFor(planeId));
+      shownListKey = key;
+      listToggle.hidden = !tiles.length;
+      Object.keys(listEntries).forEach(function (roomId) {
+        if (panel) {
+          panel.retarget(Number(roomId), listEntries[roomId].button);
+        }
+      });
+      if (focused && listEntries[focused]) {
+        listEntries[focused].button.focus();
+      }
+    }
+
+    function renderTerrain(tiles, force) {
+      var key = terrainKey(tiles);
+      if (force || key !== shownTerrainKey) {
+        renderLegend(legend.getContainer(), tiles);
+        shownTerrainKey = key;
+      }
+    }
+
+    function draw(planeId, tiles, fit) {
+      // Everything for one floor, from scratch: the first load, a floor
+      // switch, or a refresh that changed the floor's rooms or their shape.
+      cellsByPlane[planeId] = buildCells(groupsById[planeId], tiles, selectFor(planeId));
+      shapeByPlane[planeId] = planeShape(tiles);
+      rpMode = buildOverlays(overlayGroups, tiles, nowRenderer, map.getZoom());
+      renderTerrain(tiles, true);
+      renderList(planeId, tiles, true);
+      updateActivityKey();
+      var bounds = fit ? boundsFor(tiles) : null;
+      if (bounds) {
+        map.fitBounds(bounds, { padding: [40, 40], maxZoom: 2 });
+      }
+    }
+
+    function applyTiles(planeId, tiles) {
+      // A refresh of the floor on show. The panel and the view are left alone.
+      var records = cellsByPlane[planeId];
+      if (!records || shapeByPlane[planeId] !== planeShape(tiles)) {
+        draw(planeId, tiles, !records);
+        return;
+      }
+      tiles.forEach(function (tile) {
+        updateCell(records[tile.room_id], tile);
+      });
+      rpMode = buildOverlays(overlayGroups, tiles, nowRenderer, map.getZoom());
+      renderTerrain(tiles, false);
+      renderList(planeId, tiles, false);
+      updateActivityKey();
+    }
+
+    // The tile feed is fetched once per floor and cached; a successful
+    // refresh replaces the cache, so a later floor switch shows fresh data. A
+    // failed one leaves the last good data in place.
+    function fetchPlane(planeId) {
+      return fetchAllTiles(tilesUrlTemplate, planeId).then(function (tiles) {
+        tilesByPlane[planeId] = tiles;
+        fetchedAt[planeId] = Date.now();
+        return tiles;
+      });
+    }
+
+    function load(planeId, fit) {
+      if (tilesByPlane[planeId]) {
+        // Drawn at once from the last good data. A refresh of this floor still
+        // on its way redraws it when it lands (see refresh).
+        draw(planeId, tilesByPlane[planeId], fit);
+        return Promise.resolve();
+      }
+      if (!firstLoad[planeId]) {
+        firstLoad[planeId] = fetchPlane(planeId);
+      }
+      return firstLoad[planeId]
+        .then(function () {
+          if (planeId === activePlaneId) {
+            draw(planeId, tilesByPlane[planeId], fit);
           }
         })
         .catch(function () {
           // Most often a 403: the tiles API requires an authenticated
-          // account, while this page itself may be public.
-          showError(container, "Could not load map tiles. You may need to log in.");
+          // account, while this page itself may be public. A later switch
+          // or refresh tries again.
+          delete firstLoad[planeId];
+          if (planeId === activePlaneId) {
+            showError(container, "Could not load map tiles. You may need to log in.");
+          }
+        });
+    }
+
+    // Refresh loop. inFlight stays true until the first load settles, so a
+    // tab that turns visible mid-load doesn't ask twice.
+    var inFlight = true;
+    var timer = null;
+    var lastRefreshAt = 0;
+
+    function scheduleNext() {
+      clearTimeout(timer);
+      timer = null;
+      if (!document.hidden) {
+        timer = setTimeout(function () {
+          timer = null;
+          refresh("timer");
+        }, REFRESH_MS);
+      }
+    }
+
+    function stale(planeId) {
+      return !fetchedAt[planeId] || Date.now() - fetchedAt[planeId] >= REFRESH_MS;
+    }
+
+    function refresh(reason) {
+      if (document.hidden || inFlight) {
+        return;
+      }
+      // Focus and visibility often fire together; the timer and a floor
+      // switch are never throttled.
+      if (reason !== "timer" && reason !== "switch" && Date.now() - lastRefreshAt < MIN_GAP_MS) {
+        if (!timer) {
+          scheduleNext();
+        }
+        return;
+      }
+      var planeId = activePlaneId;
+      if (firstLoad[planeId] && !tilesByPlane[planeId]) {
+        // The floor's first fetch is still on its way: that is the fresh data.
+        scheduleNext();
+        return;
+      }
+      inFlight = true;
+      clearTimeout(timer);
+      timer = null;
+      fetchPlane(planeId)
+        .then(function (tiles) {
+          clearError(container);
+          // A floor switch mid-request leaves this answer in the cache only.
+          if (planeId === activePlaneId) {
+            applyTiles(planeId, tiles);
+          }
+        })
+        .catch(function () {
+          // Keep showing (and caching) the last good data; try again next tick.
+        })
+        .then(function () {
+          inFlight = false;
+          lastRefreshAt = Date.now();
+          if (activePlaneId !== planeId && stale(activePlaneId)) {
+            refresh("switch");
+          } else {
+            scheduleNext();
+          }
         });
     }
 
     groupsById[currentPlaneId].addTo(map);
-    load(currentPlaneId, true);
+    overlayGroups.now.addTo(map);
+    load(currentPlaneId, true).then(function () {
+      closeKeysClearOfLayers();
+      inFlight = false;
+      lastRefreshAt = Date.now();
+      scheduleNext();
+    });
+
+    function closeKeysClearOfLayers() {
+      // The screen-size rule above fits the usual floors and terrains. A host
+      // with more of them can still grow the layer control down into the open
+      // keys, so close both once, after the first draw, if they would reach
+      // it. The player's later choice stands.
+      var layersBox = container.querySelector(".leaflet-control-layers");
+      var keyTops = [activityKey.getContainer(), legend.getContainer()]
+        .filter(function (box) {
+          return !box.hidden;
+        })
+        .map(function (box) {
+          return box.getBoundingClientRect().top;
+        });
+      if (
+        layersBox &&
+        keyTops.length &&
+        Math.min.apply(null, keyTops) < layersBox.getBoundingClientRect().bottom + 10
+      ) {
+        container
+          .querySelectorAll(
+            ".evennia-maps-terrain-key details, .evennia-maps-activity-key details"
+          )
+          .forEach(function (details) {
+            details.open = false;
+          });
+      }
+    }
+
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) {
+        clearTimeout(timer);
+        timer = null;
+      } else {
+        refresh("visible");
+      }
+    });
+    window.addEventListener("focus", function () {
+      refresh("focus");
+    });
+
+    map.on("zoomend", function () {
+      var zoom = map.getZoom();
+      overlayGroups.now.eachLayer(function (glow) {
+        fitGlow(glow, zoom);
+      });
+    });
+    map.on("overlayadd overlayremove", updateActivityKey);
 
     var overlayLayers = {
-      "Activity heatmap": overlayGroups.heatmap,
+      "Active now": overlayGroups.now,
+      "Recent activity": overlayGroups.heatmap,
       "Lore pins": overlayGroups.lore,
       Hangouts: overlayGroups.hangouts,
     };
@@ -951,7 +1554,12 @@
           return groupsById[layer.id] === event.layer;
         });
         if (selected) {
+          activePlaneId = selected.id;
+          var cached = !!tilesByPlane[selected.id];
           load(selected.id, true);
+          if (cached && stale(selected.id)) {
+            refresh("switch");
+          }
         }
       });
     } else {

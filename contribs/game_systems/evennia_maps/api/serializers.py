@@ -105,3 +105,10 @@ class RoomTileSerializer(serializers.Serializer):
     # Names of connected characters here (evennia_social), already filtered
     # by presence: findable ones for players, everyone (marked) for staff.
     present = serializers.ListField(child=serializers.CharField())
+    # Roleplay happening here now (evennia_rptracker), filtered for the
+    # viewer; a marker only, never who.
+    rp_now = serializers.BooleanField()
+    # Seconds of roleplay here in the last 90 days (evennia_rptracker). Null
+    # when no provider answers the RP weight: the map then falls back to
+    # recent_scene_count. 0 when a provider answers and the room has none.
+    recent_rp_seconds = serializers.IntegerField(allow_null=True)

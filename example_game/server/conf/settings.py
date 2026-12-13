@@ -506,10 +506,15 @@ RPTRACKER_CHANNEL_PARTNER_ACTIVE_WINDOW = 1800
 RPTRACKER_CHANNEL_ACTIVATION_MESSAGES = 2
 RPTRACKER_CHANNEL_ELIGIBLE = None
 RPTRACKER_REGIONS_APP_LABEL = "evennia_regions"
+# The live map's "RP happening now": two or more findable characters who have
+# posed in the room within this many seconds.
+RPTRACKER_ACTIVE_NOW_WINDOW = 900
 
 # NOTE: RPTRACKER_SCENES_APP_LABEL is intentionally left unset. Its code
 # default is "evennia_scenes", which already matches this game's scenes app
 # label, so no override is needed.
+# NOTE: RPTRACKER_MAPS_APP_LABEL is likewise left unset: its default,
+# "evennia_maps", is this game's maps app label.
 
 RPTRACKER_SCENE_DISPLAY = (
     "evennia_scenes.display.render_scene_ref" if "evennia_scenes" in INSTALLED_APPS else None
@@ -660,10 +665,11 @@ MAPS_TERRAINS = {
 # `+map/check` reports any tile that ends up on one of these anyway.
 MAPS_UNMAPPABLE_ROOM_TYPES = ("ooc",)
 
-# Deliberately absent: every overlay setting. The six overlay layers
-# (primary_region, has_active_scene, recent_scene_count, recent_scenes,
-# has_lore, upcoming_events) light up purely from which partner contribs are
-# in INSTALLED_APPS — that is the whole point of the collect_tile_overlays
+# Deliberately absent: every overlay setting. The overlay keys
+# (primary_region, has_active_scene, active_scenes, recent_scene_count,
+# recent_scenes, has_lore, upcoming_events, present, rp_now,
+# recent_rp_seconds, and Building's frontier) light up purely from which
+# partner contribs are in INSTALLED_APPS — that is the whole point of the collect_tile_overlays
 # signal design, and configuring it here would defeat it. MAPS_OVERLAY_URL_NAMES
 # is likewise left at its defaults, which already name the routes this game
 # mounts in web/website/urls.py.

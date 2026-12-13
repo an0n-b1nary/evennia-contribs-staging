@@ -25,6 +25,12 @@ What a session is worth is up to your game. Usually sessions with a partner that
 There's no weekly number of scenes to hit and no vote to collect. Every session counts on its own, so a busy week and a quiet one are both fine.
 :::
 
+## On the map
+
+If your game has a live map, it can show where roleplay is happening now and where it has happened lately, never who is playing. A room shows roleplay happening now once two characters there have each posed a couple of times and are still posing. Its recent activity grows with the hours played there.
+
+Only sessions where you were findable count. While you're `+unfindable`, your roleplay doesn't light a room for other players. A session you were unfindable during never adds to a room's recent activity, even after you turn findable again. Roleplay in a private scene, and flagged sessions, stay off the map too. Staff see all of it.
+
 ## In-character channels
 
 Some games have in-character channels that count as roleplay too. A channel session works much like a room session: you need a couple of messages of your own and another player taking part. Just listening doesn't count. `+activity/endchannel <channel>` ends one early. Your game may count channel sessions for less than ones played in a room.
