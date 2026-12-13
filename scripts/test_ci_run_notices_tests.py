@@ -37,6 +37,7 @@ class NoticeRunnerTests(unittest.TestCase):
             self.assertIn("psycopg[binary]>=3.2,<4", install)
             self.assertEqual(migrate[1:4], ["-m", "django", "migrate"])
             self.assertIn("--settings=server.conf.notices_test_settings", migrate)
+            self.assertIn("--skip-checks", migrate)
             self.assertEqual(test[:2], ["evennia", "test"])
             self.assertIn("evennia_boards.test_notice_concurrency.BoardsRowLockTests", test)
 
