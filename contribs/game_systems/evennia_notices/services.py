@@ -862,7 +862,10 @@ def maintain(now=None):
         return {"removed": 0, "compacted": 0}
     from .topics import drain, prune_evidence
 
-    drain()
+    try:
+        drain()
+    except Exception:
+        logger.exception("Topics outbox maintenance drain failed; continuing Inbox cleanup")
     now = now or timezone.now()
     cutoff = now - timedelta(days=getattr(settings, "NOTICES_RETENTION_DAYS", 30))
     removed = compacted = 0

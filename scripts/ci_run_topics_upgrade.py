@@ -150,14 +150,14 @@ def worker(game, phase):
         print(f"Split winners preserved in {phase}")
         return
     if phase == "absent":
-        from evennia_plots.notices import _safe_route
+        from evennia_plots import notices
         from evennia_social import ignore
 
         assert find_spec("evennia_notices") is None
         pending = PlotNoticeReceipt.objects.get(pk=state["pending"])
         session = _session(account, viewer)
         with patch(SESSIONS, return_value=[session]):
-            _safe_route(pending, fresh=True)
+            notices._puppet(viewer, session=session)
         pending.refresh_from_db()
         assert pending.state == pending.State.MANAGED_FALLBACK_DELIVERED
         session.msg.assert_called_once()

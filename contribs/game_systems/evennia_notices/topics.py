@@ -2,6 +2,8 @@
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
 """Private enrollments and the Topics producer unit."""
 
+import logging
+import time
 from collections import defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -11,7 +13,14 @@ from hashlib import sha256
 from types import MappingProxyType
 
 from django.conf import settings
-from django.db import DEFAULT_DB_ALIAS, DatabaseError, OperationalError, router, transaction
+from django.db import (
+    DEFAULT_DB_ALIAS,
+    DatabaseError,
+    OperationalError,
+    connections,
+    router,
+    transaction,
+)
 from django.db.models import F, Q
 from django.utils import timezone
 from evennia.accounts.models import AccountDB
@@ -51,10 +60,39 @@ from .models import (
     TopicOccurrenceReceipt,
     TopicOrigin,
     TopicOutbox,
+    ViewerSuppression,
 )
 from .services import RetryRouting, _lock_account, _recipient, _route_locked, effective_mode
 
 _active_units = ContextVar("topic_units", default=MappingProxyType({}))
+logger = logging.getLogger("evennia")
+
+
+@contextmanager
+def _ingress_transaction(using):
+    """Acquire SQLite's writer before source effects, retrying only this ingress."""
+    for attempt in range(3):
+        ingress_acquired = False
+        try:
+            with transaction.atomic(using=using):
+                if (
+                    not TopicIngress.objects.using(using)
+                    .filter(pk=1)
+                    .update(revision=F("revision"))
+                ):
+                    raise RuntimeError("Topics ingress row is missing.")
+                ingress_acquired = True
+                yield
+            return
+        except OperationalError as exc:
+            if (
+                ingress_acquired
+                or connections[using].vendor != "sqlite"
+                or "locked" not in str(exc).lower()
+                or attempt == 2
+            ):
+                raise
+            time.sleep(0.025 * (attempt + 1))
 
 
 def storage_ready(using):
@@ -122,13 +160,12 @@ class TopicBackend:
         units = _active_units.get()
         outer = units.get(using)
         work = ProducerWork()
-        with transaction.atomic(using=using):
+        transaction_context = (
+            _ingress_transaction(using) if outer is None else transaction.atomic(using=using)
+        )
+        with transaction_context:
             token = _active_units.set({**units, using: work})
             try:
-                if outer is None and not TopicIngress.objects.using(using).filter(pk=1).update(
-                    revision=F("revision")
-                ):
-                    raise RuntimeError("Topics ingress row is missing.")
                 yield
                 if outer is None:
                     _flush(work, using)
@@ -495,7 +532,17 @@ def _dispatch(pk, using, *, fresh=False):
             outbox.settled_at = timezone.now()
             outbox.save(update_fields=["settled_at"])
     except (RetryRouting, OperationalError, LookupError):
+        _record_outbox_attempt(pending, pk)
+    except Exception:
+        logger.exception("Topics outbox dispatch failed for row %s", pk)
+        _record_outbox_attempt(pending, pk)
+
+
+def _record_outbox_attempt(pending, pk):
+    try:
         pending.filter(pk=pk, settled_at__isnull=True).update(last_attempt=timezone.now())
+    except Exception:
+        logger.exception("Topics outbox retry position unavailable for row %s", pk)
 
 
 def _managed_projection(sender, recipient_id, event_id, account_id, using, **kwargs):
@@ -724,12 +771,8 @@ def snapshot_paths(recipient, viewer):
     responses = managed_ignore_snapshot.send(
         sender=TopicOccurrenceReceipt, viewer=viewer, character_id=recipient.character_id
     )
-    if not any(result is True for _, result in responses) and (
-        TopicOccurrenceReceipt.objects.using(using)
-        .filter(recipient=recipient, plots__stored_event__isnull=False)
-        .exists()
-    ):
-        raise RetryRouting("Cannot safely snapshot managed Plots ignore policy")
+    if not any(result is True for _, result in responses):
+        _snapshot_stored_plot_suppressions(recipient, viewer, using)
     cache = {}
     for path in (
         TopicEvidence.objects.using(using)
@@ -744,6 +787,48 @@ def snapshot_paths(recipient, viewer):
         if policy == "suppress" and viewer.pk not in path.suppressed_accounts:
             path.suppressed_accounts = sorted([*path.suppressed_accounts, viewer.pk])
             path.save(update_fields=["suppressed_accounts"])
+
+
+def _snapshot_stored_plot_suppressions(recipient, viewer, using):
+    """Keep Ignore suppression durable while the optional Plots adapter is absent."""
+    from evennia.objects.models import ObjectDB
+
+    rows = (
+        TopicOccurrenceReceipt.objects.using(using)
+        .filter(recipient=recipient, plots__stored_event__isnull=False)
+        .select_related("plots__stored_event")
+        .order_by("pk")
+    )
+    for occurrence in rows:
+        receipt = occurrence.plots
+        if ViewerSuppression.objects.using(using).filter(receipt=receipt, account=viewer).exists():
+            continue
+        event = receipt.stored_event
+        policy_cache = {}
+        suppressed = False
+        for actor_data in event.actors:
+            actor = ActorRef(**actor_data)
+            model = {"account": AccountDB, "character": ObjectDB}.get(actor.kind)
+            instance = model.objects.using(using).filter(pk=actor.id).first() if model else None
+            try:
+                policy = (
+                    notice_ignore_status(viewer, instance, policy_cache=policy_cache)
+                    if instance is not None
+                    else "invalid"
+                )
+            except Exception:
+                policy = "defer"
+            if policy != "allow":
+                # An unknown policy is hidden for this account, so an offline
+                # optional source cannot make a later restoration reveal it.
+                suppressed = True
+                break
+        if suppressed:
+            ViewerSuppression.objects.using(using).get_or_create(
+                receipt=receipt,
+                account=viewer,
+                defaults={"reason": "hidden"},
+            )
 
 
 def blocks_legacy_route(owner, occurrence):

@@ -559,9 +559,12 @@ def _drain_committed(character, limit, context):
         ][:limit]
     for outcome in waiting:
         _settle(*outcome)
+    states = (State.PENDING,)
+    if not apps.is_installed("evennia_notices") or not getattr(settings, "NOTICES_ENABLED", True):
+        states = (State.PENDING, State.MANAGED_PENDING)
     rows = list(
         PlotNoticeReceipt.objects.using(character._state.db)
-        .filter(character=character, state=State.PENDING)
+        .filter(character=character, state__in=states)
         .order_by(F("last_attempt").asc(nulls_first=True), "pk")[:limit]
     )
     for row in rows:
@@ -611,8 +614,10 @@ def _snapshot_receipts(viewer, character_ids, states, *, managed=False):
         if not managed and witnesses.status(row) == "invalid":
             continue
         policy = _ignore(row, viewer, witnesses, cache)
-        if policy == "defer" or (managed and policy == "invalid"):
+        if policy == "defer":
             raise RuntimeError("Plots notice ignore policy could not be checked")
+        if policy == "invalid":
+            continue
         if policy == "suppress" and viewer.pk not in row.suppressed_accounts:
             row.suppressed_accounts = sorted([*row.suppressed_accounts, viewer.pk])
             changed.append(row)

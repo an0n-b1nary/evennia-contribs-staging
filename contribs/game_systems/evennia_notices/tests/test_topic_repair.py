@@ -440,6 +440,182 @@ class TopicRepairTests(EvenniaTest):
         with override_settings(LINKS_NOTICE_SOURCES=REGISTRY):
             self.assertFalse(project(self.context, source="plots"))
 
+    def test_missing_managed_ignore_receiver_uses_stored_plot_actors(self):
+        self.require("plots", "scenes", "social")
+        from evennia_notices.models import TopicOccurrenceReceipt, ViewerSuppression
+        from evennia_plots.follows import change_follow as follow_plot
+        from evennia_plots.models import PlotNoticeReceipt, PlotTag, PlotThread, ScenePlotLink
+        from evennia_scenes.models import Scene
+        from evennia_social import ignore
+
+        for account in (self.account, self.account2):
+            account.is_superuser = False
+            account.save(update_fields=["is_superuser"])
+            account.permissions.clear()
+        self.char1.permissions.clear()
+        self.char2.permissions.clear()
+        plot = PlotThread.create_thread("Stored actor suppression", self.char2)
+        plot.activate()
+        follow_plot(plot, self.char1)
+        tag = PlotTag.objects.create(name="Stored actor topic", is_major=True)
+        plot.tags.add(tag)
+        change_follow(self.context, make_topic("tag", tag.name).key)
+        scene = Scene.objects.create(title="Stored actor scene", creator=self.char2)
+        ScenePlotLink.create_link(scene, plot, linked_by=self.char2)
+        drain(self.char1)
+
+        occurrence = TopicOccurrenceReceipt.objects.get()
+        PlotNoticeReceipt.objects.get(character=self.char1, state="managed_inbox")
+        receipt_id = occurrence.plots_id
+        with patch("evennia_notices.topics.managed_ignore_snapshot.send", return_value=[]):
+            ignore.set_entry(self.account, self.char2)
+            ignore.remove_entry(self.account, self.char2)
+
+        suppressions = ViewerSuppression.objects.filter(
+            receipt_id=receipt_id, account=self.account, reason="hidden"
+        )
+        self.assertTrue(
+            suppressions.exists(),
+            f"stored actors={occurrence.plots.stored_event.actors}, suppressions={list(suppressions)}",
+        )
+        self.assertFalse(project(self.context, source="plots"))
+
+    def test_deleted_managed_actor_does_not_block_ignore_snapshot(self):
+        self.require("plots", "scenes", "social")
+        from evennia_plots import notices
+        from evennia_plots.follows import change_follow as follow_plot
+        from evennia_plots.models import PlotTag, PlotThread, ScenePlotLink
+        from evennia_scenes.models import Scene
+        from evennia_social import ignore
+
+        for account in (self.account, self.account2):
+            account.is_superuser = False
+            account.save(update_fields=["is_superuser"])
+            account.permissions.clear()
+        self.char1.permissions.clear()
+        self.char2.permissions.clear()
+        plot = PlotThread.create_thread("Deleted managed actor", self.char2)
+        plot.activate()
+        follow_plot(plot, self.char1)
+        tag = PlotTag.objects.create(name="Deleted actor topic", is_major=True)
+        plot.tags.add(tag)
+        change_follow(self.context, make_topic("tag", tag.name).key)
+        scene = Scene.objects.create(title="Deleted actor scene", creator=self.char2)
+        ScenePlotLink.create_link(scene, plot, linked_by=self.char2)
+
+        with patch.object(notices.Witnesses, "actors", return_value=None):
+            ignore.set_entry(self.account, self.char2)
+            ignore.remove_entry(self.account, self.char2)
+
+    def test_managed_pending_falls_back_on_the_real_puppet_drain(self):
+        self.require("plots", "scenes")
+        from evennia_plots import notices
+        from evennia_plots.follows import change_follow as follow_plot
+        from evennia_plots.models import PlotNoticeReceipt, PlotTag, PlotThread, ScenePlotLink
+        from evennia_plots.test_notice_adapter import SESSION_LIST, connected
+        from evennia_scenes.models import Scene
+
+        plot = PlotThread.create_thread("Puppet fallback after Inbox removal", self.char2)
+        plot.activate()
+        follow_plot(plot, self.char1)
+        tag = PlotTag.objects.create(name="Puppet fallback topic", is_major=True)
+        plot.tags.add(tag)
+        change_follow(self.context, make_topic("tag", tag.name).key)
+        scene = Scene.objects.create(title="Puppet fallback scene", creator=self.char2)
+        with patch("evennia_notices.topics._dispatch"):
+            ScenePlotLink.create_link(scene, plot, linked_by=self.char2)
+        row = PlotNoticeReceipt.objects.get(character=self.char1)
+        self.assertEqual(row.state, PlotNoticeReceipt.State.MANAGED_PENDING)
+
+        session = connected(self.account, self.char1)
+        with (
+            override_settings(NOTICES_ENABLED=False),
+            patch(SESSION_LIST, return_value=[session]),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            notices._puppet(self.char1, session=session)
+
+        row.refresh_from_db()
+        self.assertEqual(row.state, PlotNoticeReceipt.State.MANAGED_FALLBACK_DELIVERED)
+        session.msg.assert_called_once()
+
+    def test_sqlite_topic_ingress_retries_before_domain_effects(self):
+        if connection.vendor != "sqlite":
+            self.skipTest("SQLite ingress retry behavior")
+        from django.db import OperationalError
+        from django.db.models.query import QuerySet
+
+        from evennia_notices.models import TopicIngress
+        from evennia_notices.topics import _ingress_transaction
+
+        original_update = QuerySet.update
+        attempts = []
+        writes = []
+
+        def locked_once(query, **kwargs):
+            if query.model is TopicIngress and set(kwargs) == {"revision"}:
+                attempts.append(None)
+                if len(attempts) == 1:
+                    raise OperationalError("database is locked")
+            return original_update(query, **kwargs)
+
+        with patch.object(QuerySet, "update", locked_once), _ingress_transaction("default"):
+            writes.append("once")
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(writes, ["once"])
+
+        attempts.clear()
+        writes.clear()
+
+        def counted_update(query, **kwargs):
+            if query.model is TopicIngress and set(kwargs) == {"revision"}:
+                attempts.append(None)
+            return original_update(query, **kwargs)
+
+        def locked_after_ingress():
+            with _ingress_transaction("default"):
+                writes.append("once")
+                raise OperationalError("database is locked")
+
+        with (
+            patch.object(QuerySet, "update", counted_update),
+            self.assertRaises(OperationalError),
+        ):
+            locked_after_ingress()
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(writes, ["once"])
+
+    def test_outbox_error_is_recorded_and_later_rows_continue(self):
+        self.require("lore")
+        from evennia_lore.models import LoreEntry, LoreTag
+        from evennia_notices import topics
+
+        first_tag = LoreTag.objects.create(name="First outbox", is_major=True)
+        second_tag = LoreTag.objects.create(name="Second outbox", is_major=True)
+        change_follow(self.context, make_topic("tag", first_tag.name).key)
+        change_follow(self.context, make_topic("tag", second_tag.name).key)
+        first_entry = LoreEntry.create_entry("First outbox item", self.char2)
+        second_entry = LoreEntry.create_entry("Second outbox item", self.char2)
+        with self.captureOnCommitCallbacks(execute=False):
+            first_entry.tags.add(first_tag)
+            second_entry.tags.add(second_tag)
+        first, second = list(TopicOutbox.objects.order_by("pk"))
+        route_outbox = topics._route_outbox
+
+        def fail_first(owner, outbox, accounts, using, *, fresh):
+            if outbox.pk == first.pk:
+                raise ValueError("Injected provider route failure")
+            return route_outbox(owner, outbox, accounts, using, fresh=fresh)
+
+        with patch.object(topics, "_route_outbox", side_effect=fail_first):
+            drain(self.char1)
+
+        first.refresh_from_db()
+        second.refresh_from_db()
+        self.assertIsNone(first.settled_at)
+        self.assertIsNotNone(first.last_attempt)
+        self.assertIsNotNone(second.settled_at)
+
     def test_managed_plot_render_rejects_a_retargeted_link_after_evaluation(self):
         self.require("plots", "scenes")
         from evennia_plots.follows import change_follow as follow_plot
