@@ -67,8 +67,9 @@ def portals_by_room(room_ids, *, source_plane, staff, viewer=None):
     batch form their cost doesn't grow with the number of portals (the
     default rule is flat once Evennia's attribute cache is warm; a rule
     without ``.many`` is asked per room); room answers from the plane check
-    are reused for the destinations. For non-staff, an exit without the default view lock is
-    left out too, so a secret passage never shows as a "Go to" link.
+    are reused for the destinations. For non-staff, an exit without the
+    default view lock is left out too, so a secret passage never shows as
+    a "Go to" link.
 
     Args:
         room_ids (list[int]): Rooms on ``source_plane``.

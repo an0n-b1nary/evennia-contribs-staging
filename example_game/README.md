@@ -1739,8 +1739,9 @@ Maps and Regions; the shared web-character middleware handles offline and
 selected characters. Its batch form, `room_visible.many`, answers many rooms at
 once (Building's managed rooms in a fixed number of queries, the host rule for
 the rest), so the live map checks portal destinations and the rooms inside
-portal cells without a query per room; Regions ignores it. Building now supplies Links permission/owner providers;
-unmanaged rooms retain the host's control and visibility rules.
+portal cells without a query per room once Evennia's attribute and lock caches
+are warm; Regions ignores it. Building now supplies Links permission/owner
+providers; unmanaged rooms retain the host's control and visibility rules.
 `world/sandbox/test_building.py` exercises
 seed idempotence, selected-character SVG/live/API/region access, the transplant
 command and Social's room-permission seam under the actual partners.

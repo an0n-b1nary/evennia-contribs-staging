@@ -12,9 +12,10 @@ send the tile feed already makes:
 
 1. ``interior_rooms()`` finds, for each cell, the coordinate spaces its
    ``in`` portals lead into and the rooms of every floor of those spaces
-   that this viewer may see. Plane and room visibility are asked in batch
-   (``permissions.visible_plane_ids`` and ``rooms_web_visible``), so a
-   hidden floor or room never reaches the overlay providers at all.
+   that this viewer may see. Plane and room visibility go through the
+   batch helpers (``permissions.visible_plane_ids`` and
+   ``rooms_web_visible``), so a hidden floor or room never reaches the
+   overlay providers at all.
 2. The tile feed sends ``collect_tile_overlays`` once for its own rooms and
    all those interior rooms together; ``roll_up()`` then folds the
    interior rooms' answers into each cell's ``inside`` object.
@@ -69,9 +70,12 @@ def interior_rooms(portals, *, source_plane, staff, viewer=None):
     """
     The interiors each cell's ``in`` portals lead into, and their visible rooms.
 
-    A fixed number of queries whatever the number of portals or rooms:
-    target planes, the floors of their spaces, those floors' tiles, plus
-    the batch visibility checks (none for staff).
+    Maps' own queries are fixed whatever the number of portals or rooms:
+    target planes, the floors of their spaces and those floors' tiles. The
+    visibility checks (none for staff) go through the batch helpers: one
+    call each with a ``.many`` batch form; under the default rule, per-room
+    flag reads that are free once Evennia's attribute cache is warm; and
+    one call per room for a rule without ``.many``.
 
     Args:
         portals (dict): ``portals_by_room()``'s answer for the plane drawn.

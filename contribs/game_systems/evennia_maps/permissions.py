@@ -274,7 +274,7 @@ def is_plane_visible(plane, *, viewer=None, staff=False):
 
 
 def visible_plane_ids(planes, *, viewer=None, staff=False, known=None) -> set:
-    """``is_plane_visible()`` for many planes, in a fixed number of queries.
+    """``is_plane_visible()`` for many planes, in a fixed number of Maps queries.
 
     Same answer per plane as the single form: an archived plane is out; for
     staff, or an unanchored plane, it is in; otherwise it is in when its
@@ -285,7 +285,9 @@ def visible_plane_ids(planes, *, viewer=None, staff=False, known=None) -> set:
 
     - without ``MAPS_ROOM_VISIBILITY``, or with an override offering a
       ``many`` batch form: one ``rooms_web_visible`` call for every anchor
-      and tile room;
+      and tile room (under the default rule its per-room flag reads are
+      free once Evennia's attribute cache is warm; see
+      ``rooms_web_visible``);
     - with an override that has only the single form: the anchor, then the
       plane's rooms one by one until the first visible one, as
       ``is_plane_visible`` does, so a game with only the single form never
