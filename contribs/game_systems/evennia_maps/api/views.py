@@ -62,10 +62,12 @@ def portals_by_room(room_ids, *, source_plane, staff, viewer=None):
     link would 404), a plane the viewer can't see is left out, and for
     non-staff a destination room hidden from the web is left out — a portal
     naming a hidden interior would undo ``is_room_web_visible()`` by the
-    back door. Both checks are asked in batch (``visible_plane_ids`` and
-    ``rooms_web_visible``), so their cost doesn't grow with the number of
-    portals; room answers from the plane check are reused for the
-    destinations. For non-staff, an exit without the default view lock is
+    back door. Both checks go through the batch helpers
+    (``visible_plane_ids`` and ``rooms_web_visible``): with a ``.many``
+    batch form their cost doesn't grow with the number of portals (the
+    default rule is flat once Evennia's attribute cache is warm; a rule
+    without ``.many`` is asked per room); room answers from the plane check
+    are reused for the destinations. For non-staff, an exit without the default view lock is
     left out too, so a secret passage never shows as a "Go to" link.
 
     Args:

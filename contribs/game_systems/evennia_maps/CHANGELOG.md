@@ -31,7 +31,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `permissions.rooms_web_visible(rooms, viewer)` and
   `permissions.visible_plane_ids(planes, viewer=..., staff=...)`: the room and plane
   visibility checks for many rooms or planes at once, with the same answers as
-  `is_room_web_visible` and `is_plane_visible` and a fixed number of queries.
+  `is_room_web_visible` and `is_plane_visible`. With a `.many` batch form the cost is a
+  fixed number of calls; the default rule reads attributes through Evennia's cache
+  (free when warm), and a rule without `.many` is asked room by room.
 - `MAPS_ROOM_VISIBILITY` may offer a batch form as its `.many` attribute,
   `many(rooms, viewer) -> {room.pk: True | False | None}` (the contract Evennia Links'
   `room_visibility_many` uses). `None` hides that room.
@@ -42,7 +44,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `MAPS_ROOM_VISIBILITY` callable with a `.many` attribute (such as evennia-building's
   `room_visibility`) is now asked in batch for portal destinations and the rooms inside
   portal cells; a batch that raises, leaves out a room, answers anything but `True`,
-  `False` or `None`, or returns something other than a dict hides every room in it
+  `False` or `None`, or returns something other than a mapping hides every room in it
   (logged). A callable without `.many` is asked room by room: for portal
   destinations no more often than before, but every room inside a portal cell's
   interiors is one call per tile-feed request, so a rule that costs a query per room
