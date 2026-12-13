@@ -520,6 +520,30 @@ class TestFindabilityRecording(EvenniaTest):
         self.assertIsNone(session.findable)
         self.assertIsNone(self._partner(session).findable)
 
+    def test_an_older_social_without_the_batch_helpers_counts_as_absent(self):
+        # Social before 0.12.0 has no findable_among: tracking must go on, with
+        # findability unknown, rather than raise on every pose.
+        from evennia_rptracker import findability
+        from evennia_social import presence
+
+        for name in findability.REQUIRED:
+            with self.subTest(missing=name):
+                RPSession.objects.all().delete()
+                self.tracker._active_sessions.clear()
+                with (
+                    patch.object(findability, "_warned", False),
+                    patch.object(presence, name, None),
+                    self.assertLogs("evennia", "WARNING") as logs,
+                ):
+                    self.assertIsNone(findability.presence())
+                    self._pose(2 + self.tracker.POSE_FLUSH_THRESHOLD)
+                    self.assertIsNone(findability.findable_to([self.char1], None))
+                self.assertEqual(len(logs.records), 1, logs.output)
+                session = self._session()
+                self.assertEqual(session.status, RPSession.Status.ACTIVE)
+                self.assertIsNone(session.findable)
+                self.assertIsNone(self._partner(session).findable)
+
     def test_a_room_change_starts_fresh_flags_and_closes_at_the_last_pose(self):
         self._pose(2)
         self._hide(self.char1)

@@ -35,6 +35,25 @@ _NOW = 1_800_000_000.0
 _NO_PARTNER = object()
 
 
+def _queried_room_policy(room, viewer=None):
+    """A LINKS_ROOM_VISIBILITY policy costing a query per room, as Building's does."""
+    from evennia.objects.models import ObjectDB
+
+    ObjectDB.objects.filter(pk=room.pk).exists()
+    return None
+
+
+def _queried_room_policy_many(rooms, viewer=None):
+    """Its batch form: one query for any number of rooms."""
+    from evennia.objects.models import ObjectDB
+
+    list(ObjectDB.objects.filter(pk__in=[room.pk for room in rooms]).values_list("pk"))
+    return {room.pk: None for room in rooms}
+
+
+_queried_room_policy.many = _queried_room_policy_many
+
+
 class OverlayTestBase(EvenniaTest):
     def setUp(self):
         super().setUp()
@@ -207,6 +226,27 @@ class TestRPNow(OverlayTestBase):
                 with self.subTest(key=key, room=room_id):
                     self.assertIsInstance(room_id, int)
                     self.assertIn(type(value), (bool, int))
+
+    @override_settings(LINKS_ROOM_VISIBILITY="evennia_rptracker.test_maps._queried_room_policy")
+    def test_query_count_is_flat_in_active_room_count(self):
+        # More rooms with RP happening now cost no more, given a room policy
+        # with a batch form (Building's has one).
+        fourth = create.create_object(
+            self.character_typeclass, key="Fourth", location=self.room2, home=self.room2
+        )
+        self.char3.location = self.room2
+        self._posing(self.char1)
+        self._posing(self.char2)
+        counts = []
+        for active in ([self.room1.pk], [self.room1.pk, self.room2.pk]):
+            if len(active) == 2:
+                self._posing(self.char3, self.room2)
+                self._posing(fourth, self.room2)
+            self._provide()  # warm attribute caches
+            with CaptureQueriesContext(connection) as captured:
+                self.assertEqual(self._rp_now(), dict.fromkeys(active, True))
+            counts.append(len(captured))
+        self.assertEqual(counts[0], counts[1], counts)
 
     def test_query_count_is_flat_in_room_count(self):
         self._posing(self.char1)

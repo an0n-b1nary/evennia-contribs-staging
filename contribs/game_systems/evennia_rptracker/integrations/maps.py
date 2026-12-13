@@ -221,7 +221,8 @@ def provide(sender, room_ids, staff, viewer=None, **kwargs):
     Flat in tile count. ``recent_rp_seconds`` is one query. ``rp_now`` reads
     the tracker's in-memory state and makes no query unless a requested
     room has a recent poser; then it makes two (sessions, characters) plus
-    Social's room visibility check once per room with posers. The SVG map
+    Social's room visibility check for all rooms with posers at once (fixed
+    with a batch room policy, as evennia-building's). The SVG map
     and the room panel also run this provider; neither shows these keys.
     """
     room_ids = list(set(room_ids or ()))

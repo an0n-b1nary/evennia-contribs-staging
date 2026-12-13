@@ -287,18 +287,21 @@ unfindable moment makes them False for good, and a False is written at once
 rather than with the next batched flush. Sessions recorded before 0.4.0, or
 while evennia-social was absent, have `None` and never count for players.
 
-**Without evennia-social**, findability is unknown, so players get an empty
-`rp_now` and no `recent_rp_seconds` at all; the map then sizes Recent activity
-by scene counts. Install the `social` extra (`evennia-rptracker[social]`) for
-the presence rules. The app label is fixed at `evennia_social`.
+**Without evennia-social**, or with one older than 0.12.0, findability is
+unknown, so players get an empty `rp_now` and no `recent_rp_seconds` at all; the
+map then sizes Recent activity by scene counts. Room tracking itself carries on.
+An older Social logs one warning per process. Install the `social` extra
+(`evennia-rptracker[social]`) for the presence rules. The app label is fixed at
+`evennia_social`.
 
 **Staff** see every room with two recent posers and every activated room
 session, flagged, private-scene and unrecorded ones included.
 
 **Cost.** `recent_rp_seconds` is one query. `rp_now` reads in-memory state and
 makes no query unless a requested room has a recent poser; then it makes two,
-plus evennia-social's room visibility check once per room with posers. Both are
-flat in tile count. The SVG map and the room panel run the provider too (the
+plus evennia-social's room visibility check, asked about all those rooms at once.
+With a room policy that has a batch form, as evennia-building's does, that check
+costs the same however many rooms are active. Both keys are flat in tile count. The SVG map and the room panel run the provider too (the
 panel for one room), though neither shows these keys.
 
 ---

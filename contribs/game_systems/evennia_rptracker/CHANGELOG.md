@@ -21,7 +21,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   isn't web-readable, `rp_now` counts only characters findable to the viewer, and
   hours count only sessions recorded as findable with a findable partner. Without
   evennia-social players get no tracked roleplay and the map falls back to scene
-  counts. Staff see everything. See the README's "Map overlays" section.
+  counts, and so with an evennia-social older than 0.12.0, which logs one
+  warning while room tracking carries on. Staff see everything. See the README's
+  "Map overlays" section.
 - `RPSession.findable` and `RPSessionPartner.findable` (migration 0004), sampled on
   every pose through evennia-social and sticky once False. Earlier sessions stay
   `None` and never count for players.
