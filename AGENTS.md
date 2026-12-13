@@ -59,6 +59,14 @@ editable (`pip install -e`, in dependency order — see the install loop in
 `example_game/README.md`; `evennia_links` first, `evennia_posing` before
 `evennia_social`).
 
+**Locally, run focused tests:** the smallest test method, class or module
+that exercises the change or reproduces a specific failure. A pull request's
+GitHub Actions run is the full matrix: `scripts/ci_scope.py` selects the
+partner and package-absence profiles, populated upgrades, race suites, sandbox
+gate and live playtest the change touches, and the full suite always runs. The
+broader commands below are for reproducing one CI failure, or for a broader
+local run someone explicitly asked for.
+
 - Lint + anonymity: `pre-commit run --all-files`
 - Contrib suites (mirrors CI):
   `evennia --init /tmp/ci_game && python scripts/ci_install_contribs.py /tmp/ci_game && cd /tmp/ci_game && evennia migrate --noinput && evennia test --settings settings.py <app_label> [<app_label> …]`
@@ -122,14 +130,16 @@ so the feature is visible rather than an empty page; a seam test in
 `world/sandbox/tests.py`; `example_game/README.md` updated; golden DB
 re-snapshotted after `evennia migrate`.
 
-Easy to forget and worth doing every time: **uninstall an optional partner,
-restart, and confirm the feature degrades instead of breaking.** The CI
+Easy to forget and worth doing every time: **make sure CI uninstalls each
+optional partner the change touches and confirms the feature degrades instead
+of breaking.** The CI
 `calendar-partners` job starts fresh environments with calendar present and
 actually absent, then runs real map overlay, route, command-import,
 rendered-page and API seams plus the maps suite under host settings. This
-covers the calendar edge; repeat this check for other optional partners that a
-change touches. See `scripts/ci_run_partner_tests.py` and CONTRIBUTING.md for
-the local recipe. A new CI partner job also needs an entry in `JOBS` in
+covers the calendar edge; other optional partners have profiles of their own,
+and a new optional edge needs both its present and absent profiles in CI. See
+`scripts/ci_run_partner_tests.py`, and CONTRIBUTING.md for the local recipe
+when reproducing a failure. A new CI partner job also needs an entry in `JOBS` in
 `scripts/ci_scope.py`, which picks the jobs a PR runs; `test_ci_scope.py`
 fails until it has one.
 
