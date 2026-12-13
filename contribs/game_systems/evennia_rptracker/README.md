@@ -20,6 +20,8 @@ available for downstream reward systems (XP, lore, etc.).
 | `antigaming.py` | `sweep_rp_sessions()` — pose-spam + manual-end-abuse detection |
 | `commands.py` | `CmdActivity` (+activity) + `CmdRPTrackerStaff` (+rptracker) |
 | `bridges_scenes.py` | Soft-dep listener: creates `RPSessionSceneLink` rows when scenes are active |
+| `integrations/maps.py` | Soft-dep map overlays: `rp_now` and `recent_rp_seconds` for evennia-maps |
+| `findability.py` | The one bridge to evennia-social's presence rules |
 
 ---
 
@@ -158,6 +160,8 @@ Add any of these to `server/conf/settings.py`. All have sensible defaults.
 | `RPTRACKER_SCENE_DISPLAY` | `None` | Dotted path: `(scene_id) → str` |
 | `RPTRACKER_FLAG_REVIEW_HOOK` | `None` | Dotted path: `(title, description) → None`. evennia-jobs ships `evennia_jobs.integrations.staff_review.file_review_job` |
 | `RPTRACKER_SCENES_APP_LABEL` | `"evennia_scenes"` | App label for the optional scenes partner |
+| `RPTRACKER_MAPS_APP_LABEL` | `"evennia_maps"` | App label for the optional maps partner |
+| `RPTRACKER_ACTIVE_NOW_WINDOW` | `900` | Seconds since a pose for "RP happening now" on the map. Read on each map request |
 
 ---
 
@@ -229,6 +233,76 @@ your own way:
 RPTRACKER_SCENE_DISPLAY = "myscenes.display.render_scene_ref"
 # callable: (scene_id: int) -> str, where scene_id is the scene's primary key
 ```
+
+---
+
+## Map overlays (optional)
+
+With evennia-maps installed, the tracker answers two of the live map's tile
+overlays through `collect_tile_overlays`. It connects in `ready()` only when the
+app named by `RPTRACKER_MAPS_APP_LABEL` is installed, and imports neither
+evennia-maps nor evennia-social otherwise. Both overlays carry markers and
+numbers only, never who is posing.
+
+| Key | Value | Feeds |
+|---|---|---|
+| `rp_now` | `{room_id: True}` | The map's **Active now** glow and the "RP happening now" badge |
+| `recent_rp_seconds` | `{room_id: seconds}` over the last 90 days | The map's **Recent activity** layer |
+
+**RP happening now.** A room has roleplay happening now when at least two
+characters there have posed in it within `RPTRACKER_ACTIVE_NOW_WINDOW` seconds
+(default 900), each in an activated session for that room. An open session
+alone isn't enough. A pending session never counts, because it has no row for
+the privacy rules below to check, so a room lights once both characters'
+sessions have activated: about two poses each with the other posing too. The
+value comes from the tracker's in-memory state, so the map's tile API must run
+in the Evennia Server process, as Evennia's own web server does. A web server in
+another process sees no live state, and `rp_now` stays empty.
+
+**Recent activity.** The seconds of roleplay in each room over the last 90
+days, with overlapping sessions counted once (the union of their intervals). A
+session runs from activation to its last pose (`last_activity_at`), not to the
+idle timeout that closed it.
+
+**What players see.** For players (non-staff):
+
+- `rp_now` counts only characters findable to the viewer under evennia-social's
+  presence rules (`presence.findable_among`, with the viewer passed through
+  `presence.web_viewer`, so the same-room exception applies only to a viewer
+  connected in game).
+- Neither key counts a flagged session, or a session linked to a scene that
+  isn't web-readable (`Scene.WEB_READABLE_PRIVACY`, read from the scene's
+  current privacy, so changing a scene's privacy later changes which sessions
+  count). Archived scenes count as not web-readable. A deleted scene's links go
+  with it, so its sessions count as unlinked. Without the scenes app every
+  remaining link counts as not web-readable.
+- `recent_rp_seconds` counts a session only if its owner was findable at every
+  pose and at least one partner was findable every time they were seen.
+
+**Recording findability.** While a session runs, every pose samples whether the
+owner and each active partner can be found by the public (evennia-social's
+`findable_among`, one room check per pose) and stores the result on
+`RPSession.findable` and `RPSessionPartner.findable`. The flags are sticky: one
+unfindable moment makes them False for good, and a False is written at once
+rather than with the next batched flush. Sessions recorded before 0.4.0, or
+while evennia-social was absent, have `None` and never count for players.
+
+**Without evennia-social**, or with one older than 0.12.0, findability is
+unknown, so players get an empty `rp_now` and no `recent_rp_seconds` at all; the
+map then sizes Recent activity by scene counts. Room tracking itself carries on.
+An older Social logs one warning per process. Install the `social` extra
+(`evennia-rptracker[social]`) for the presence rules. The app label is fixed at
+`evennia_social`.
+
+**Staff** see every room with two recent posers and every activated room
+session, flagged, private-scene and unrecorded ones included.
+
+**Cost.** `recent_rp_seconds` is one query. `rp_now` reads in-memory state and
+makes no query unless a requested room has a recent poser; then it makes two,
+plus evennia-social's room visibility check, asked about all those rooms at once.
+With a room policy that has a batch form, as evennia-building's does, that check
+costs the same however many rooms are active. Both keys are flat in tile count. The SVG map and the room panel run the provider too (the
+panel for one room), though neither shows these keys.
 
 ---
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.7.1] - 2026-12-13
+
+### Added
+
+- `visibility.room_visibility_many(rooms, viewer)`, also offered as
+  `room_visibility.many` for Evennia Links' batch room visibility. It gives the same
+  answers as `room_visibility` room by room in a fixed number of queries, so a map
+  overlay asking about many rooms no longer costs three or more queries per room.
+  `access.managed_access_many` is the batch form of `managed_access`; both share one
+  copy of the rules.
+
 ## [0.7.0] - 2026-12-11
 
 ### Breaking

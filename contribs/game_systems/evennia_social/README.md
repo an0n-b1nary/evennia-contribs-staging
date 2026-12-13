@@ -244,6 +244,14 @@ In-game code calls `is_findable(character, viewer)` (location) or
 `is_listed(character, viewer)` (online at all); web code with no in-game viewer
 calls `is_publicly_findable(character)` / `is_publicly_listed(character)`.
 
+Web code that knows the visitor's character passes it through
+`web_viewer(viewer)` first: the same-room exception is for someone who is
+there, so a character that isn't connected in game counts as the public. Code
+that checks many characters at once calls `findable_among(characters, viewer)`,
+which returns the findable characters' pks and asks the room visibility policy
+(`LINKS_ROOM_VISIBILITY`) once per room rather than once per character. The
+map's who's-here overlay and evennia-rptracker's map overlays use both.
+
 `who` lives in the AccountCmdSet. To leave unfindable characters out of it, add this
 contrib's `CmdWho` there; it replaces Evennia's command of the same key:
 

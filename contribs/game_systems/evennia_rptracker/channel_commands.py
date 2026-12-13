@@ -2,7 +2,6 @@
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
 """Evennia 6 channel command with heterogeneous typeclass discovery."""
 
-from django.apps import apps
 from evennia.accounts.bots import Bot
 from evennia.accounts.models import AccountDB
 from evennia.commands.default.comms import CmdChannel
@@ -12,6 +11,7 @@ from evennia.utils.utils import strip_unsafe_input
 
 from evennia_links.command_syntax import StrictSwitchMixin
 from evennia_links.identity import comms_identity, is_visitor, sending_character
+from evennia_rptracker import findability
 
 
 class CmdICChannel(StrictSwitchMixin, CmdChannel):
@@ -78,13 +78,12 @@ class CmdICChannel(StrictSwitchMixin, CmdChannel):
         # Social is optional; its provider owns all presence policy when present.
         # Judge presence from this session's puppet, as Social's who does.
         viewer = self.caller.get_puppet(self.session) or self.caller
-        if apps.is_installed("evennia_social"):
-            from evennia_social.presence import is_listed
-
+        social_presence = findability.presence()
+        if social_presence is not None:
             characters = {
                 character: muting
                 for character, muting in characters.items()
-                if is_listed(character, viewer)
+                if social_presence.is_listed(character, viewer)
             }
 
         names = [

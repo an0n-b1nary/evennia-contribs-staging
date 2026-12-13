@@ -173,6 +173,16 @@ class Command(BaseCommand):
                     channel.delete()
 
         objs = search_tag(SANDBOX_TAG, category=SANDBOX_TAG_CATEGORY)
+        if apps.is_installed("evennia_rptracker"):
+            from evennia_rptracker.models import RPSession
+
+            # Before the objects go: the session's character link is SET_NULL,
+            # so afterwards nothing would find the seeded sessions. Deleting
+            # a session cascades to its partners and scene links.
+            sessions = RPSession.objects.filter(character_id__in=[obj.pk for obj in objs])
+            counts["rp_sessions"] = sessions.count()
+            if not dry_run:
+                sessions.delete()
         if apps.is_installed("evennia_rp_crafting") and not dry_run:
             from django.utils import timezone
 
@@ -375,6 +385,7 @@ class Command(BaseCommand):
             counts.update(seed_building(rooms[content.IC_ENTRY_SLUG]))
         scenes = self._create_scenes(rooms, authors)
         counts["scenes"] = len(scenes)
+        counts["rp_sessions"] = self._seed_rp_sessions(rooms, authors)
         from evennia_plots.activity import suppress_fixture_activity
 
         with suppress_fixture_activity():
@@ -1603,6 +1614,62 @@ class Command(BaseCommand):
                 left_at=started + timedelta(minutes=15)
             )
             made[spec["slug"]] = scene
+        return made
+
+    def _seed_rp_sessions(self, rooms, authors):
+        """Completed, findable RP sessions for the map's Recent activity layer.
+
+        See content.RP_SESSIONS. Written directly rather than through the
+        tracker, which only records live poses. Returns the session count.
+        """
+        from datetime import timedelta
+
+        from django.apps import apps
+
+        if not apps.is_installed("evennia_rptracker"):
+            return 0
+
+        from django.utils import timezone
+
+        from evennia_rptracker.models import RPSession, RPSessionPartner
+
+        now = timezone.now()
+        made = 0
+        for spec in content.RP_SESSIONS:
+            room = rooms[spec["room_slug"]]
+            owner = authors[spec["author_index"]]
+            partner = authors[1 - spec["author_index"]]
+            start = now - timedelta(hours=spec["start_hours_ago"])
+            last_pose = start + timedelta(hours=spec["hours"])
+            session = RPSession.objects.create(
+                character=owner,
+                character_name=owner.key,
+                room=room,
+                room_name=room.key,
+                status=RPSession.Status.COMPLETED,
+                pose_count=12 * spec["hours"],
+                findable=True,
+                xp_awarded=True,
+                xp_week=content.RP_SESSION_XP_WEEK,
+            )
+            RPSessionPartner.objects.create(
+                session=session,
+                partner=partner,
+                partner_name=partner.key,
+                pose_count=12 * spec["hours"],
+                findable=True,
+            )
+            if spec.get("flagged"):
+                session.flag("[Placeholder] A sample flag for staff review.")
+            # started_at is auto_now_add, so the times are set afterwards.
+            RPSession.objects.filter(pk=session.pk).update(
+                started_at=start,
+                activated_at=start,
+                last_activity_at=last_pose,
+                ended_at=last_pose + timedelta(minutes=content.RP_SESSION_IDLE_MINUTES),
+                flagged_at=last_pose if spec.get("flagged") else None,
+            )
+            made += 1
         return made
 
     def _link_overlays(self, regions, entries, events, scenes):

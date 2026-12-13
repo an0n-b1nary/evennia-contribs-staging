@@ -27,6 +27,8 @@ When characters from the same account keep turning up in the same room or channe
 
 Sessions record which accounts took part, so staff can tell when one player's characters are partnering each other. Players can't see that. Keep it within staff, and raise it with the player privately if it needs raising.
 
+With a live map, players see roleplay happening now and recent roleplay hours only from sessions where the characters were findable, outside private scenes, and not flagged. Staff see all of it, flagged sessions included, so the staff map can show activity players don't. Sessions also record whether their characters stayed findable; older sessions have no record and count only on the staff map.
+
 ## What's safe to change
 
 Flag and unflag through the commands, so each change carries a reason and your name. Don't edit sessions in the admin; flags decide XP, and the weekly batch reads them.

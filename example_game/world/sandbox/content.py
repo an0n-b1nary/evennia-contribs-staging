@@ -973,6 +973,32 @@ SCENES = (
 
 SCENES_BY_SLUG = {scene["slug"]: scene for scene in SCENES}
 
+# Tracked roleplay for the map's Recent activity layer, which counts hours of
+# roleplay (the union of session intervals) when evennia_rptracker is
+# installed. Each session belongs to one demonstration speaker
+# (SCENE_SPEAKERS index) with the other as its partner, both recorded as
+# findable. The Archive's two sessions overlap by an hour, so the layer shows
+# 3 hours there, not 4; Market Row has 1. The flagged session in The Overlook
+# shows to staff only. Times are hours before seeding; "idle_minutes" is the
+# idle timeout that closed the session after its last pose, which the layer
+# leaves out.
+RP_SESSIONS = (
+    {"room_slug": "archive", "author_index": 0, "start_hours_ago": 26, "hours": 2},
+    {"room_slug": "archive", "author_index": 1, "start_hours_ago": 25, "hours": 2},
+    {"room_slug": "market", "author_index": 0, "start_hours_ago": 50, "hours": 1},
+    {
+        "room_slug": "overlook",
+        "author_index": 1,
+        "start_hours_ago": 74,
+        "hours": 1,
+        "flagged": True,
+    },
+)
+RP_SESSION_IDLE_MINUTES = 60
+# Seeded sessions are marked as already paid, so the XP batch never pays the
+# demonstration speakers for them.
+RP_SESSION_XP_WEEK = "2026-W01"
+
 PLAQUE_KEY = "brass plaque"
 NPCS = (
     {

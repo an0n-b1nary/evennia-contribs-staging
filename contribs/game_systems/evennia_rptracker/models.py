@@ -149,6 +149,14 @@ class RPSession(models.Model):
         help_text="Denormalized name for the flagging staff member.",
     )
     flagged_at = models.DateTimeField(null=True, blank=True)
+    findable = models.BooleanField(
+        null=True,
+        default=None,
+        help_text=(
+            "Whether the character was findable at every pose of this session; "
+            "None = not recorded (before 0.4.0 or Social absent)."
+        ),
+    )
 
     class Meta:
         ordering = ["-started_at"]  # noqa: RUF012
@@ -302,6 +310,14 @@ class RPSessionPartner(models.Model):
     pose_count = models.PositiveIntegerField(
         default=0,
         help_text="Approximate count of times this partner was detected as active.",
+    )
+    findable = models.BooleanField(
+        null=True,
+        default=None,
+        help_text=(
+            "Whether this partner was findable every time they were seen active in this "
+            "session; None = not recorded (before 0.4.0 or Social absent)."
+        ),
     )
 
     class Meta:

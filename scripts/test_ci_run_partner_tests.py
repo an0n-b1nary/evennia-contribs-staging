@@ -301,5 +301,54 @@ class TestRunnerHosts(unittest.TestCase):
                 self.assertIn("skipped for want of a file-backed database", stderr.getvalue())
 
 
+class TestRPTrackerRunner(unittest.TestCase):
+    """ci_run_rptracker_tests.py: real absence, the right labels, a real count."""
+
+    launch = TestRunnerHosts.launch
+    initialized_game = TestRunnerHosts.initialized_game
+
+    def test_an_importable_partner_named_absent_is_refused(self):
+        import ci_run_rptracker_tests
+
+        with tempfile.TemporaryDirectory() as directory:
+            game = self.initialized_game(directory)
+            with (
+                patch.object(ci_run_rptracker_tests, "find_spec", return_value=object()),
+                contextlib.redirect_stderr(io.StringIO()) as stderr,
+                self.assertRaises(SystemExit),
+            ):
+                ci_run_rptracker_tests.main([str(game), "--absent", "evennia_maps"])
+        self.assertIn("still importable", stderr.getvalue())
+
+    def test_the_fixture_runs_with_the_suite_or_alone_without_the_tracker(self):
+        import ci_run_rptracker_tests
+
+        for argv, labels in (
+            ([], ["ci_rptracker_partner_tests", "evennia_rptracker"]),
+            (["--absent", "evennia_social"], ["ci_rptracker_partner_tests", "evennia_rptracker"]),
+            (["--absent", "evennia_rptracker"], ["ci_rptracker_partner_tests"]),
+        ):
+            with self.subTest(argv=argv), tempfile.TemporaryDirectory() as directory:
+                game = self.initialized_game(directory)
+                commands = self.launch(ci_run_rptracker_tests, [str(game), *argv], game)
+                self.assertEqual(len(commands), 1)
+                self.assertEqual(commands[0][-len(labels) :], labels)
+                self.assertIn("--settings=settings.py", commands[0])
+                self.assertTrue((game / "ci_rptracker_partner_tests.py").is_file())
+
+    def test_a_run_with_no_tests_cannot_pass(self):
+        import ci_run_rptracker_tests
+
+        with tempfile.TemporaryDirectory() as directory:
+            game = self.initialized_game(directory)
+            self.launch(
+                ci_run_rptracker_tests,
+                [str(game)],
+                game,
+                output=lambda command: "Ran 0 tests\nOK\n",
+                expected=1,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

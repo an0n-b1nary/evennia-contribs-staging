@@ -111,6 +111,8 @@ JOBS = {
             "evennia_building",
             "evennia_lore",
             "evennia_social",
+            # The fixture asserts the tracker's rp_now and recent_rp_seconds keys.
+            "evennia_rptracker",
         },
         (
             "scripts/ci_partner_tests.py",
@@ -197,6 +199,11 @@ JOBS = {
     "crafting-independent": (
         {"evennia_rp_crafting", "evennia_rp_resources"},
         ("scripts/ci_run_crafting_core_tests.py",),
+    ),
+    "rptracker-partners": (
+        {"evennia_rptracker", "evennia_maps", "evennia_social", "evennia_scenes"},
+        # The runner copies the fixture module into each host game.
+        ("scripts/ci_run_rptracker_tests.py", "scripts/ci_rptracker_partner_tests.py"),
     ),
     "npc-partners": (
         {

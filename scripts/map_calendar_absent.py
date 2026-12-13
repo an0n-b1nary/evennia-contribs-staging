@@ -82,6 +82,21 @@ Scene.objects.create(title="Recent partner scene", room=hall, status=Scene.Statu
 entry = LoreEntry.objects.create(entry_number=1, title="Partner lore",
                                  status=LoreEntry.Status.PUBLISHED)
 LoreRegionLink.objects.create(entry=entry, region_id=region.pk)
+from django.apps import apps
+if apps.is_installed("evennia_rptracker"):
+    # One tracked hour in the hall, findable throughout, for Recent activity.
+    from datetime import timedelta
+    from evennia_rptracker.models import RPSession, RPSessionPartner
+    partner = create_object(settings.BASE_CHARACTER_TYPECLASS, key="Partner poser", location=hall)
+    session = RPSession.objects.create(character=author, character_name=author.key, room=hall,
+                                       room_name=hall.key, status=RPSession.Status.COMPLETED,
+                                       findable=True)
+    now = timezone.now()
+    RPSession.objects.filter(pk=session.pk).update(
+        activated_at=now - timedelta(hours=2), last_activity_at=now - timedelta(hours=1),
+        ended_at=now - timedelta(minutes=30))
+    RPSessionPartner.objects.create(session=session, partner=partner, partner_name=partner.key,
+                                    findable=True)
 print("SEEDED", plane.pk)
 """
 
@@ -254,15 +269,36 @@ def browse(base, viewer, out):
             observations["layout"] = layout
             overlays = page.locator(".leaflet-control-layers-overlays label").all_inner_texts()
             observations["overlay_controls"] = [text.strip() for text in overlays]
-            assert observations["overlay_controls"] == ["Activity heatmap", "Lore pins", "Hangouts"]
-            for name, selector in (
-                ("Activity heatmap", "path.evennia-maps-heatmap-marker"),
-                ("Lore pins", ".evennia-maps-lore-marker"),
+            assert observations["overlay_controls"] == [
+                "Active now",
+                "Recent activity",
+                "Lore pins",
+                "Hangouts",
+            ]
+            # Recent activity weighs tracked RP hours when the feed has them
+            # (the seed tracks an hour in the hall), else scene counts.
+            heated = sum(
+                1
+                for tile in tiles
+                if (
+                    tile["recent_scene_count"]
+                    if tile["recent_rp_seconds"] is None
+                    else tile["recent_rp_seconds"]
+                )
+            )
+            assert heated >= 1, tiles
+            for name, selector, expected in (
+                ("Recent activity", "path.evennia-maps-heatmap-marker", heated),
+                ("Lore pins", ".evennia-maps-lore-marker", None),
             ):
                 page.locator(".leaflet-control-layers-overlays label", has_text=name).locator(
                     "input"
                 ).check()
-                assert page.locator(f"#evennia-maps-live {selector}").count() >= 1, name
+                count = page.locator(f"#evennia-maps-live {selector}").count()
+                if expected is None:
+                    assert count >= 1, name
+                else:
+                    assert count == expected, (name, count, expected)
             page.screenshot(path=str(out / "live-map-overlays.png"))
 
         def panel():
