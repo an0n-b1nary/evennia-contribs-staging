@@ -23,12 +23,13 @@ from .models import (
     BuildAudit,
     BuildingClock,
     BuildReview,
+    ProjectContributor,
     Property,
     QuietFlag,
 )
 from .request_form import FORM, FORM_KEY
 from .tests import ACK, STOCK_EXIT, managed_in
-from .visibility import room_visibility
+from .visibility import room_visibility, room_visibility_many
 
 
 @override_settings(
@@ -109,6 +110,67 @@ class TestApartments(EvenniaCommandTestMixin, EvenniaTest):
         self.child = self.approve(self.tenant, self.project)
         self.agreement = AttachmentAgreement.objects.get(child=self.child)
         return self.child
+
+    def rooms(self):
+        return [
+            self.room1,
+            self.room2,
+            self.entry.room,
+            self.hall.room,
+            self.bedroom.room,
+            self.child_entry.room,
+        ]
+
+    def assert_batch_matches(self, stage):
+        rooms = self.rooms()
+        for actor in (None, self.char1, self.char2, self.tenant, self.guest):
+            with self.subTest(stage=stage, actor=getattr(actor, "key", None)):
+                self.assertEqual(
+                    room_visibility_many(rooms, actor),
+                    {room.pk: room_visibility(room, actor) for room in rooms},
+                )
+
+    def test_batch_visibility_matches_room_by_room(self):
+        # Every branch of managed_access: unmanaged, draft (owner, contributor,
+        # neither), owned (owner, resident, map guest, override, staff), and
+        # Building unrevealed.
+        self.assert_batch_matches("draft apartment")
+        contributor = ProjectContributor.objects.create(
+            project=self.project,
+            character=self.guest,
+            character_object_id=self.guest.pk,
+            character_name=self.guest.key,
+            state="accepted",
+        )
+        self.assert_batch_matches("draft with a contributor")
+        contributor.delete()
+        child = self.apartment()
+        self.assert_batch_matches("approved apartment")
+        services.set_resident(self.char2, self.parent, self.guest)
+        self.assert_batch_matches("resident")
+        services.set_resident(self.char2, self.parent, self.guest, remove=True)
+        invitation = services.invite(self.tenant, child, self.guest, entry=False, maps=True)
+        services.answer_invitation(self.guest, invitation, accept=True)
+        self.assert_batch_matches("map guest")
+        services.set_override(self.char2, self.hall.room, [self.tenant.pk])
+        self.assert_batch_matches("override")
+        with override_settings(BUILDING_REVEALED=False):
+            self.assert_batch_matches("unrevealed")
+
+    def test_batch_visibility_costs_the_same_for_more_rooms(self):
+        child = self.apartment()
+        invitation = services.invite(self.tenant, child, self.guest, entry=False, maps=True)
+        services.answer_invitation(self.guest, invitation, accept=True)
+        services.set_override(self.char2, self.hall.room, [self.tenant.pk])
+        # The same kinds of room, three versus six of them.
+        few = [self.room1, self.entry.room, self.child_entry.room]
+        counts = []
+        for rooms in (few, self.rooms()):
+            room_visibility_many(rooms, self.guest)  # warm permission caches
+            with CaptureQueriesContext(connection) as captured:
+                room_visibility_many(rooms, self.guest)
+            counts.append(len(captured))
+        self.assertEqual(counts[0], counts[1])
 
     def test_owner_only_exact_consent_and_inspection(self):
         consent = attachments.request_consent(
