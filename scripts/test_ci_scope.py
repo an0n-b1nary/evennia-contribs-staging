@@ -438,10 +438,25 @@ class WorkflowAgreementTests(unittest.TestCase):
         from ci_run_notices_tests import TOPICS_PROFILES
 
         block = workflow_jobs()["notices-topics"]
-        profiles = re.search(r"for profile in (.*); do", block)
-        self.assertIsNotNone(profiles)
-        self.assertCountEqual(profiles.group(1).split(), TOPICS_PROFILES)
-        self.assertIn("--topics-profile", block)
+        profiles = []
+        for name, step in workflow_steps(block):
+            profile = re.search(r"--topics-profile (\S+)", step)
+            if profile is None:
+                continue
+            key = profile.group(1)
+            profiles.append(key)
+            with self.subTest(step=name):
+                packages = re.findall(r"--package (\S+)", step)
+                providers, _ = TOPICS_PROFILES[key]
+                self.assertCountEqual(
+                    packages,
+                    [
+                        "contribs/base_systems/evennia_links",
+                        "contribs/game_systems/evennia_notices",
+                        *(f"contribs/game_systems/evennia_{provider}" for provider in providers),
+                    ],
+                )
+        self.assertCountEqual(profiles, TOPICS_PROFILES)
         self.assertIn("--topics-row-locks", block)
         self.assertIn("image: postgres:", block)
         self.assertIn("fetch-depth: 0", block)

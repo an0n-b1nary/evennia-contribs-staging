@@ -22,6 +22,24 @@ class NoticeRunnerTests(unittest.TestCase):
             ),
         )
 
+    def test_topics_row_lock_profile_migrates_before_starting_evennia(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            game = Path(temporary)
+            (game / "server/conf").mkdir(parents=True)
+            completed = Mock(returncode=0, stdout="Ran 1 test\nOK")
+            with (
+                patch.object(runner, "pip_install_command", return_value=["uv", "pip", "install"]),
+                patch.object(runner.shutil, "which", return_value="evennia"),
+                patch.object(runner.subprocess, "run", return_value=completed) as run,
+            ):
+                self.assertEqual(runner.run_topics_row_locks(game), 0)
+            install, migrate, test = [call.args[0] for call in run.call_args_list]
+            self.assertIn("psycopg[binary]>=3.2,<4", install)
+            self.assertEqual(migrate[1:4], ["-m", "django", "migrate"])
+            self.assertIn("--settings=server.conf.notices_test_settings", migrate)
+            self.assertEqual(test[:2], ["evennia", "test"])
+            self.assertIn("evennia_boards.test_notice_concurrency.BoardsRowLockTests", test)
+
     def test_importable_absent_package_is_rejected_before_running(self):
         with (
             patch.object(runner, "find_spec", return_value=object()),

@@ -33,7 +33,7 @@ EVERY_CONTRIB = None
 
 # Profile name in ci.yml -> sources it exercises, runner and any extra files it
 # reads. The dependency graph covers the packages those sources depend on.
-# notices-sources runs these steps and reads every path listed here.
+# notices-topics runs the Topics step; notices-sources runs the other upgrades.
 NOTICE_UPGRADES = {
     "topics": (
         {

@@ -998,24 +998,85 @@ jobs:
       - uses: astral-sh/setup-uv@v10.3.2
         with:
           version: "0.13.5"
-      - name: Isolated Topics providers and linked partners
+      - name: Topics with Lore
         if: ${{ !cancelled() }}
-        run: |
-          set -e
-          for profile in lore plots calendar regions calendar-scenes calendar-boards plots-scenes plots-boards social; do
-            case "$profile" in
-              regions) providers=(lore regions) ;;
-              social) providers=(lore posing social) ;;
-              *) IFS=- read -ra providers <<< "$profile" ;;
-            esac
-            packages=(--package contribs/base_systems/evennia_links
-                      --package contribs/game_systems/evennia_notices)
-            for provider in "${providers[@]}"; do
-              packages+=(--package "contribs/game_systems/evennia_$provider")
-            done
-            python scripts/ci_profile.py "${packages[@]}" -- \
-              python scripts/ci_run_notices_tests.py '{game}' --topics-profile "$profile"
-          done
+        run: >-
+          python scripts/ci_profile.py
+          --package contribs/base_systems/evennia_links
+          --package contribs/game_systems/evennia_notices
+          --package contribs/game_systems/evennia_lore --
+          python scripts/ci_run_notices_tests.py {game} --topics-profile lore
+      - name: Topics with Plots
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py
+          --package contribs/base_systems/evennia_links
+          --package contribs/game_systems/evennia_notices
+          --package contribs/game_systems/evennia_plots --
+          python scripts/ci_run_notices_tests.py {game} --topics-profile plots
+      - name: Topics with Calendar
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py
+          --package contribs/base_systems/evennia_links
+          --package contribs/game_systems/evennia_notices
+          --package contribs/game_systems/evennia_calendar --
+          python scripts/ci_run_notices_tests.py {game} --topics-profile calendar
+      - name: Topics with regions and Lore
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py
+          --package contribs/base_systems/evennia_links
+          --package contribs/game_systems/evennia_notices
+          --package contribs/game_systems/evennia_lore
+          --package contribs/game_systems/evennia_regions --
+          python scripts/ci_run_notices_tests.py {game} --topics-profile regions
+      - name: Topics with Calendar and Scenes
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py
+          --package contribs/base_systems/evennia_links
+          --package contribs/game_systems/evennia_notices
+          --package contribs/game_systems/evennia_calendar
+          --package contribs/game_systems/evennia_scenes --
+          python scripts/ci_run_notices_tests.py {game} --topics-profile calendar-scenes
+      - name: Topics with Calendar and Boards
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py
+          --package contribs/base_systems/evennia_links
+          --package contribs/game_systems/evennia_notices
+          --package contribs/game_systems/evennia_calendar
+          --package contribs/game_systems/evennia_boards --
+          python scripts/ci_run_notices_tests.py {game} --topics-profile calendar-boards
+      - name: Topics with Plots and Scenes
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py
+          --package contribs/base_systems/evennia_links
+          --package contribs/game_systems/evennia_notices
+          --package contribs/game_systems/evennia_plots
+          --package contribs/game_systems/evennia_scenes --
+          python scripts/ci_run_notices_tests.py {game} --topics-profile plots-scenes
+      - name: Topics with Plots and Boards
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py
+          --package contribs/base_systems/evennia_links
+          --package contribs/game_systems/evennia_notices
+          --package contribs/game_systems/evennia_plots
+          --package contribs/game_systems/evennia_boards --
+          python scripts/ci_run_notices_tests.py {game} --topics-profile plots-boards
+      - name: Topics with Social and Lore
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py
+          --package contribs/base_systems/evennia_links
+          --package contribs/game_systems/evennia_notices
+          --package contribs/game_systems/evennia_lore
+          --package contribs/game_systems/evennia_posing
+          --package contribs/game_systems/evennia_social --
+          python scripts/ci_run_notices_tests.py {game} --topics-profile social
       - name: Compound Boards writer against a contending Inbox reader
         if: ${{ !cancelled() }}
         env:

@@ -359,7 +359,7 @@ class LoreEntry(AbstractArchived):
                 )
                 try:
                     with transaction.atomic(using=using):
-                        entry = cls.objects.using(using).create(
+                        entry = cls.objects.db_manager(using).create(
                             entry_number=current_max + 1,
                             title=title,
                             body=body,

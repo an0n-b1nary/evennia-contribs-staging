@@ -427,6 +427,22 @@ def run_topics_row_locks(game):
         "}}\n"
         "PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']\n" + LINKS_TEST_RUNNER
     )
+    # Evennia initializes against the base database before Django creates the
+    # test database. PostgreSQL reports a missing ServerConfig table at startup.
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "django",
+            "migrate",
+            "--settings=server.conf.notices_test_settings",
+            "--noinput",
+            "--verbosity=0",
+        ],
+        cwd=game,
+        check=True,
+        stdin=subprocess.DEVNULL,
+    )
     return run_suite(
         game,
         ["evennia_boards.test_notice_concurrency.BoardsRowLockTests"],
