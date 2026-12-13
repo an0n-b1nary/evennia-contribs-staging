@@ -920,7 +920,7 @@ class TopicRepairTests(EvenniaTest):
         change_follow(self.context, make_topic("tag", tag.name).key)
         entry = LoreEntry.create_entry("Audience snapshot", self.char2)
         roster_states = [
-            {self.char1.pk: {self.account.pk}},
+            {self.char1.pk: {self.account.pk, self.account2.pk}},
             {self.char1.pk: {self.account.pk}},
             {self.char1.pk: {self.account.pk, self.account2.pk}},
         ]
@@ -949,15 +949,15 @@ class TopicRepairTests(EvenniaTest):
         tag = LoreTag.objects.create(name="Stable topic key", is_major=True)
         entry = LoreEntry.create_entry("Rename witness", self.char2)
         entry.tags.add(tag)
-        TopicFollow.objects.create(character=self.char1, namespace="tag", name="Renamed topic key")
+        target = make_topic("tag", "Renamed topic key").key.name
+        TopicFollow.objects.create(character=self.char1, namespace="tag", name=target)
         tag.name = "Renamed topic key"
         with self.captureOnCommitCallbacks(execute=False):
             tag.save()
         self.assertFalse(TopicOutbox.objects.exists())
 
-        TopicFollow.objects.create(
-            character=self.char1, namespace="tag", name="Renamed through queryset"
-        )
+        queryset_target = make_topic("tag", "Renamed through queryset").key.name
+        TopicFollow.objects.create(character=self.char1, namespace="tag", name=queryset_target)
         with self.captureOnCommitCallbacks(execute=False):
             LoreTag.objects.filter(pk=tag.pk).update(name="Renamed through queryset")
         tag.refresh_from_db()
@@ -969,15 +969,75 @@ class TopicRepairTests(EvenniaTest):
 
             region = Region.create_region("Stable region key", self.char2)
             LoreRegionLink.create_link(entry, region.pk, linked_by=self.char2)
-            TopicFollow.objects.create(
-                character=self.char1, namespace="region", name="Renamed region key"
-            )
+            region_target = make_topic("region", "Renamed region key").key.name
+            TopicFollow.objects.create(character=self.char1, namespace="region", name=region_target)
             region.name = "Renamed region key"
             with self.captureOnCommitCallbacks(execute=False):
                 region.save(update_fields=["name"])
             region.refresh_from_db()
             self.assertEqual(region.name, "Renamed region key")
             self.assertFalse(TopicOutbox.objects.exists())
+
+    def test_renamed_first_qualifications_still_stage_topic_activity(self):
+        self.require("lore", "regions")
+        from evennia_lore.models import LoreEntry, LoreRegionLink, LoreTag
+        from evennia_notices.models import TopicFollow
+        from evennia_regions.models import Region
+
+        entry = LoreEntry.create_entry("First qualify after rename", self.char2)
+        minor = LoreTag.objects.create(name="Minor source", is_major=False)
+        entry.tags.add(minor)
+        promoted_target = make_topic("tag", "Promoted source").key.name
+        TopicFollow.objects.create(
+            character=self.char1,
+            namespace="tag",
+            name=promoted_target,
+        )
+        minor.name = "Promoted source"
+        minor.is_major = True
+        with self.captureOnCommitCallbacks(execute=False):
+            minor.save(update_fields=["name", "is_major"])
+
+        tag_outbox = TopicOutbox.objects.get()
+        self.assertEqual(tag_outbox.paths.get().witness["topic"]["name"], promoted_target)
+
+        archived = Region.create_region("Archived source", self.char2)
+        archived.is_archived = True
+        archived.save(update_fields=["is_archived"])
+        LoreRegionLink.create_link(entry, archived.pk, linked_by=self.char2)
+        restored_target = make_topic("region", "Restored source").key.name
+        TopicFollow.objects.create(
+            character=self.char1,
+            namespace="region",
+            name=restored_target,
+        )
+        archived.name = "Restored source"
+        archived.is_archived = False
+        with self.captureOnCommitCallbacks(execute=False):
+            archived.save(update_fields=["name", "is_archived"])
+
+        region_outbox = TopicOutbox.objects.order_by("pk").last()
+        self.assertEqual(region_outbox.paths.get().witness["topic"]["name"], restored_target)
+
+    def test_calendar_tag_rename_skips_capture_without_major_field(self):
+        self.require("calendar")
+        from django.utils import timezone
+
+        from evennia_calendar.models import CalendarEvent, EventTag
+        from evennia_notices.models import TopicFollow
+
+        tag = EventTag.objects.create(name="Original calendar tag")
+        event = CalendarEvent.create_event(self.char2, "Tagged calendar event", timezone.now())
+        event.tags.add(tag)
+        target = make_topic("tag", "Renamed calendar tag").key.name
+        TopicFollow.objects.create(character=self.char1, namespace="tag", name=target)
+        tag.name = "Renamed calendar tag"
+        with self.captureOnCommitCallbacks(execute=False):
+            tag.save()
+
+        tag.refresh_from_db()
+        self.assertEqual(tag.name, "Renamed calendar tag")
+        self.assertFalse(TopicOutbox.objects.exists())
 
     def test_managed_plot_render_rejects_a_retargeted_link_after_evaluation(self):
         self.require("plots", "scenes")

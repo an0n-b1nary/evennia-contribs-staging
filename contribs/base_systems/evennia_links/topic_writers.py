@@ -49,21 +49,31 @@ def _write(using, snapshot, operation, around=None, skip_capture=None):
         return result
 
 
-def changed_name(instance, using, kwargs):
-    """Identify a canonical-name rename under the producer ingress lock."""
+def changed_name(instance, using, kwargs, *, qualification_field=None, qualified_value=True):
+    """Identify a rename that should skip capture, except on first qualification."""
     touched = kwargs.get("update_fields")
     if touched is not None and "name" not in touched:
         return False
     if not instance.pk:
         return False
+    fields = ["name"]
+    if qualification_field:
+        fields.append(qualification_field)
     previous = (
-        type(instance)
-        ._base_manager.using(using)
-        .filter(pk=instance.pk)
-        .values_list("name", flat=True)
-        .first()
+        type(instance)._base_manager.using(using).filter(pk=instance.pk).values(*fields).first()
     )
-    return previous is not None and previous != instance.name
+    if not previous or previous["name"] == instance.name:
+        return False
+    if qualification_field:
+        old_qualified = previous[qualification_field] == qualified_value
+        new_value = (
+            getattr(instance, qualification_field)
+            if touched is None or qualification_field in touched
+            else previous[qualification_field]
+        )
+        if not old_qualified and new_value == qualified_value:
+            return False
+    return True
 
 
 def guard_save(model, capture, *, fields=(), guard=None, skip_capture=None):

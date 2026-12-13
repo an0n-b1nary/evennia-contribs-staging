@@ -36,13 +36,24 @@ class TagTopicProvider:
     def register(self):
         register_provider(self.model, self)
         guard_save(self.model, self.capture, fields=self.watched)
+        skip_tag_rename = changed_name
+        if "is_major" in self.major_filter:
+
+            def skip_tag_rename(instance, using, kwargs):
+                return changed_name(
+                    instance,
+                    using,
+                    kwargs,
+                    qualification_field="is_major",
+                )
+
         guard_save(
             self.tag_model,
             lambda using, ids: self.capture(
                 using, self.items(using).filter(tags__in=ids).values_list("pk", flat=True)
             ),
             fields=("is_major",),
-            skip_capture=changed_name,
+            skip_capture=skip_tag_rename,
         )
         guard_tags(self.model, self)
 

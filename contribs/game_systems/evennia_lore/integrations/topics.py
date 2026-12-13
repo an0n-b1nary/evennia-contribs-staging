@@ -38,7 +38,13 @@ class LoreTopics(TagTopicProvider):
                 region,
                 self.capture_regions,
                 fields=("is_archived",),
-                skip_capture=changed_name,
+                skip_capture=lambda instance, using, kwargs: changed_name(
+                    instance,
+                    using,
+                    kwargs,
+                    qualification_field="is_archived",
+                    qualified_value=False,
+                ),
             )
 
     def items(self, using):
