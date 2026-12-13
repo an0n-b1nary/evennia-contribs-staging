@@ -925,6 +925,66 @@ jobs:
           python scripts/ci_run_notices_tests.py {game} --absent evennia_social
           --coverage "$NOTICE_TEST_COVERAGE"
 
+  notices-topics:
+    needs: scope
+    if: contains(fromJSON(needs.scope.outputs.jobs), 'notices-topics')
+    runs-on: ubuntu-latest
+    # Isolated Topics profiles and the PostgreSQL contention case run apart
+    # from the populated upgrades so neither extends the upgrade critical path.
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: topics_ci
+          POSTGRES_USER: topics_ci
+          POSTGRES_PASSWORD: topics_ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v10.3.2
+        with:
+          version: "0.13.5"
+      - name: Isolated Topics providers and linked partners
+        if: ${{ !cancelled() }}
+        run: |
+          set -e
+          for profile in lore plots calendar regions calendar-scenes calendar-boards plots-scenes plots-boards social; do
+            case "$profile" in
+              regions) providers=(lore regions) ;;
+              social) providers=(lore posing social) ;;
+              *) IFS=- read -ra providers <<< "$profile" ;;
+            esac
+            packages=(--package contribs/base_systems/evennia_links
+                      --package contribs/game_systems/evennia_notices)
+            for provider in "${providers[@]}"; do
+              packages+=(--package "contribs/game_systems/evennia_$provider")
+            done
+            python scripts/ci_profile.py "${packages[@]}" -- \
+              python scripts/ci_run_notices_tests.py '{game}' --topics-profile "$profile"
+          done
+      - name: Compound Boards writer against a contending Inbox reader
+        if: ${{ !cancelled() }}
+        env:
+          TOPICS_POSTGRES_PORT: ${{ job.services.postgres.ports[5432] }}
+          TOPICS_POSTGRES_PASSWORD: topics_ci
+        run: >-
+          python scripts/ci_profile.py
+          --package contribs/base_systems/evennia_links
+          --package contribs/game_systems/evennia_notices
+          --package contribs/game_systems/evennia_boards
+          --package contribs/game_systems/evennia_plots --
+          python scripts/ci_run_notices_tests.py {game} --topics-row-locks
+
   notices-sources:
     needs: scope
     if: contains(fromJSON(needs.scope.outputs.jobs), 'notices-sources')
@@ -1025,19 +1085,6 @@ jobs:
           --package contribs/game_systems/evennia_notices
           --package contribs/game_systems/evennia_rp_resources --
           python scripts/ci_run_resources_tests.py {game} --absent evennia_plots
-      - name: Minimal Topics provider profiles
-        if: ${{ !cancelled() }}
-        run: |
-          for profile in lore plots calendar regions; do
-            packages=(--package contribs/base_systems/evennia_links
-                      --package contribs/game_systems/evennia_notices)
-            if [[ "$profile" == regions ]]; then
-              packages+=(--package contribs/game_systems/evennia_lore)
-            fi
-            python scripts/ci_profile.py "${packages[@]}" \
-              --package "contribs/game_systems/evennia_$profile" -- \
-              python scripts/ci_run_notices_tests.py '{game}' --topics-profile "$profile"
-          done
       - name: Populated Topics upgrade and Inbox removal
         if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.notice_upgrades), 'topics') }}
         run: >-

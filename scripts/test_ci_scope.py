@@ -141,9 +141,11 @@ class SelectJobsTests(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 self.assertEqual(self.select(path), ["notices-sources", "resources-partners"])
-        for path in ("scripts/ci_run_notices_tests.py", "scripts/ci_notices_partner_tests.py"):
+        for path in scope.NOTICE_TEST_INPUTS:
             with self.subTest(path=path):
-                self.assertEqual(self.select(path), ["notices-partners", "notices-sources"])
+                self.assertEqual(
+                    self.select(path), ["notices-topics", "notices-partners", "notices-sources"]
+                )
         self.assertEqual(
             self.select("scripts/ci_run_notices_upgrade.py"),
             ["notices-sources", "economy-partners"],
@@ -175,6 +177,7 @@ class SelectJobsTests(unittest.TestCase):
         self.assertEqual(
             self.select("contribs/game_systems/evennia_boards/tests.py"),
             [
+                "notices-topics",
                 "notices-partners",
                 "notices-sources",
                 "sandbox",
@@ -384,7 +387,6 @@ class WorkflowAgreementTests(unittest.TestCase):
                 "Minimal independent Plots source",
                 "Minimal independent XP source",
                 "Resources Inbox with Plots physically absent",
-                "Minimal Topics provider profiles",
             ],
         )
         for index, (name, step) in enumerate(steps):
@@ -395,6 +397,17 @@ class WorkflowAgreementTests(unittest.TestCase):
         # Only the upgrades archive base commits and need the full history.
         self.assertIn("fetch-depth: 0", block)
         self.assertNotIn("fetch-depth", jobs["notices-partners"])
+
+    def test_topics_job_runs_every_isolated_profile_and_real_row_locks(self):
+        from ci_run_notices_tests import TOPICS_PROFILES
+
+        block = workflow_jobs()["notices-topics"]
+        profiles = re.search(r"for profile in (.*); do", block)
+        self.assertIsNotNone(profiles)
+        self.assertCountEqual(profiles.group(1).split(), TOPICS_PROFILES)
+        self.assertIn("--topics-profile", block)
+        self.assertIn("--topics-row-locks", block)
+        self.assertIn("image: postgres:", block)
 
     def test_grouped_profiles_run_in_exactly_one_group(self):
         # building-partners and economy-partners split their profiles into

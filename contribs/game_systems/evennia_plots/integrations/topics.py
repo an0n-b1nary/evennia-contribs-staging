@@ -66,6 +66,7 @@ def register():
         "thread_id",
         lambda: partner_model("PLOTS_SCENES_APP_LABEL", "evennia_scenes", "Scene"),
         "scene_id",
+        visibility_relations=("participants",),
     ).register(bridge_guard=_lock_bridge_parents)
     LinkedTopicProvider(
         provider,
@@ -73,6 +74,7 @@ def register():
         "thread_id",
         lambda: partner_model("PLOTS_BOARDS_APP_LABEL", "evennia_boards", "Post"),
         "post_id",
+        visibility_relations=("board", "author", "parent_post"),
     ).register(bridge_guard=_lock_bridge_parents)
 
 
@@ -109,24 +111,24 @@ def record_link_witness(activity, paths, using):
     )
 
 
-def link_witness_status(activity, using):
+def checked_link_subject(activity, using):
     from evennia_plots.models import TopicLinkWitness
 
     if not storage_ready(using):
-        return "defer"
+        return "defer", None
     witness = TopicLinkWitness.objects.using(using).filter(activity=activity).first()
     if (
         witness is None
         or not isinstance(witness.actor_ids, dict)
         or witness.actor_ids.get("activity") != activity.actor_ids
     ):
-        return "invalid"
+        return "invalid", None
     for link_provider in provider.links:
         if link_provider.key != witness.bridge:
             continue
         subject = link_provider.subject_model()
         if not link_provider.available(using) or subject._meta.label_lower != witness.subject:
-            return "defer"
+            return "defer", None
         link = (
             link_provider.bridge.objects.using(using)
             .filter(
@@ -140,20 +142,18 @@ def link_witness_status(activity, using):
             .first()
         )
         if link is None or link.created_by_id != witness.actor_ids.get("linker"):
-            return "invalid"
+            return "invalid", None
         item = (
             subject._base_manager.using(using)
             .filter(pk=witness.subject_id, created_at=witness.subject_created_at)
             .first()
         )
         authors = subject_authors(item) if item else None
-        return (
-            "visible"
-            if authors is not None and list(authors) == witness.actor_ids.get("subject")
-            else "invalid"
-        )
+        if authors is not None and list(authors) == witness.actor_ids.get("subject"):
+            return "visible", item
+        return "invalid", None
 
-    return "defer"
+    return "defer", None
 
 
 def storage_ready(using):

@@ -151,6 +151,7 @@ def worker(game, phase):
         return
     if phase == "absent":
         from evennia_plots.notices import _safe_route
+        from evennia_social import ignore
 
         assert find_spec("evennia_notices") is None
         pending = PlotNoticeReceipt.objects.get(pk=state["pending"])
@@ -160,7 +161,11 @@ def worker(game, phase):
         pending.refresh_from_db()
         assert pending.state == pending.State.MANAGED_FALLBACK_DELIVERED
         session.msg.assert_called_once()
-        print("Managed native fallback delivered once with Inbox physically absent")
+        ignore.set_entry(account, author)
+        ignore.remove_entry(account, author)
+        retained = PlotNoticeReceipt.objects.get(pk=state["ignore_history"])
+        assert account.pk in retained.suppressed_accounts
+        print("Inbox absence preserved managed Ignore history and delivered native fallback once")
         return
 
     from evennia_links.topics import make_topic
@@ -186,6 +191,23 @@ def worker(game, phase):
         change_follow(NoticeContext(account, viewer), make_topic("tag", "Harbor").key)
         drain(viewer)
         assert not TopicItemReceipt.objects.exists()
+        from evennia_notices.services import project
+
+        scene = Scene.objects.create(title="Managed Ignore history", creator=author)
+        history_link, _ = ScenePlotLink.create_link(scene, plot, linked_by=author)
+        drain(viewer)
+        history = PlotNoticeReceipt.objects.get(
+            character=viewer, activity__subject_id=history_link.pk, state="managed_inbox"
+        )
+        assert any(
+            event.event_id == history.event_key
+            for item in project(context, source="plots")
+            for event in item.events
+        )
+        state["ignore_history"] = history.pk
+        state["item_claims"] = list(
+            TopicItemReceipt.objects.order_by("pk").values_list("pk", flat=True)
+        )
         scene = Scene.objects.create(title="New mixed occurrence", creator=author)
         with patch("evennia_notices.topics._dispatch"):
             ScenePlotLink.create_link(scene, plot, linked_by=author)
@@ -198,7 +220,9 @@ def worker(game, phase):
         drain(viewer)
         drain(viewer)
         assert not TopicOutbox.objects.filter(settled_at__isnull=True).exists()
-        assert not TopicItemReceipt.objects.exists()
+        assert state["item_claims"] == list(
+            TopicItemReceipt.objects.order_by("pk").values_list("pk", flat=True)
+        )
         receipts = DeliveryReceipt.objects.filter(event_id=pending.event_key, source="plots")
         assert not receipts.filter(recipient__character=viewer).exists()
         assert receipts.filter(recipient__character=author, disposition="retained").count() == 1
@@ -212,7 +236,14 @@ def worker(game, phase):
         print("Restored Inbox without replaying the native send or changing prior receipts")
 
         from evennia_links.characters import account_ids
-        from evennia_notices.services import set_preference
+        from evennia_notices.services import project, set_preference
+
+        history = PlotNoticeReceipt.objects.get(pk=state["ignore_history"])
+        assert not any(
+            event.event_id == history.event_key
+            for item in project(context, source="plots")
+            for event in item.events
+        )
 
         author_account = AccountDB.objects.get(pk=account_ids(author)[0])
         author_account.characters.add(viewer)

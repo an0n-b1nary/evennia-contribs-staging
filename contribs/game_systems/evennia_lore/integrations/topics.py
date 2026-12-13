@@ -42,7 +42,7 @@ class LoreTopics(TagTopicProvider):
     def catalog(self, sender, using, **kwargs):
         result = super().catalog(sender, using, **kwargs)
         region = region_model()
-        if region is not None and topic_models_colocated(using, region):
+        if region is not None and topic_models_colocated(using, region, LoreEntry, LoreRegionLink):
             names = (
                 region.objects.using(using).filter(is_archived=False).values_list("name", flat=True)
             )

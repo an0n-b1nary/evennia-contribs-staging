@@ -130,7 +130,7 @@ def subject_value(
     return None
 
 
-def _subject_key(item):
+def activity_subject_key(item):
     return item.kind, item.plot_id, item.thread_id, item.subject_id, item.subject_app
 
 
@@ -164,7 +164,7 @@ def load_activity_subjects(items, using=None):
                 else:
                     matches = link.thread_id == item.plot_id
                 if matches:
-                    objects[_subject_key(item)] = link.entry
+                    objects[activity_subject_key(item)] = link.entry
             continue
         legacy, story, field, name, partner = _LINKS[kind]
         model = _model(partner, name)
@@ -184,14 +184,14 @@ def load_activity_subjects(items, using=None):
                 link.story_thread_id == item.thread_id if scoped else link.thread_id == item.plot_id
             )
             if matches and (subject := subjects_by_id.get(getattr(link, field))) is not None:
-                objects[_subject_key(item)] = subject
+                objects[activity_subject_key(item)] = subject
     return objects
 
 
 def activity_subject(item, character, *, account=None, subjects=None):
     if subjects is None:
         subjects = load_activity_subjects((item,))
-    subject = subjects.get(_subject_key(item))
+    subject = subjects.get(activity_subject_key(item))
     if subject is None:
         return None
     # Fanout without resolved account ownership checks canonical board existence.

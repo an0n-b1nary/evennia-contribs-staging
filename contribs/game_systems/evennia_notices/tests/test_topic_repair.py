@@ -439,3 +439,38 @@ class TopicRepairTests(EvenniaTest):
         self.assertIn(self.account.pk, plot_row.suppressed_accounts)
         with override_settings(LINKS_NOTICE_SOURCES=REGISTRY):
             self.assertFalse(project(self.context, source="plots"))
+
+    def test_managed_plot_render_rejects_a_retargeted_link_after_evaluation(self):
+        self.require("plots", "scenes")
+        from evennia_plots.follows import change_follow as follow_plot
+        from evennia_plots.integrations import notices
+        from evennia_plots.models import PlotNoticeReceipt, PlotTag, PlotThread, ScenePlotLink
+        from evennia_scenes.models import Scene
+
+        plot = PlotThread.create_thread("Exact managed link", self.char2)
+        plot.activate()
+        follow_plot(plot, self.char1)
+        tag = PlotTag.objects.create(name="Exact link", is_major=True)
+        plot.tags.add(tag)
+        change_follow(self.context, make_topic("tag", tag.name).key)
+        scene = Scene.objects.create(title="Original managed scene", creator=self.char2)
+        link, _ = ScenePlotLink.create_link(scene, plot, linked_by=self.char2)
+        drain(self.char1)
+        row = PlotNoticeReceipt.objects.get(character=self.char1, state="managed_inbox")
+        event = notices.stored_event(row)
+        source = notices.PlotNoticeSource()
+        self.assertIsNotNone(source.render([event], self.context))
+        replacement = Scene.objects.create(title="Reassigned scene", creator=self.char2)
+        original_evaluate = notices.evaluate
+
+        def retarget(*args):
+            outcomes = original_evaluate(*args)
+            self.assertEqual(outcomes[event.event_id].status, "visible")
+            ScenePlotLink.objects.filter(pk=link.pk).update(scene_id=replacement.pk)
+            return outcomes
+
+        with (
+            patch.object(notices, "evaluate", side_effect=retarget),
+            self.assertRaisesRegex(ValueError, "No current plot notice"),
+        ):
+            source.render([event], self.context)

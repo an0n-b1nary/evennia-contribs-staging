@@ -133,7 +133,17 @@ class TagTopicProvider:
 class LinkedTopicProvider:
     """A direct edge from one tagged parent to a separately owned subject."""
 
-    def __init__(self, parent, bridge, parent_field, subject_model, subject_field, *, enabled=None):
+    def __init__(
+        self,
+        parent,
+        bridge,
+        parent_field,
+        subject_model,
+        subject_field,
+        *,
+        enabled=None,
+        visibility_relations=(),
+    ):
         self.parent = parent
         self.bridge = bridge
         self.parent_field = parent_field
@@ -143,6 +153,15 @@ class LinkedTopicProvider:
         self.key = bridge._meta.label_lower
         self.parent_model = parent.model
         self.model = subject_model()
+        self.visibility_models = (
+            tuple(
+                field.related_model
+                for field in self.model._meta.get_fields()
+                if field.name in visibility_relations and field.related_model is not None
+            )
+            if self.model is not None
+            else ()
+        )
 
     def register(self, *, bridge_guard=None):
         from .topics import resolve_evidence, subject_transitions
@@ -170,7 +189,7 @@ class LinkedTopicProvider:
             and self.model is not None
             and self.subject_model() is self.model
             and self.parent.available(using)
-            and topic_models_colocated(using, self.bridge, self.model)
+            and topic_models_colocated(using, self.bridge, self.model, *self.visibility_models)
         )
 
     def capture_links(self, using, ids):

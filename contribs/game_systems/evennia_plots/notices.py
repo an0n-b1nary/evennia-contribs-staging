@@ -35,7 +35,14 @@ from evennia_links.notices import (
     transfer,
 )
 
-from .integrations.notices import SOURCE, PlotNoticeSource, Witnesses, event_for, event_key
+from .integrations.notices import (
+    MANAGED_STATES,
+    SOURCE,
+    PlotNoticeSource,
+    Witnesses,
+    event_for,
+    event_key,
+)
 from .models import PlotNoticeReceipt
 
 State = PlotNoticeReceipt.State
@@ -311,14 +318,11 @@ def _route(row_id, character, *, fresh=False, context=None):
             or (apps.is_installed("evennia_notices") and getattr(settings, "NOTICES_ENABLED", True))
         ):
             return
-        if managed:
-            from .integrations.topics import link_witness_status
-
-            if link_witness_status(row.activity, row._state.db) != "visible":
-                return
         row.last_attempt = timezone.now()
         witnesses = Witnesses([row])
         status = witnesses.status(row)
+        if managed and status == "defer":
+            return
         policies = _snapshot(row, accounts, witnesses) if status == "visible" else {}
         if status == "invalid" or (
             policies and all(value == "suppress" for value in policies.values())
@@ -448,11 +452,6 @@ def _write_policy(row, context, mode):
     current = _current_claim(row, mode)
     if current is None:
         return "invalid", None
-    if current.state == State.MANAGED_ATTEMPTING:
-        from .integrations.topics import link_witness_status
-
-        if link_witness_status(current.activity, current._state.db) != "visible":
-            return ("defer", None)
     context.account.attributes.reset_cache()
     witnesses = Witnesses([current])
     status = witnesses.status(current, account=context.account)
@@ -470,17 +469,13 @@ def _write_boundary(row, context, mode):
     current = _current_claim(row, mode)
     if current is None:
         return "invalid"
-    if current.state == State.MANAGED_ATTEMPTING:
-        from .integrations.topics import link_witness_status
-
-        if link_witness_status(current.activity, current._state.db) != "visible":
-            return "defer"
-    status = Witnesses([current]).status(current, account=context.account)
+    witnesses = Witnesses([current])
+    status = witnesses.status(current, account=context.account)
     if status != "visible":
         return status
     if not _same_connection(context, mode):
         return "defer"
-    policy = _policy(current, context.account, Witnesses([current]))
+    policy = _policy(current, context.account, witnesses)
     if policy == "suppress" and row.kind == PlotNoticeReceipt.Kind.FOLLOW:
         _sqlite_retry(lambda: _remember_follow_denial(current, context.account, mode))
     return policy
@@ -583,12 +578,9 @@ def _snapshot_ignore(sender, viewer, kind=None, **kwargs):
         AccountDB.objects.using(viewer._state.db).filter(pk=viewer.pk)
     )
     character_ids = {character.pk for _, roster in account_roster for character in roster}
-    states = [State.PENDING, State.ATTEMPTING]
-    if _backend() == "standalone" and (
-        not apps.is_installed("evennia_notices") or not getattr(settings, "NOTICES_ENABLED", True)
-    ):
-        states.extend((State.MANAGED_PENDING, State.MANAGED_ATTEMPTING))
-    _snapshot_receipts(viewer, character_ids, states)
+    _snapshot_receipts(viewer, character_ids, (State.PENDING, State.ATTEMPTING))
+    if not apps.is_installed("evennia_notices"):
+        _snapshot_receipts(viewer, character_ids, MANAGED_STATES, managed=True)
 
 
 def snapshot_managed_ignore(sender, viewer, character_id, **kwargs):
@@ -599,7 +591,7 @@ def snapshot_managed_ignore(sender, viewer, character_id, **kwargs):
     _snapshot_receipts(
         viewer,
         (character_id,),
-        (State.MANAGED_PENDING, State.MANAGED_ATTEMPTING, State.MANAGED_INBOX),
+        MANAGED_STATES,
         managed=True,
     )
     return True
@@ -612,7 +604,7 @@ def _snapshot_receipts(viewer, character_ids, states, *, managed=False):
         .filter(character_id__in=character_ids, state__in=states)
         .order_by("pk")
     )
-    witnesses = Witnesses(rows)
+    witnesses = Witnesses(rows, actors_only=managed)
     cache = {}
     changed = []
     for row in rows:

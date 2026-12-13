@@ -131,6 +131,7 @@ def main(argv=None):
         help="suite for the three full-host profiles",
     )
     selection.add_argument("--topics-profile", choices=TOPICS_PROFILES)
+    selection.add_argument("--topics-row-locks", action="store_true")
     selection.add_argument("--minimal", action="store_true")
     selection.add_argument("--minimal-boards", action="store_true")
     selection.add_argument("--minimal-calendar", action="store_true")
@@ -159,6 +160,8 @@ def main(argv=None):
     settings = game / "server/conf/settings.py"
     if not settings.is_file():
         parser.error("Supply an initialized disposable game")
+    if args.topics_row_locks:
+        return run_topics_row_locks(game)
     if args.minimal_xp:
         (game / "server/conf/notices_test_settings.py").write_text(
             "from server.conf.settings import *\n"
@@ -400,6 +403,32 @@ def run_mixed(game, partner):
         "notices": "test_base_inbox_routes_legacy_plots_and_holds_follows",
     }[partner]
     return _mixed_phase(game, partner, old, label, migrate=partner in {"plots", "notices"})
+
+
+def run_topics_row_locks(game):
+    """Run compound Boards discovery against the disposable CI PostgreSQL service."""
+    subprocess.run(
+        [*pip_install_command(), "psycopg[binary]>=3.2,<4"],
+        check=True,
+        stdin=subprocess.DEVNULL,
+    )
+    (game / "server/conf/notices_test_settings.py").write_text(
+        "from os import environ\n"
+        "from server.conf.settings import *\n"
+        "INSTALLED_APPS += ['evennia_links', 'evennia_boards', 'evennia_plots', 'evennia_notices']\n"
+        "DATABASES = {'default': {\n"
+        "    'ENGINE': 'django.db.backends.postgresql',\n"
+        "    'HOST': '127.0.0.1', 'PORT': environ['TOPICS_POSTGRES_PORT'],\n"
+        "    'NAME': 'topics_ci', 'USER': 'topics_ci',\n"
+        "    'PASSWORD': environ['TOPICS_POSTGRES_PASSWORD'],\n"
+        "}}\n"
+        "PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']\n" + LINKS_TEST_RUNNER
+    )
+    return run_suite(
+        game,
+        ["evennia_boards.test_notice_concurrency.BoardsRowLockTests"],
+        reject_skips=True,
+    )
 
 
 def run_suite(game, labels, *, reject_skips=False):

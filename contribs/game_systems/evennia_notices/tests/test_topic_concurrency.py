@@ -188,7 +188,7 @@ class TopicConcurrencyTests(TransactionTestCase):
         from evennia_links.topics import make_topic
         from evennia_notices.services import project
         from evennia_notices.topics import change_follow, drain
-        from evennia_scenes.models import Scene
+        from evennia_scenes.models import Scene, SceneParticipant
 
         scene = Scene.objects.create(title="Native database subject", creator=self.author)
         alias = "topic_calendar_scene_edge"
@@ -229,6 +229,12 @@ class TopicConcurrencyTests(TransactionTestCase):
 
             db_for_write = db_for_read
 
+        class SplitParticipant:
+            def db_for_read(self, model, **hints):
+                return "default" if model is SceneParticipant else alias
+
+            db_for_write = db_for_read
+
         account = AccountDB.objects.using(alias).get(pk=self.account.pk)
         character = ObjectDB.objects.using(alias).get(pk=self.character.pk)
         author = ObjectDB.objects.using(alias).get(pk=self.author.pk)
@@ -255,3 +261,24 @@ class TopicConcurrencyTests(TransactionTestCase):
             drain(character)
             texts = [notice.text for notice in project(context, source="topics")]
             self.assertTrue(any("Co-located linked subject" in text for text in texts))
+
+            alternate_scene.privacy = Scene.Privacy.VIEW_PRIVATE
+            alternate_scene.save(using=alias, update_fields=["privacy"])
+            SceneParticipant.objects.using(alias).create(
+                scene_id=alternate_scene.pk, character_id=character.pk, is_invited=True
+            )
+            private_event = CalendarEvent.create_event(
+                author, "Private link parent", timezone.now()
+            )
+            private_event.tags.add(tag)
+            SceneCalendarLink.create_link(private_event, alternate_scene.pk, linked_by=author)
+            drain(character)
+            texts = [notice.text for notice in project(context, source="topics")]
+            self.assertTrue(any("Copied alias decoy" in text for text in texts))
+
+        SceneParticipant.objects.using("default").create(
+            scene_id=scene.pk, character_id=character.pk, is_invited=True
+        )
+        with patch.object(router, "routers", [SplitParticipant()]):
+            texts = [notice.text for notice in project(context, source="topics")]
+            self.assertFalse(any("Copied alias decoy" in text for text in texts))

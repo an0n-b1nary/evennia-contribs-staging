@@ -30,6 +30,7 @@ def register():
         "event_id",
         lambda: partner_model("CALENDAR_SCENES_APP_LABEL", "evennia_scenes", "Scene"),
         "scene_id",
+        visibility_relations=("participants",),
     ).register()
     model = partner_model("CALENDAR_BOARDS_APP_LABEL", "evennia_boards", "PostCalendarLink")
     if model is not None:
@@ -39,6 +40,7 @@ def register():
             "event_id",
             lambda: partner_model("CALENDAR_BOARDS_APP_LABEL", "evennia_boards", "Post"),
             "post_id",
+            visibility_relations=("board", "author", "parent_post"),
             enabled=lambda: (
                 getattr(settings, "BOARDS_CALENDAR_APP_LABEL", None)
                 == CalendarEvent._meta.app_label
