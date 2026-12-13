@@ -413,91 +413,97 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
 
     def _privacy(self):
         """Set scene privacy."""
-        caller = self.caller
-        scene = self._get_active_scene()
+        from evennia_links.topics import topic_write
 
-        if not scene:
-            caller.msg("There is no active scene in this room.")
-            return
+        with topic_write(Scene, self.caller):
+            caller = self.caller
+            scene = self._get_active_scene()
 
-        if not _is_scene_owner(caller, scene):
-            caller.msg("Only the scene creator or staff can set privacy.")
-            return
+            if not scene:
+                caller.msg("There is no active scene in this room.")
+                return
 
-        PRIVACY_MAP = {
-            "public": Scene.Privacy.PUBLIC,
-            "pose-private": Scene.Privacy.POSE_PRIVATE,
-            "pose": Scene.Privacy.POSE_PRIVATE,
-            "view-private": Scene.Privacy.VIEW_PRIVATE,
-            "private": Scene.Privacy.VIEW_PRIVATE,
-        }
-        arg = self.args.strip().lower() if self.args else ""
-        privacy_value = PRIVACY_MAP.get(arg)
-        if privacy_value is None:
-            caller.msg("Usage: |w+scene/privacy <public|pose-private|view-private>|n")
-            return
+            if not _is_scene_owner(caller, scene):
+                caller.msg("Only the scene creator or staff can set privacy.")
+                return
 
-        scene.privacy = privacy_value
-        scene.save(update_fields=["privacy"])
+            PRIVACY_MAP = {
+                "public": Scene.Privacy.PUBLIC,
+                "pose-private": Scene.Privacy.POSE_PRIVATE,
+                "pose": Scene.Privacy.POSE_PRIVATE,
+                "view-private": Scene.Privacy.VIEW_PRIVATE,
+                "private": Scene.Privacy.VIEW_PRIVATE,
+            }
+            arg = self.args.strip().lower() if self.args else ""
+            privacy_value = PRIVACY_MAP.get(arg)
+            if privacy_value is None:
+                caller.msg("Usage: |w+scene/privacy <public|pose-private|view-private>|n")
+                return
 
-        visibility = (
-            "Readable on the web while it runs."
-            if Scene.is_web_readable(scene.privacy)
-            else "Only invited participants and staff can read the web log."
-        )
-        caller.location.msg_contents(
-            f"|yScene privacy set to:|n {scene.get_privacy_display()}. {visibility}"
-        )
+            scene.privacy = privacy_value
+            scene.save(update_fields=["privacy"])
+
+            visibility = (
+                "Readable on the web while it runs."
+                if Scene.is_web_readable(scene.privacy)
+                else "Only invited participants and staff can read the web log."
+            )
+            caller.location.msg_contents(
+                f"|yScene privacy set to:|n {scene.get_privacy_display()}. {visibility}"
+            )
 
     def _invite(self):
         """Invite a character to pose in a non-public scene."""
-        caller = self.caller
-        scene = self._get_active_scene()
+        from evennia_links.topics import topic_write
 
-        if not scene:
-            caller.msg("There is no active scene in this room.")
-            return
+        with topic_write(Scene, self.caller):
+            caller = self.caller
+            scene = self._get_active_scene()
 
-        if not _is_scene_owner(caller, scene):
-            caller.msg("Only the scene creator or staff can invite characters.")
-            return
+            if not scene:
+                caller.msg("There is no active scene in this room.")
+                return
 
-        if scene.privacy == Scene.Privacy.PUBLIC:
-            caller.msg(
-                "This scene is public — anyone in the room can pose. "
-                "Use |w+scene/privacy pose-private|n first if you want "
-                "to restrict posing to invited characters."
+            if not _is_scene_owner(caller, scene):
+                caller.msg("Only the scene creator or staff can invite characters.")
+                return
+
+            if scene.privacy == Scene.Privacy.PUBLIC:
+                caller.msg(
+                    "This scene is public — anyone in the room can pose. "
+                    "Use |w+scene/privacy pose-private|n first if you want "
+                    "to restrict posing to invited characters."
+                )
+                return
+
+            target_name = self.args.strip() if self.args else ""
+            if not target_name:
+                caller.msg("Usage: |w+scene/invite <character>|n")
+                return
+
+            target = caller.search(target_name, quiet=True)
+            if not target:
+                caller.msg(f"Could not find a character named '{target_name}'.")
+                return
+            if isinstance(target, list):
+                target = target[0]
+
+            participant, _created = SceneParticipant.objects.get_or_create(
+                scene=scene,
+                character=target,
+                defaults={"character_name": target.key, "is_active": False},
             )
-            return
+            if not participant.is_invited:
+                participant.is_invited = True
+                participant.save(update_fields=["is_invited"])
 
-        target_name = self.args.strip() if self.args else ""
-        if not target_name:
-            caller.msg("Usage: |w+scene/invite <character>|n")
-            return
-
-        target = caller.search(target_name, quiet=True)
-        if not target:
-            caller.msg(f"Could not find a character named '{target_name}'.")
-            return
-        if isinstance(target, list):
-            target = target[0]
-
-        participant, _created = SceneParticipant.objects.get_or_create(
-            scene=scene,
-            character=target,
-            defaults={"character_name": target.key, "is_active": False},
-        )
-        if not participant.is_invited:
-            participant.is_invited = True
-            participant.save(update_fields=["is_invited"])
-
-        title = scene.title or "Untitled"
-        caller.msg(f'|g{target.key} is now invited to pose in "{title}".|n')
-        if target.has_account:
-            target.msg(
-                f"|g{caller.key} has invited you to pose in scene "
-                f'"{title}" (#{scene.scene_number}).|n'
-            )
+            title = scene.title or "Untitled"
+            caller.msg(f'|g{target.key} is now invited to pose in "{title}".|n')
+            if target.has_account:
+                target.msg(
+                    f"|g{caller.key} has invited you to pose in scene "
+                    f'"{title}" (#{scene.scene_number}).|n'
+                )
 
     def _join(self):
         """Join the active scene as a participant."""

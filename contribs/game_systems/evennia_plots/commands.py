@@ -1031,32 +1031,36 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         )
 
     def _do_tag(self, thread_arg, tag_name, make_major=False):
-        caller = self.caller
-        if make_major and not is_plot_staff(caller):
-            caller.msg("Only staff can create major tags.")
-            return
-        thread, err = _resolve_thread(thread_arg, caller)
-        if err:
-            caller.msg(err)
-            return
-        from evennia_plots.models import PlotTag
+        from evennia_links.topics import topic_write
+        from evennia_plots.models import PlotThread
 
-        tag, created = PlotTag.objects.get_or_create(
-            name__iexact=tag_name,
-            defaults={
-                "name": tag_name,
-                "is_major": make_major,
-                "created_by": caller,
-                "created_by_name": caller.key,
-            },
-        )
-        if not created and make_major and not tag.is_major:
-            tag.is_major = True
-            tag.save(update_fields=["is_major"])
-            caller.msg(f"Tag '{tag.name}' upgraded to major.")
-        thread.tags.add(tag)
-        action = "created and added" if created else "added"
-        caller.msg(f"|gTag '{tag.name}' {action} to #{thread.plot_number}.|n")
+        with topic_write(PlotThread, self.caller):
+            caller = self.caller
+            if make_major and not is_plot_staff(caller):
+                caller.msg("Only staff can create major tags.")
+                return
+            thread, err = _resolve_thread(thread_arg, caller)
+            if err:
+                caller.msg(err)
+                return
+            from evennia_plots.models import PlotTag
+
+            tag, created = PlotTag.objects.get_or_create(
+                name__iexact=tag_name,
+                defaults={
+                    "name": tag_name,
+                    "is_major": make_major,
+                    "created_by": caller,
+                    "created_by_name": caller.key,
+                },
+            )
+            if not created and make_major and not tag.is_major:
+                tag.is_major = True
+                tag.save(update_fields=["is_major"])
+                caller.msg(f"Tag '{tag.name}' upgraded to major.")
+            thread.tags.add(tag)
+            action = "created and added" if created else "added"
+            caller.msg(f"|gTag '{tag.name}' {action} to #{thread.plot_number}.|n")
 
     def _do_tags(self):
         from evennia_plots.models import PlotTag
@@ -1084,61 +1088,69 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         self.caller.msg("\n".join(lines))
 
     def _do_untag(self, thread_arg, tag_name):
-        caller = self.caller
-        thread, err = _resolve_thread(thread_arg, caller)
-        if err:
-            caller.msg(err)
-            return
-        if not _can_edit_thread(thread, caller):
-            caller.msg("Only the plot's owners (or staff) can remove tags.")
-            return
-        from evennia_plots.models import PlotTag
+        from evennia_links.topics import topic_write
+        from evennia_plots.models import PlotThread
 
-        try:
-            tag = PlotTag.objects.get(name__iexact=tag_name)
-        except PlotTag.DoesNotExist:
-            caller.msg(f"Tag '{tag_name}' not found.")
-            return
-        thread.tags.remove(tag)
-        caller.msg(f"Removed tag '{tag.name}' from #{thread.plot_number}.")
+        with topic_write(PlotThread, self.caller):
+            caller = self.caller
+            thread, err = _resolve_thread(thread_arg, caller)
+            if err:
+                caller.msg(err)
+                return
+            if not _can_edit_thread(thread, caller):
+                caller.msg("Only the plot's owners (or staff) can remove tags.")
+                return
+            from evennia_plots.models import PlotTag
+
+            try:
+                tag = PlotTag.objects.get(name__iexact=tag_name)
+            except PlotTag.DoesNotExist:
+                caller.msg(f"Tag '{tag_name}' not found.")
+                return
+            thread.tags.remove(tag)
+            caller.msg(f"Removed tag '{tag.name}' from #{thread.plot_number}.")
 
     def _do_privacy(self, thread_arg, privacy_val):
-        caller = self.caller
-        thread, err = _resolve_thread(thread_arg, caller)
-        if err:
-            caller.msg(err)
-            return
-        if not _can_edit_thread(thread, caller):
-            caller.msg("Only the plot's owners (or staff) can change privacy.")
-            return
-        from evennia_plots.follows import reconcile
-        from evennia_plots.models import PlotThread, with_topic_plot_writer
+        from evennia_links.topics import topic_write
+        from evennia_plots.models import PlotThread
 
-        mapping = {
-            "public": PlotThread.Privacy.PUBLIC,
-            "private": PlotThread.Privacy.PRIVATE,
-            "invite": PlotThread.Privacy.INVITE_ONLY,
-            "invite_only": PlotThread.Privacy.INVITE_ONLY,
-        }
-        choice = mapping.get(privacy_val.lower())
-        if not choice:
-            caller.msg("Privacy must be |wpublic|n, |wprivate|n, or |winvite|n.")
-            return
+        with topic_write(PlotThread, self.caller):
+            caller = self.caller
+            thread, err = _resolve_thread(thread_arg, caller)
+            if err:
+                caller.msg(err)
+                return
+            if not _can_edit_thread(thread, caller):
+                caller.msg("Only the plot's owners (or staff) can change privacy.")
+                return
+            from evennia_plots.follows import reconcile
+            from evennia_plots.models import with_topic_plot_writer
 
-        def write(current):
-            if not current.can_manage(caller):
-                raise PermissionDenied
-            current.privacy = choice
-            current.save(update_fields=["privacy"])
-            reconcile(current)
-            return current.get_privacy_display()
+            mapping = {
+                "public": PlotThread.Privacy.PUBLIC,
+                "private": PlotThread.Privacy.PRIVATE,
+                "invite": PlotThread.Privacy.INVITE_ONLY,
+                "invite_only": PlotThread.Privacy.INVITE_ONLY,
+            }
+            choice = mapping.get(privacy_val.lower())
+            if not choice:
+                caller.msg("Privacy must be |wpublic|n, |wprivate|n, or |winvite|n.")
+                return
 
-        try:
-            privacy = with_topic_plot_writer(thread, write)
-        except PermissionDenied:
-            caller.msg("Only the plot's owners (or staff) can change privacy.")
-            return
-        caller.msg(f"Plot #{thread.plot_number} privacy set to {privacy}.")
+            def write(current):
+                if not current.can_manage(caller):
+                    raise PermissionDenied
+                current.privacy = choice
+                current.save(update_fields=["privacy"])
+                reconcile(current)
+                return current.get_privacy_display()
+
+            try:
+                privacy = with_topic_plot_writer(thread, write)
+            except PermissionDenied:
+                caller.msg("Only the plot's owners (or staff) can change privacy.")
+                return
+            caller.msg(f"Plot #{thread.plot_number} privacy set to {privacy}.")
 
     def _do_invite(self, thread_arg, char_name):
         caller = self.caller

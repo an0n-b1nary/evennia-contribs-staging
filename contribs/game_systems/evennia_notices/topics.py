@@ -29,6 +29,7 @@ from evennia_links.notices import (
     evaluate,
     source_registry,
 )
+from evennia_links.topic_schema import topic_schema_ready
 from evennia_links.topics import (
     Evidence,
     Subject,
@@ -55,6 +56,42 @@ from .services import RetryRouting, _lock_account, _recipient, _route_locked, ef
 _active_units = ContextVar("topic_units", default=MappingProxyType({}))
 
 
+def storage_ready(using):
+    from .models import Recipient
+
+    models = (
+        AccountDB,
+        TopicFollow._meta.get_field("character").related_model,
+        Recipient,
+        DeliveryReceipt,
+        TopicIngress,
+        TopicFollow,
+        TopicOrigin,
+        TopicOutbox,
+        TopicEvidence,
+        TopicItemReceipt,
+        TopicOccurrenceReceipt,
+    )
+    # Evennia's core identity cache is process-wide and keyed by PK. The
+    # supplied alias must own the live accounts and objects, not just tables
+    # with matching names or a copy of the same numeric identifiers.
+    if any(router.db_for_write(model) != using for model in models[:2]):
+        return False
+    if any(
+        choose(model) not in (None, using)
+        for model in models[2:]
+        for db_router in router.routers
+        if (choose := getattr(db_router, "db_for_write", None)) is not None
+    ):
+        return False
+    return all(router.allow_migrate_model(using, model) for model in models) and topic_schema_ready(
+        using,
+        "evennia_notices",
+        "0003_topicingress_topicorigin_topicitemreceipt_and_more",
+        models,
+    )
+
+
 def resolve_backend(sender, using, **kwargs):
     if (
         not getattr(settings, "NOTICES_ENABLED", True)
@@ -62,9 +99,8 @@ def resolve_backend(sender, using, **kwargs):
         or "topics" not in getattr(settings, "LINKS_NOTICE_SOURCES", {})
     ):
         return None
-    for model in (TopicIngress, TopicFollow):
-        if not router.allow_migrate_model(using, model):
-            return None
+    if not storage_ready(using):
+        return None
     if not isinstance(source_registry().get("topics"), TopicsSource):
         raise RetryRouting
     return TopicBackend
@@ -92,9 +128,9 @@ class TopicBackend:
         units = _active_units.get()
         outer = units.get(using)
         work = ProducerWork()
-        token = _active_units.set({**units, using: work})
-        try:
-            with transaction.atomic(using=using):
+        with transaction.atomic(using=using):
+            token = _active_units.set({**units, using: work})
+            try:
                 if outer is None and not TopicIngress.objects.using(using).filter(pk=1).update(
                     revision=F("revision")
                 ):
@@ -102,10 +138,11 @@ class TopicBackend:
                 yield
                 if outer is None:
                     _flush(work, using)
-            if outer is not None:
-                outer.merge(work)
-        finally:
-            _active_units.reset(token)
+            finally:
+                # Django runs transaction.on_commit callbacks as atomic exits.
+                _active_units.reset(token)
+        if outer is not None:
+            outer.merge(work)
 
     @staticmethod
     def record_origin(subject, using):
@@ -118,10 +155,6 @@ class TopicBackend:
     @staticmethod
     def eligible(evidence, using):
         return _eligible(evidence, using)
-
-    @classmethod
-    def stage(cls, evidence, using, *, occurrence=None):
-        cls.stage_delta({}, cls.eligible(evidence, using), using, occurrence=occurrence)
 
     @staticmethod
     def stage_delta(before, after, using, *, occurrence=None):
@@ -256,6 +289,8 @@ def _character(context):
 def list_follows(context):
     character = _character(context)
     using = character._state.db or DEFAULT_DB_ALIAS
+    if not storage_ready(using):
+        return []
     return [
         TopicKey(namespace, name)
         for namespace, name in TopicFollow.objects.using(using)
@@ -268,6 +303,12 @@ def list_follows(context):
 def change_follow(context, key, *, stop=False):
     character = _character(context)
     using = character._state.db or DEFAULT_DB_ALIAS
+    if not storage_ready(using):
+        if stop:
+            return False
+        raise ValueError("Topic enrollment is unavailable.")
+    if not stop and resolve_backend(None, using) is None:
+        raise ValueError("Topic enrollment is unavailable.")
     with TopicBackend.unit(using):
         _lock_account(context.account.pk, using=using)
         _character(context)
@@ -294,6 +335,7 @@ def _witness(data):
         tuple(data["refs"]),
         actors,
         data["automation"],
+        tuple(data.get("anchors", ())),
     )
 
 
@@ -463,6 +505,8 @@ def _dispatch(pk, using, *, fresh=False):
 
 
 def _managed_projection(sender, recipient_id, event_id, account_id, using, **kwargs):
+    if not storage_ready(using):
+        return None
     receipt = (
         TopicOccurrenceReceipt.objects.using(using)
         .filter(recipient__character_id=recipient_id, occurrence=event_id)
@@ -585,7 +629,7 @@ def _managed_route_outbox(owner, outbox, accounts, eligible, paths, row, adapter
         fresh = False
 
     grants = {aid: "topics" for aid in eligible}
-    token = _managed_route.set((row.character_id, row.event_key))
+    token = _managed_route.set((using, row.character_id, row.event_key))
     try:
         if row.state == native.MANAGED_PENDING and adapter is not None:
             event = stored_event(row)
@@ -658,6 +702,8 @@ def drain(character=None, *, using=DEFAULT_DB_ALIAS, limit=100):
         return
     if character:
         using = character._state.db or using
+    if not storage_ready(using):
+        return
     pending = TopicOutbox.objects.using(using).filter(settled_at__isnull=True)
     if character:
         pending = pending.filter(recipient__character=character)
@@ -670,18 +716,22 @@ def drain(character=None, *, using=DEFAULT_DB_ALIAS, limit=100):
 
 def prune_evidence(cutoff):
     """Remove old source attestations once no retained Topic event needs them."""
+    if not storage_ready(DEFAULT_DB_ALIAS):
+        return
     TopicOutbox.objects.filter(settled_at__lte=cutoff).exclude(
         paths__claim__delivery__stored_event__isnull=False
     ).delete()
 
 
 def snapshot_paths(recipient, viewer):
+    using = recipient._state.db or DEFAULT_DB_ALIAS
+    if not storage_ready(using):
+        return
     adapter = source_registry().get("plots")
     if getattr(adapter, "supports_managed_topics", False):
         from evennia_plots.notices import snapshot_managed_ignore
 
         snapshot_managed_ignore(viewer, recipient.character_id)
-    using = recipient._state.db or DEFAULT_DB_ALIAS
     cache = {}
     for path in (
         TopicEvidence.objects.using(using)
@@ -699,6 +749,8 @@ def snapshot_paths(recipient, viewer):
 
 
 def blocks_legacy_route(owner, occurrence):
+    if not storage_ready(owner._state.db):
+        return False
     return (
         TopicOutbox.objects.using(owner._state.db)
         .filter(recipient=owner, occurrence=occurrence, settled_at__isnull=True)
@@ -706,15 +758,18 @@ def blocks_legacy_route(owner, occurrence):
     )
 
 
-def managed_rows(rows):
+def managed_rows(rows, using=None):
     ids = {row.pk for row in rows if row.notice.source in {"plots", "topics"}}
     if not ids:
         return {}
+    using = using or next(row._state.db for row in rows if row.pk in ids)
+    if not storage_ready(using):
+        return {}
     return {
         pk: receipt
-        for receipt in TopicOccurrenceReceipt.objects.filter(
-            Q(plots__stored_event_id__in=ids) | Q(topics__stored_event_id__in=ids)
-        ).select_related("plots", "topics")
+        for receipt in TopicOccurrenceReceipt.objects.using(using)
+        .filter(Q(plots__stored_event_id__in=ids) | Q(topics__stored_event_id__in=ids))
+        .select_related("plots", "topics")
         for side in (receipt.plots, receipt.topics)
         if side and (pk := side.stored_event_id) in ids
     }

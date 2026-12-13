@@ -2,11 +2,17 @@
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
 """Major-tag topic evidence from publicly readable plots."""
 
+from contextlib import contextmanager
 from datetime import datetime
 from typing import ClassVar
 
 from evennia_links.notices import NoticeAction, RenderedNotice
-from evennia_links.topic_providers import LinkedTopicProvider, TagTopicProvider, partner_model
+from evennia_links.topic_providers import (
+    LinkedTopicProvider,
+    TagTopicProvider,
+    partner_model,
+    subject_authors,
+)
 from evennia_plots.models import PlotActivity, PlotBoardLink, PlotThread, ScenePlotLink
 
 
@@ -16,6 +22,8 @@ class PlotTopics(TagTopicProvider):
     author_field = "creator"
 
     def items(self, using):
+        if not storage_ready(using):
+            return super().items(using).none()
         return (
             super()
             .items(using)
@@ -32,6 +40,24 @@ class PlotTopics(TagTopicProvider):
 provider = PlotTopics(PlotThread)
 
 
+@contextmanager
+def _lock_bridge_parents(link, using):
+    from evennia_plots.models import lock_plot_parents
+
+    ids = {link.thread_id}
+    if link.pk:
+        old = (
+            type(link)
+            .objects.using(using)
+            .filter(pk=link.pk)
+            .values_list("thread_id", flat=True)
+            .first()
+        )
+        ids.add(old)
+    lock_plot_parents(ids - {None}, using)
+    yield
+
+
 def register():
     provider.register()
     LinkedTopicProvider(
@@ -40,14 +66,14 @@ def register():
         "thread_id",
         lambda: partner_model("PLOTS_SCENES_APP_LABEL", "evennia_scenes", "Scene"),
         "scene_id",
-    ).register()
+    ).register(bridge_guard=_lock_bridge_parents)
     LinkedTopicProvider(
         provider,
         PlotBoardLink,
         "thread_id",
         lambda: partner_model("PLOTS_BOARDS_APP_LABEL", "evennia_boards", "Post"),
         "post_id",
-    ).register()
+    ).register(bridge_guard=_lock_bridge_parents)
 
 
 def paths_for_activity(activity, using):
@@ -66,6 +92,8 @@ def record_link_witness(activity, paths, using):
     path = paths[0]
     bridge = ScenePlotLink if activity.kind == PlotActivity.Kind.SCENE else PlotBoardLink
     link = bridge.objects.using(using).get(pk=activity.subject_id)
+    link_source = next(candidate for candidate in provider.links if candidate.bridge is bridge)
+    item = link_source.model._base_manager.using(using).get(pk=path.subject.pk)
     TopicLinkWitness.objects.using(using).create(
         activity=activity,
         bridge=path.provider,
@@ -73,7 +101,11 @@ def record_link_witness(activity, paths, using):
         subject=path.subject.model,
         subject_id=path.subject.pk,
         subject_created_at=datetime.fromisoformat(path.subject.anchor),
-        actor_ids=activity.actor_ids,
+        actor_ids={
+            "activity": activity.actor_ids,
+            "linker": link.created_by_id,
+            "subject": list(subject_authors(item)),
+        },
     )
 
 
@@ -81,7 +113,11 @@ def link_witness_matches(activity, using):
     from evennia_plots.models import TopicLinkWitness
 
     witness = TopicLinkWitness.objects.using(using).filter(activity=activity).first()
-    if witness is None or witness.actor_ids != activity.actor_ids:
+    if (
+        witness is None
+        or not isinstance(witness.actor_ids, dict)
+        or witness.actor_ids.get("activity") != activity.actor_ids
+    ):
         return False
     for link_provider in provider.links:
         if link_provider.key != witness.bridge:
@@ -101,10 +137,29 @@ def link_witness_matches(activity, using):
             )
             .first()
         )
-        return bool(
-            link
-            and subject._default_manager.using(using)
+        if link is None or link.created_by_id != witness.actor_ids.get("linker"):
+            return False
+        item = (
+            subject._base_manager.using(using)
             .filter(pk=witness.subject_id, created_at=witness.subject_created_at)
-            .exists()
+            .first()
         )
+        authors = subject_authors(item) if item else None
+        return authors is not None and list(authors) == witness.actor_ids.get("subject")
+
     return False
+
+
+def storage_ready(using):
+    from django.db import router
+
+    from evennia_links.topic_schema import topic_schema_ready
+    from evennia_plots.models import PlotNoticeReceipt, TopicLinkWitness
+
+    models = PlotActivity, PlotNoticeReceipt, TopicLinkWitness
+    return all(router.allow_migrate_model(using, model) for model in models) and topic_schema_ready(
+        using,
+        "evennia_plots",
+        "0008_alter_plotnoticereceipt_state_topiclinkwitness",
+        models,
+    )

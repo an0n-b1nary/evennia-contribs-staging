@@ -9,7 +9,7 @@ from contextvars import ContextVar
 from django.db import router
 from django.db.models import Q
 
-from evennia_links.topics import backend, native_stage, stage_evidence
+from evennia_links.topics import backend, native_stage
 
 from .follows import can_view_scope
 from .models import PlotActivity, PlotFollow, PlotNoticeReceipt, PlotOwner, PlotUpdate
@@ -75,18 +75,21 @@ def occurrence(kind, plot, actor, *, thread=None, subject_id=None, subject_app="
     )
 
 
-def _audiences(items, subjects):
+def _audiences(items, subjects, using):
     plots = {item.plot_id: item.plot for item in items}
     scopes = {item.thread_id for item in items if item.thread_id}
     owners = defaultdict(dict)
-    for owner in PlotOwner.objects.filter(
-        plot_id__in=plots, character__isnull=False
-    ).select_related("character"):
+    for owner in (
+        PlotOwner.objects.using(using)
+        .filter(plot_id__in=plots, character__isnull=False)
+        .select_related("character")
+    ):
         owners[owner.plot_id][owner.character_id] = owner.character
     followers = defaultdict(dict)
     denied = []
     for follow in (
-        PlotFollow.objects.filter(plot_id__in=plots)
+        PlotFollow.objects.using(using)
+        .filter(plot_id__in=plots)
         .filter(Q(story_thread__isnull=True) | Q(story_thread_id__in=scopes))
         .select_related("character", "story_thread__plot")
     ):
@@ -97,7 +100,7 @@ def _audiences(items, subjects):
         else:
             denied.append(follow.pk)
     if denied:
-        PlotFollow.objects.filter(pk__in=denied).delete()
+        PlotFollow.objects.using(using).filter(pk__in=denied).delete()
     for item in items:
         candidates = owners[item.plot_id] | followers[(item.plot_id, None)]
         if item.thread_id:
@@ -124,8 +127,9 @@ def stage(*items, legacy=None):
         return
     from .linked_subjects import load_activity_subjects
 
-    subjects = load_activity_subjects(items)
-    activities = list(_audiences(items, subjects))
+    using = router.db_for_write(PlotActivity, instance=items[0])
+    subjects = load_activity_subjects(items, using=using)
+    activities = list(_audiences(items, subjects, using))
     characters = {
         character.pk: character for _, recipients in activities for character in recipients
     }
@@ -137,17 +141,16 @@ def stage(*items, legacy=None):
             for character, _ in recipients
             if character is not None and actor is not None and character.pk != actor.pk
         )
-    using = router.db_for_write(PlotActivity, instance=items[0])
-    if backend(using):
-        from .integrations.topics import paths_for_activity, record_link_witness
+    if provider := backend(using):
+        from .integrations.topics import paths_for_activity, record_link_witness, storage_ready
 
-        for item, recipients in activities:
-            paths = paths_for_activity(item, using)
-            if paths or recipients:
+        for item, _ in activities:
+            paths = paths_for_activity(item, using) if storage_ready(using) else ()
+            contenders = provider.eligible(paths, using)
+            if any(contenders.values()):
                 item.save(using=using)
-            if paths:
                 record_link_witness(item, paths, using)
-                stage_evidence(paths, using, occurrence=f"plot-follow-{item.pk}")
+                provider.stage_delta({}, contenders, using, occurrence=f"plot-follow-{item.pk}")
 
     def write(accounts, managed):
         if legacy is not None:
@@ -169,7 +172,7 @@ def stage(*items, legacy=None):
             )
 
     if not native_stage(characters.values(), write, using):
-        write(notices._lock_recipient_accounts(characters.values()), {})
+        write(notices._lock_recipient_accounts(characters.values(), using=using), {})
 
 
 def is_visible(item, character, *, account=None, subjects=None):

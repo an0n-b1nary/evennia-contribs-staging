@@ -134,8 +134,10 @@ def _subject_key(item):
     return item.kind, item.plot_id, item.thread_id, item.subject_id, item.subject_app
 
 
-def load_activity_subjects(items):
+def load_activity_subjects(items, using=None):
     """Batch-read canonical bridge rows and partner subjects for activity witnesses."""
+    items = tuple(items)
+    using = using or next((item._state.db for item in items if item._state.db), None)
     batches = {}
     objects = {}
     for item in items:
@@ -146,8 +148,10 @@ def load_activity_subjects(items):
             bridge = _model("LORE", "StoryLoreLink" if scoped else "PlotLoreLink")
             if bridge is None:
                 continue
-            links = bridge.objects.select_related("entry").in_bulk(
-                {item.subject_id for item in batch if item.subject_id}
+            links = (
+                bridge.objects.using(using)
+                .select_related("entry")
+                .in_bulk({item.subject_id for item in batch if item.subject_id})
             )
             for item in batch:
                 link = links.get(item.subject_id)
@@ -166,9 +170,9 @@ def load_activity_subjects(items):
         model = _model(partner, name)
         if model is None:
             continue
-        link_rows = story.objects if scoped else legacy.objects
+        link_rows = (story.objects if scoped else legacy.objects).using(using)
         links = link_rows.in_bulk({item.subject_id for item in batch if item.subject_id})
-        subjects = model.objects
+        subjects = model.objects.using(using)
         if kind == Kind.POST:
             subjects = subjects.select_related("board", "author", "parent_post__author")
         subjects_by_id = subjects.in_bulk({getattr(link, field) for link in links.values()})
@@ -202,7 +206,9 @@ def _initial_scope(plot, story_thread, linked_by):
         raise PermissionDenied("This plot is not accepting links.")
     scope = None
     if story_thread is not None:
-        scope = StoryThread.objects.filter(pk=story_thread.pk, plot=plot).first()
+        scope = (
+            StoryThread.objects.using(plot._state.db).filter(pk=story_thread.pk, plot=plot).first()
+        )
         if scope is None or not can_view_scope(plot, scope, linked_by):
             raise PermissionDenied("No such thread.")
     if story_thread is not None and plot.status != plot.Status.ACTIVE:
@@ -215,12 +221,13 @@ def _initial_scope(plot, story_thread, linked_by):
 def create_link(kind, subject, plot, linked_by, story_thread, *, legacy_create, flags, signal):
     """Create one canonical edge and stage its occurrence in the same transaction."""
     _, scoped_model, _, name, partner = _LINKS[kind]
+    using = router.db_for_write(type(plot), instance=plot)
 
     def write(current):
         scope = _initial_scope(current, story_thread, linked_by)
         model = _model(partner, name)
         live = (
-            model.objects.filter(pk=subject.pk).first()
+            model.objects.using(using).filter(pk=subject.pk).first()
             if model is not None and (enabled() or linked_by is not None or scope is not None)
             else None
         )
@@ -262,10 +269,9 @@ def create_link(kind, subject, plot, linked_by, story_thread, *, legacy_create, 
         return link, created
 
     if story_thread is None and kind in (Kind.SCENE, Kind.POST):
-        using = router.db_for_write(type(plot), instance=plot)
         with producer_unit(using):
-            return with_plot_writer(plot.pk, write)
-    return with_plot_writer(plot.pk, write)
+            return with_plot_writer(plot.pk, write, using=using)
+    return with_plot_writer(plot.pk, write, using=using)
 
 
 def visible_scene_scopes(scene_ids, character):

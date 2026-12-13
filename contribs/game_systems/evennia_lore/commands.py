@@ -810,96 +810,108 @@ class CmdLore(StrictSwitchMixin, EditingMixin, MuxCommand):
         )
 
     def _do_tag(self, entry_arg, tag_name, make_major=False):
-        caller = self.caller
-        if make_major and not is_staff(caller):
-            caller.msg("Only staff can create major tags.")
-            return
-        entry, err = _resolve_entry(entry_arg, caller)
-        if err:
-            caller.msg(err)
-            return
-        if not _can_edit_entry(entry, caller):
-            caller.msg("Only the entry author (or staff) can add tags.")
-            return
-        tag, created = LoreTag.objects.get_or_create(
-            name__iexact=tag_name,
-            defaults={
-                "name": tag_name,
-                "is_major": make_major,
-                "created_by": caller,
-                "created_by_name": caller.key,
-            },
-        )
-        if not created and make_major and not tag.is_major:
-            tag.is_major = True
-            tag.save(update_fields=["is_major"])
-            caller.msg(f"Tag '{tag.name}' upgraded to major.")
-        entry.tags.add(tag)
-        action = "created and added" if created else "added"
-        caller.msg(f"|gTag '{tag.name}' {action} to #{entry.entry_number}.|n")
+        from evennia_links.topics import topic_write
+
+        with topic_write(LoreEntry, self.caller):
+            caller = self.caller
+            if make_major and not is_staff(caller):
+                caller.msg("Only staff can create major tags.")
+                return
+            entry, err = _resolve_entry(entry_arg, caller)
+            if err:
+                caller.msg(err)
+                return
+            if not _can_edit_entry(entry, caller):
+                caller.msg("Only the entry author (or staff) can add tags.")
+                return
+            tag, created = LoreTag.objects.get_or_create(
+                name__iexact=tag_name,
+                defaults={
+                    "name": tag_name,
+                    "is_major": make_major,
+                    "created_by": caller,
+                    "created_by_name": caller.key,
+                },
+            )
+            if not created and make_major and not tag.is_major:
+                tag.is_major = True
+                tag.save(update_fields=["is_major"])
+                caller.msg(f"Tag '{tag.name}' upgraded to major.")
+            entry.tags.add(tag)
+            action = "created and added" if created else "added"
+            caller.msg(f"|gTag '{tag.name}' {action} to #{entry.entry_number}.|n")
 
     def _do_untag(self, entry_arg, tag_name):
-        caller = self.caller
-        entry, err = _resolve_entry(entry_arg, caller)
-        if err:
-            caller.msg(err)
-            return
-        if not _can_edit_entry(entry, caller):
-            caller.msg("Only the entry author (or staff) can remove tags.")
-            return
-        try:
-            tag = LoreTag.objects.get(name__iexact=tag_name)
-        except LoreTag.DoesNotExist:
-            caller.msg(f"Tag '{tag_name}' not found.")
-            return
-        entry.tags.remove(tag)
-        caller.msg(f"Removed tag '{tag.name}' from #{entry.entry_number}.")
+        from evennia_links.topics import topic_write
+
+        with topic_write(LoreEntry, self.caller):
+            caller = self.caller
+            entry, err = _resolve_entry(entry_arg, caller)
+            if err:
+                caller.msg(err)
+                return
+            if not _can_edit_entry(entry, caller):
+                caller.msg("Only the entry author (or staff) can remove tags.")
+                return
+            try:
+                tag = LoreTag.objects.get(name__iexact=tag_name)
+            except LoreTag.DoesNotExist:
+                caller.msg(f"Tag '{tag_name}' not found.")
+                return
+            entry.tags.remove(tag)
+            caller.msg(f"Removed tag '{tag.name}' from #{entry.entry_number}.")
 
     def _do_region(self, entry_arg, region_name):
-        caller = self.caller
-        entry, err = _resolve_entry(entry_arg, caller)
-        if err:
-            caller.msg(err)
-            return
-        if not _can_edit_entry(entry, caller):
-            caller.msg("Only the entry author (or staff) can associate regions.")
-            return
-        try:
-            Region = _get_model("LORE_REGIONS_APP_LABEL", "Region", "evennia_regions")
-            region = Region.objects.get(name__iexact=region_name)
-        except Exception:
-            caller.msg(f"No region named '{region_name}' found.")
-            return
-        _, created = LoreRegionLink.objects.get_or_create(
-            entry=entry,
-            region_id=region.pk,
-            defaults={"created_by": caller, "created_by_name": caller.key},
-        )
-        if created:
-            caller.msg(f"|gLinked region '{region.name}' to #{entry.entry_number}.|n")
-        else:
-            caller.msg(f"Region '{region.name}' is already linked to #{entry.entry_number}.")
+        from evennia_links.topics import topic_write
+
+        with topic_write(LoreEntry, self.caller):
+            caller = self.caller
+            entry, err = _resolve_entry(entry_arg, caller)
+            if err:
+                caller.msg(err)
+                return
+            if not _can_edit_entry(entry, caller):
+                caller.msg("Only the entry author (or staff) can associate regions.")
+                return
+            try:
+                Region = _get_model("LORE_REGIONS_APP_LABEL", "Region", "evennia_regions")
+                region = Region.objects.get(name__iexact=region_name)
+            except Exception:
+                caller.msg(f"No region named '{region_name}' found.")
+                return
+            _, created = LoreRegionLink.objects.get_or_create(
+                entry=entry,
+                region_id=region.pk,
+                defaults={"created_by": caller, "created_by_name": caller.key},
+            )
+            if created:
+                caller.msg(f"|gLinked region '{region.name}' to #{entry.entry_number}.|n")
+            else:
+                caller.msg(f"Region '{region.name}' is already linked to #{entry.entry_number}.")
 
     def _do_unregion(self, entry_arg, region_name):
-        caller = self.caller
-        entry, err = _resolve_entry(entry_arg, caller)
-        if err:
-            caller.msg(err)
-            return
-        if not _can_edit_entry(entry, caller):
-            caller.msg("Only the entry author (or staff) can modify region associations.")
-            return
-        try:
-            Region = _get_model("LORE_REGIONS_APP_LABEL", "Region", "evennia_regions")
-            region = Region.objects.get(name__iexact=region_name)
-        except Exception:
-            caller.msg(f"No region named '{region_name}' found.")
-            return
-        deleted, _ = LoreRegionLink.objects.filter(entry=entry, region_id=region.pk).delete()
-        if deleted:
-            caller.msg(f"Removed region '{region.name}' from #{entry.entry_number}.")
-        else:
-            caller.msg(f"Region '{region.name}' is not linked to #{entry.entry_number}.")
+        from evennia_links.topics import topic_write
+
+        with topic_write(LoreEntry, self.caller):
+            caller = self.caller
+            entry, err = _resolve_entry(entry_arg, caller)
+            if err:
+                caller.msg(err)
+                return
+            if not _can_edit_entry(entry, caller):
+                caller.msg("Only the entry author (or staff) can modify region associations.")
+                return
+            try:
+                Region = _get_model("LORE_REGIONS_APP_LABEL", "Region", "evennia_regions")
+                region = Region.objects.get(name__iexact=region_name)
+            except Exception:
+                caller.msg(f"No region named '{region_name}' found.")
+                return
+            deleted, _ = LoreRegionLink.objects.filter(entry=entry, region_id=region.pk).delete()
+            if deleted:
+                caller.msg(f"Removed region '{region.name}' from #{entry.entry_number}.")
+            else:
+                caller.msg(f"Region '{region.name}' is not linked to #{entry.entry_number}.")
 
     def _do_object(self, entry_arg, obj_ref):
         caller = self.caller

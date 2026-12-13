@@ -45,7 +45,7 @@ See the README for the bridge-ownership convention and the soft-dependency
 pattern for optional inter-contrib integrations.
 """
 
-from django.db import models
+from django.db import models, router
 
 
 class AbstractLink(models.Model):
@@ -79,7 +79,9 @@ class AbstractLink(models.Model):
             tuple: (link_instance, created_bool)
         """
         a_field, b_field = cls.link_fields
-        return cls.objects.get_or_create(
+        instance = a if isinstance(a, models.Model) else b if isinstance(b, models.Model) else None
+        using = router.db_for_write(cls, instance=instance)
+        return cls.objects.using(using).get_or_create(
             **{a_field: a, b_field: b},
             defaults=extra_defaults,
         )

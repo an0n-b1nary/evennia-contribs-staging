@@ -106,6 +106,7 @@ class Evidence:
     refs: tuple[int, ...]
     actors: tuple
     automation: bool = False
+    anchors: tuple[str, ...] = ()
 
 
 def subject_for(instance):
@@ -140,12 +141,6 @@ def project_evidence(evidence, context, using):
     if len(results) != 1:
         raise TopicProviderUnavailable(evidence.provider)
     return results[0][1]
-
-
-def stage_evidence(evidence, using, *, occurrence=None):
-    provider = backend(using)
-    if provider:
-        provider.stage(evidence, using, occurrence=occurrence)
 
 
 def native_stage(characters, callback, using):
@@ -223,3 +218,17 @@ def record_automated_origin(instance, using):
 def has_automated_origin(instance, using):
     provider = backend(using)
     return bool(provider and provider.has_origin(subject_for(instance), using))
+
+
+@contextmanager
+def topic_write(model, actor=None):
+    """Reserve ingress before an interactive writer reads permissions or targets."""
+    from django.db import router
+
+    using = router.db_for_write(model)
+    provider = backend(using)
+    if provider is None:
+        yield using
+        return
+    with provider.unit(using), topic_actor(actor):
+        yield using

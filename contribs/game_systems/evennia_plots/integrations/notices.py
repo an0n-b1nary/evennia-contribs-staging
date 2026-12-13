@@ -19,6 +19,7 @@ from evennia_links.notices import (
     authorize_context,
     evaluate,
     normalize_rendered,
+    notice_db,
 )
 from evennia_links.topics import managed_view
 
@@ -86,20 +87,28 @@ def stored_event(row):
 class Witnesses:
     """Load mutable subjects separately from source state and its writer locks."""
 
-    def __init__(self, rows):
+    def __init__(self, rows, using=None):
+        rows = tuple(rows)
+        using = using or next((row._state.db for row in rows if row._state.db), None)
         self._visible_plots = {}
-        self.plots = PlotThread.objects.in_bulk({row.plot_id for row in rows})
-        self.threads = StoryThread.objects.in_bulk({row.thread_id for row in rows if row.thread_id})
-        self.owners = PlotOwner.objects.in_bulk({row.owner_id for row in rows if row.owner_id})
-        self.activities = PlotActivity.objects.select_related("plot", "thread__plot").in_bulk(
-            {row.activity_id for row in rows if row.activity_id}
+        self.plots = PlotThread.objects.using(using).in_bulk({row.plot_id for row in rows})
+        self.threads = StoryThread.objects.using(using).in_bulk(
+            {row.thread_id for row in rows if row.thread_id}
+        )
+        self.owners = PlotOwner.objects.using(using).in_bulk(
+            {row.owner_id for row in rows if row.owner_id}
+        )
+        self.activities = (
+            PlotActivity.objects.using(using)
+            .select_related("plot", "thread__plot")
+            .in_bulk({row.activity_id for row in rows if row.activity_id})
         )
         self.subjects = {}
         if self.activities:
             from ..linked_subjects import load_activity_subjects
 
-            self.subjects = load_activity_subjects(self.activities.values())
-        self.objects = ObjectDB.objects.in_bulk(
+            self.subjects = load_activity_subjects(self.activities.values(), using=using)
+        self.objects = ObjectDB.objects.using(using).in_bulk(
             {pk for row in rows for pk in (row.actor_id, row.character_id) if pk}
             | {
                 actor
@@ -274,12 +283,14 @@ def _matches(row, event):
 _managed_route = ContextVar("managed_plot_route", default=None)
 
 
-def _load_rows(events):
+def _load_rows(events, using=None):
     recipients = {event.recipient_id for event in events if type(event.recipient_id) is int}
     keys = {event.event_id for event in events if isinstance(event.event_id, str)}
     return {
         (row.character_id, row.event_key): row
-        for row in PlotNoticeReceipt.objects.select_related("activity").filter(
+        for row in PlotNoticeReceipt.objects.using(using)
+        .select_related("activity")
+        .filter(
             character_id__in=recipients,
             event_key__in=keys,
             state__in=(State.PENDING, State.INBOX, State.MANAGED_PENDING, State.MANAGED_INBOX),
@@ -299,7 +310,7 @@ def _managed_status(row, account_id):
 
     if not link_witness_matches(row.activity, row._state.db):
         return "defer"
-    if (row.character_id, row.event_key) == _managed_route.get():
+    if (row._state.db, row.character_id, row.event_key) == _managed_route.get():
         return "visible"
     if row.state == State.MANAGED_PENDING:
         return "defer"
@@ -326,7 +337,7 @@ class PlotNoticeSource:
         prepare(context)
 
     def evaluate(self, events, context):
-        rows = _load_rows(events)
+        rows = _load_rows(events, notice_db(context))
         witnesses = Witnesses(rows.values())
         character_id = getattr(context.character, "pk", None)
         account_id = getattr(context.account, "pk", None)
@@ -365,7 +376,7 @@ class PlotNoticeSource:
         visible = [event for event in events if outcomes[event.event_id].status == "visible"]
         if not _authorized_character(context):
             raise ValueError("No current plot notice to render")
-        rows = _load_rows(visible)
+        rows = _load_rows(visible, notice_db(context))
         witnesses = Witnesses(rows.values())
         eligible = [
             row

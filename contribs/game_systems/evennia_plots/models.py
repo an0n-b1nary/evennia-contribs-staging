@@ -47,7 +47,7 @@ from time import sleep
 
 from django.core.exceptions import PermissionDenied
 from django.core.validators import MinValueValidator
-from django.db import OperationalError, connection, models, transaction
+from django.db import DEFAULT_DB_ALIAS, OperationalError, connections, models, router, transaction
 from django.db.models import F, Max, Q
 from django.utils import timezone
 
@@ -57,35 +57,41 @@ from evennia_plots.permissions import is_plot_staff
 
 
 def with_topic_plot_writer(plot, write):
-    from django.db import router
-
     from evennia_links.topics import producer_unit
 
     using = router.db_for_write(type(plot), instance=plot)
     with producer_unit(using):
-        return with_plot_writer(plot.pk, write)
+        return with_plot_writer(plot.pk, write, using=using)
 
 
-def with_plot_writer(plot_id, write):
+def lock_plot_parents(plot_ids, using):
+    """Reserve all affected plot parents in one deterministic order."""
+    ids = sorted(set(plot_ids))
+    plots = PlotThread.objects.using(using)
+    if connections[using].vendor == "sqlite":
+        plots.filter(pk__in=ids).update(status=F("status"))
+    return {plot_id: plots.select_for_update().get(pk=plot_id) for plot_id in ids}
+
+
+def with_plot_writer(plot_id, write, *, using=None):
     """Run a source mutation under the same parent-first writer guard."""
-    return with_plot_writers((plot_id,), lambda plots: write(plots[plot_id]))
+    return with_plot_writers((plot_id,), lambda plots: write(plots[plot_id]), using=using)
 
 
-def with_plot_writers(plot_ids, write):
+def with_plot_writers(plot_ids, write, *, using=None):
     """Reserve the SQLite writer, then acquire the full set of parents in PK order."""
-    plot_ids = sorted(set(plot_ids))
+    using = using or router.db_for_write(PlotThread) or DEFAULT_DB_ALIAS
     for attempt in range(3):
         try:
-            with transaction.atomic():
-                plots = PlotThread.objects
-                if connection.vendor == "sqlite":
-                    plots.filter(pk__in=plot_ids).update(status=F("status"))
-                locked = {
-                    plot_id: plots.select_for_update().get(pk=plot_id) for plot_id in plot_ids
-                }
-                return write(locked)
+            with transaction.atomic(using=using):
+                return write(lock_plot_parents(plot_ids, using))
         except OperationalError as exc:
-            if connection.vendor != "sqlite" or "locked" not in str(exc).lower() or attempt == 2:
+            if (
+                transaction.get_connection(using).in_atomic_block
+                or connections[using].vendor != "sqlite"
+                or "locked" not in str(exc).lower()
+                or attempt == 2
+            ):
                 raise
             sleep(0.025 * (attempt + 1))
 

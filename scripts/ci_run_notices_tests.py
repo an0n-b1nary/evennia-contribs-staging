@@ -65,7 +65,7 @@ TOPICS_PROFILES = {
         "test_calendar_boards_direct_link_and_post_archive",
     ),
     "plots-scenes": (("plots", "scenes"), "test_preference_matrix_selects_one_native_group"),
-    "plots-boards": (("plots", "boards"), "test_plots_alone_discover_major_tags"),
+    "plots-boards": (("plots", "boards"), "test_plots_board_direct_link"),
     "social": (("lore", "social", "posing"), "test_lore_major_promotion_and_public_metadata_only"),
 }
 TOPICS_TEST = "evennia_notices.tests.test_topic_routing.TopicRoutingTests"

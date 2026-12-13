@@ -39,6 +39,7 @@ class TopicConcurrencyTests(TransactionTestCase):
         self.addCleanup(scratch.cleanup)
         self.addCleanup(self.restore, original, original.settings_dict.copy())
         location = Path(scratch.name) / "topics.sqlite3"
+        self.original_path = location
         with sqlite3.connect(location) as db:
             original.connection.backup(db)
         config = {**original.settings_dict, "NAME": str(location), "OPTIONS": {"timeout": 10}}
@@ -101,3 +102,75 @@ class TopicConcurrencyTests(TransactionTestCase):
         self.assertEqual(DeliveryReceipt.objects.filter(source="topics").count(), 1)
         self.assertEqual(TopicItemReceipt.objects.count(), 1)
         self.assertFalse(TopicOutbox.objects.filter(settled_at__isnull=True).exists())
+
+    def test_on_commit_writer_enters_a_new_unit(self):
+        from django.db import transaction
+
+        from evennia_links.topics import producer_unit
+        from evennia_lore.models import LoreEntry
+
+        second = LoreEntry.create_entry("Deferred writer", self.author)
+        with producer_unit("default"):
+            self.entry.tags.add(self.major)
+            transaction.on_commit(lambda: second.tags.add(self.major))
+        self.assertEqual(TopicOutbox.objects.count(), 2)
+        self.assertEqual(TopicItemReceipt.objects.count(), 2)
+
+    def test_colocated_and_split_aliases_do_not_route_to_overlapping_primary_ids(self):
+        from django.db import router
+        from evennia.accounts.models import AccountDB
+        from evennia.objects.models import ObjectDB
+
+        from evennia_lore.models import LoreEntry, LoreTag
+
+        using = "topic_writers"
+        path = Path(self.original_path).with_name("alias.sqlite3")
+        original = connections["default"]
+        with sqlite3.connect(path) as db:
+            original.connection.backup(db)
+        config = {**original.settings_dict, "NAME": str(path)}
+        alternate = DatabaseWrapper(config, using)
+        alternate.ensure_connection()
+        connections.databases[using] = config
+        connections[using] = alternate
+
+        def restore_alias():
+            alternate.close()
+            del connections[using]
+            del connections.databases[using]
+            for cls in (AccountDB, ObjectDB):
+                for instance in cls.get_all_cached_instances():
+                    if instance._state.db == using:
+                        instance.flush_from_cache(force=True)
+
+        self.addCleanup(restore_alias)
+
+        class Split:
+            def db_for_write(self, model, **hints):
+                return using if model._meta.app_label == "evennia_lore" else "default"
+
+            db_for_read = db_for_write
+
+        class Colocated:
+            def db_for_write(self, model, **hints):
+                return using
+
+            db_for_read = db_for_write
+
+        entry = LoreEntry.objects.using(using).get(pk=self.entry.pk)
+        tag = LoreTag.objects.using(using).get(pk=self.major.pk)
+        with patch.object(router, "routers", [Split()]):
+            entry.tags.add(tag)
+            self.assertTrue(entry.tags.filter(pk=tag.pk).exists())
+            self.assertFalse(TopicOutbox.objects.using(using).exists())
+            entry.tags.remove(tag)
+        with patch.object(router, "routers", [Colocated()]):
+            account = AccountDB.objects.using(using).get(pk=self.account.pk)
+            character = ObjectDB.objects.using(using).get(pk=self.character.pk)
+            entry.tags.add(tag)
+            self.assertEqual(TopicItemReceipt.objects.using(using).count(), 1)
+            from evennia_notices.services import project
+
+            self.assertIn("Writer race", project(NoticeContext(account, character))[0].text)
+        self.assertFalse(TopicOutbox.objects.using("default").exists())
+        self.assertFalse(self.entry.tags.filter(pk=self.major.pk).exists())

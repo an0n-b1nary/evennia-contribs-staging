@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from importlib.metadata import version
 from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import patch
@@ -52,6 +53,8 @@ def worker(game, phase):
 
     if phase in {"before", "after"}:
         call_command("migrate", interactive=False, verbosity=0)
+    elif phase == "notices-only":
+        call_command("migrate", "evennia_notices", interactive=False, verbosity=0)
     state_path = game / "topic-upgrade-state.json"
     if phase == "before":
         from evennia_notices.models import DeliveryReceipt
@@ -95,6 +98,57 @@ def worker(game, phase):
     viewer = ObjectDB.objects.get(pk=state["characters"][0])
     author = ObjectDB.objects.get(pk=state["characters"][1])
     plot = PlotThread.objects.get(pk=state["plot"])
+    context = NoticeContext(account, viewer)
+    if phase in {"pre-schema", "notices-only"}:
+        from evennia_notices.models import DeliveryReceipt
+        from evennia_notices.services import project
+
+        scene = Scene.objects.create(title=f"Native during {phase}", creator=author)
+        ScenePlotLink.create_link(scene, plot, linked_by=author)
+        assert project(context, source="plots")
+        assert LoreTag.objects.create(name=f"Tag during {phase}", is_major=True)
+        state["old_receipts"] = list(
+            DeliveryReceipt.objects.order_by("pk").values_list("pk", flat=True)
+        )
+        state_path.write_text(json.dumps(state))
+        print(f"Native writers and projection survived {phase}")
+        return
+    if phase in {"old-notices", "old-plots", "managed-restored"}:
+        from evennia_notices.models import DeliveryReceipt
+        from evennia_notices.services import maintain, project
+
+        author_account = AccountDB.objects.get(pk=state["author_account"])
+        other = NoticeContext(author_account, viewer)
+        occurrence = state["split"]
+        native = DeliveryReceipt.objects.get(
+            recipient__character=viewer, source="plots", event_id=occurrence
+        )
+        assert native.stored_event_id
+        if phase == "old-notices":
+            assert version("evennia-notices") == "0.1.3"
+        elif phase == "old-plots":
+            assert version("evennia-plots") == "0.8.3"
+        else:
+            assert version("evennia-notices") == "0.1.4"
+            assert version("evennia-plots") == "0.8.4"
+        assert not any(
+            occurrence in {event.event_id for event in item.events}
+            for item in project(context, source="plots")
+        )
+        winning = any(
+            occurrence in {event.event_id for event in item.events}
+            for item in project(other, source="plots")
+        )
+        assert winning is (phase == "managed-restored")
+        maintain()
+        native.refresh_from_db()
+        assert native.stored_event_id
+        if phase == "managed-restored":
+            assert any(
+                "Split winner scene" in item.text for item in project(context, source="topics")
+            )
+        print(f"Split winners preserved in {phase}")
+        return
     if phase == "absent":
         from evennia_plots.notices import _safe_route
 
@@ -157,12 +211,40 @@ def worker(game, phase):
         )
         print("Restored Inbox without replaying the native send or changing prior receipts")
 
+        from evennia_links.characters import account_ids
+        from evennia_notices.services import set_preference
+
+        author_account = AccountDB.objects.get(pk=account_ids(author)[0])
+        author_account.characters.add(viewer)
+        other = NoticeContext(author_account, viewer)
+        set_preference(context, "topics", "immediate")
+        set_preference(other, "plots", "immediate")
+        scene = Scene.objects.create(title="Split winner scene", creator=author)
+        ScenePlotLink.create_link(scene, plot, linked_by=author)
+        split = TopicOccurrenceReceipt.objects.filter(recipient__character=viewer).latest("pk")
+        assert split.grants == {str(account.pk): "topics", str(author_account.pk): "plots"}
+        state.update(author_account=author_account.pk, split=split.occurrence)
+        state_path.write_text(json.dumps(state))
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("game", type=Path)
     parser.add_argument("--base", required=True)
-    parser.add_argument("--worker", choices=("before", "after", "absent", "restored"))
+    parser.add_argument(
+        "--worker",
+        choices=(
+            "before",
+            "pre-schema",
+            "notices-only",
+            "after",
+            "absent",
+            "restored",
+            "old-notices",
+            "old-plots",
+            "managed-restored",
+        ),
+    )
     args = parser.parse_args()
     if args.worker:
         worker(args.game, args.worker)
@@ -189,12 +271,48 @@ def main():
                 stdin=subprocess.DEVNULL,
             )
 
+        def partner(tree, name):
+            package = tree / f"contribs/game_systems/evennia_{name}"
+            wheel_dir = Path(temporary) / f"{tree.name}-{name}-wheel"
+            wheel_dir.mkdir(exist_ok=True)
+            uv = shutil.which("uv")
+            if not tuple(wheel_dir.glob("*.whl")):
+                command = (
+                    [uv, "build", "--wheel", "--out-dir", str(wheel_dir), str(package)]
+                    if uv
+                    else [
+                        sys.executable,
+                        "-m",
+                        "pip",
+                        "wheel",
+                        "--no-deps",
+                        "--no-build-isolation",
+                        "-w",
+                        str(wheel_dir),
+                        str(package),
+                    ]
+                )
+                subprocess.run(command, check=True, stdin=subprocess.DEVNULL)
+            (wheel,) = wheel_dir.glob("*.whl")
+            subprocess.run(
+                [
+                    *pip_install_command(),
+                    "--no-deps",
+                    "--reinstall" if uv else "--force-reinstall",
+                    str(wheel),
+                ],
+                check=True,
+                stdin=subprocess.DEVNULL,
+            )
+
         try:
             install(base)
             settings.write_text(settings.read_text() + suffix)
             run("before")
             install(ROOT)
             settings.write_text(current)
+            run("pre-schema")
+            run("notices-only")
             run("after")
             uninstall = pip_install_command()
             uninstall[uninstall.index("install")] = "uninstall"
@@ -206,6 +324,11 @@ def main():
             install(ROOT)
             settings.write_text(current)
             run("restored")
+            for name in ("notices", "plots"):
+                partner(base, name)
+                run(f"old-{name}")
+                partner(ROOT, name)
+                run("managed-restored")
         finally:
             install(ROOT)
 

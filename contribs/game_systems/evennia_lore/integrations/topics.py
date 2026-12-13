@@ -89,6 +89,13 @@ class LoreTopics(TagTopicProvider):
                 subject_for(link.entry),
                 (link.entry_id, link.pk, target.pk),
                 actors,
+                anchors=(
+                    link.created_at.isoformat(),
+                    region._meta.label_lower,
+                    target.created_at.isoformat(),
+                    str(link.created_by_id),
+                    str(link.entry.author_id),
+                ),
             )
 
     def resolve(self, sender, evidence, context, using, **kwargs):

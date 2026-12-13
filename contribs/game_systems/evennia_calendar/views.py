@@ -637,8 +637,18 @@ class EventTagView(CalendarAuthoringMixin, FormView):
         )
         return context
 
+    def post(self, request, *args, **kwargs):
+        from evennia_links.topics import topic_actor, topic_write
+
+        with topic_write(CalendarEvent):
+            character = ObjectDB.objects.get(pk=self.get_character())
+            with topic_actor(character):
+                return super().post(request, *args, **kwargs)
+
     def form_valid(self, form):
-        event = self._get_event()
+        event = _event_or_404(self.kwargs["pk"])
+        self.check_permission(self.get_character(), event)
+        self._event = event
         tag_name = form.cleaned_data["tag_name"].strip()
         action = form.cleaned_data["action"]
         tag = EventTag.objects.filter(name__iexact=tag_name).first()

@@ -111,7 +111,7 @@ class LinkedTopicProvider:
         self.parent_model = parent.model
         self.model = subject_model()
 
-    def register(self, *, guard_bridge=True):
+    def register(self, *, bridge_guard=None):
         from .topics import resolve_evidence, subject_transitions
 
         if self.model is None:
@@ -129,8 +129,7 @@ class LinkedTopicProvider:
             weak=False,
         )
         self.parent.links.append(self)
-        if guard_bridge:
-            guard_save(self.bridge, self.capture_links)
+        guard_save(self.bridge, self.capture_links, guard=bridge_guard)
 
     def capture_links(self, using, ids):
         return self._paths(self.bridge.objects.using(using).filter(pk__in=ids), using)
@@ -189,6 +188,14 @@ class LinkedTopicProvider:
                     (link.pk, parent.pk, item.pk, tag.pk),
                     actors,
                     not actors,
+                    (
+                        link.created_at.isoformat(),
+                        parent._meta.label_lower,
+                        parent.created_at.isoformat(),
+                        str(parent_actor),
+                        str(link.created_by_id),
+                        *(str(pk) for pk in subject_actors),
+                    ),
                 )
 
     def resolve(self, sender, evidence, context, using, **kwargs):

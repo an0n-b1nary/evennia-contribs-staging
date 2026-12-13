@@ -247,6 +247,20 @@ class TopicRoutingTests(EvenniaTest):
         self.assertEqual([item.notice.source for item in project(self.context)], ["plots"])
         self.assertEqual([item.notice.source for item in project(alternate)], ["topics"])
         self.assertEqual(TopicOccurrenceReceipt.objects.count(), 1)
+        if apps.is_installed("evennia_social"):
+            from evennia.utils.create import create_account, create_object
+
+            from evennia_social import ignore
+
+            account = create_account("Unrelated ignore account", "", "topic-test-password")
+            unrelated = create_object("evennia.DefaultCharacter", key="Unrelated", nohome=True)
+            account.characters.add(unrelated)
+            scene.archive()
+            self.assertTrue(ignore.set_entry(self.account2, unrelated))
+            self.assertIsNotNone(ignore.remove_entry(self.account2, unrelated))
+            scene.unarchive()
+            self.assertEqual([item.notice.source for item in project(self.context)], ["plots"])
+            self.assertEqual([item.notice.source for item in project(alternate)], ["topics"])
         topic = project(alternate)[0]
         mutate(alternate, topic.notice.public_ref, "clear")
         self.assertFalse(project(self.context, status="unread"))
@@ -295,3 +309,21 @@ class TopicRoutingTests(EvenniaTest):
         drain(self.char1)
         self.assertEqual(DeliveryReceipt.objects.filter(source="topics").count(), 1)
         self.assertFalse(project(self.context))
+
+    def test_plots_board_direct_link(self):
+        self.require("plots", "boards")
+        from evennia_boards.models import Board, Post
+        from evennia_plots.models import PlotBoardLink, PlotTag, PlotThread
+
+        plot = PlotThread.create_thread("Plot for linked Board post", self.char2)
+        plot.activate()
+        tag = PlotTag.objects.create(name="Board linkage", is_major=True)
+        plot.tags.add(tag)
+        change_follow(self.context, make_topic("tag", tag.name).key)
+        board = Board.objects.create(name="Topic-linked Board")
+        post = Post.create_post(board, self.char2, "Direct linked Board post", "")
+        PlotBoardLink.create_link(plot, post, linked_by=self.char2)
+        drain(self.char1)
+        self.assertIn("Direct linked Board post", project(self.context, source="topics")[0].text)
+        post.archive()
+        self.assertFalse(project(self.context, source="topics"))

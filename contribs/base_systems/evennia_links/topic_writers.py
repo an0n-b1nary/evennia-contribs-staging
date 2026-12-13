@@ -2,14 +2,14 @@
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
 """Writer boundaries for the specific domain relations participating in Topics."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from functools import cache, cached_property, wraps
 
 from django.db import router
 from django.db.models.fields.related_descriptors import ManyToManyDescriptor
 
-from .topics import backend, producer_unit, record_automated_origin, topic_actor
+from .topics import backend, producer_unit, record_automated_origin, topic_write
 
 _native_link_models = ContextVar("topic_native_link_models", default=frozenset())
 
@@ -29,16 +29,17 @@ class TopicWriterAdmin:
     def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
         render = super().changeform_view
         if request.method == "POST":
-            with producer_unit(router.db_for_write(self.model)), topic_actor(request.user):
+            actor = request.user if request.user.is_authenticated else None
+            with topic_write(self.model, actor):
                 return render(request, object_id, form_url, extra_context)
         return render(request, object_id, form_url, extra_context)
 
 
-def _write(using, snapshot, operation):
+def _write(using, snapshot, operation, around=None):
     provider = backend(using)
     if provider is None:
         return operation()
-    with provider.unit(using):
+    with provider.unit(using), around() if around else nullcontext():
         before = provider.eligible(snapshot(), using)
         result = operation()
         after = provider.eligible(snapshot(), using)
@@ -46,7 +47,7 @@ def _write(using, snapshot, operation):
         return result
 
 
-def guard_save(model, capture, *, fields=()):
+def guard_save(model, capture, *, fields=(), guard=None):
     """Wrap one owned model's ordinary save, leaving fixture save_base untouched."""
     original = model.save
     if getattr(original, "_topic_model", None) is model:
@@ -72,7 +73,9 @@ def guard_save(model, capture, *, fields=()):
 
         if model in _native_link_models.get():
             return operation()
-        return _write(using, snapshot, operation)
+        return _write(
+            using, snapshot, operation, lambda: guard(self, using) if guard else nullcontext()
+        )
 
     save._topic_model = model
     model.save = save

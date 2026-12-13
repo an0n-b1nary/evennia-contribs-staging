@@ -3,6 +3,7 @@
 """Character scope, canonical addresses, and independent enrollment generations."""
 
 from django.apps import apps
+from django.test import override_settings
 from evennia.utils.test_resources import EvenniaCommandTest
 
 from evennia_links.notices import NoticeContext
@@ -20,6 +21,7 @@ def plot_topics(**kwargs):
     return {"plots": [make_topic("tag", "SUMMER"), make_topic("tag", "Straße")]}
 
 
+@override_settings(LINKS_NOTICE_SOURCES={"topics": "evennia_notices.topics.TopicsSource"})
 class TopicFollowTests(EvenniaCommandTest):
     def setUp(self):
         super().setUp()

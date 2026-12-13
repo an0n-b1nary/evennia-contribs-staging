@@ -186,7 +186,7 @@ class ThreadLinkAdmin(admin.ModelAdmin):
 
 
 @admin.register(ScenePlotLink)
-class ScenePlotLinkAdmin(admin.ModelAdmin):
+class ScenePlotLinkAdmin(TopicWriterAdmin, admin.ModelAdmin):
     list_display = ["scene_id", "thread", "created_by_name", "created_at"]  # noqa: RUF012
     readonly_fields = ["created_at"]  # noqa: RUF012
 
@@ -199,7 +199,7 @@ class PlotCalendarLinkAdmin(admin.ModelAdmin):
 
 
 @admin.register(PlotBoardLink)
-class PlotBoardLinkAdmin(admin.ModelAdmin):
+class PlotBoardLinkAdmin(TopicWriterAdmin, admin.ModelAdmin):
     list_display = ["thread", "post_id", "is_ic_post", "created_by_name", "created_at"]  # noqa: RUF012
     list_filter = ["is_ic_post"]  # noqa: RUF012
     readonly_fields = ["created_at"]  # noqa: RUF012
