@@ -9,6 +9,25 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `permissions.rooms_web_visible(rooms, viewer)` and
+  `permissions.visible_plane_ids(planes, viewer=..., staff=...)`: the room and plane
+  visibility checks for many rooms or planes at once, with the same answers as
+  `is_room_web_visible` and `is_plane_visible` and a fixed number of queries.
+- `MAPS_ROOM_VISIBILITY` may offer a batch form as its `.many` attribute,
+  `many(rooms, viewer) -> {room.pk: True | False | None}` (the contract Evennia Links'
+  `room_visibility_many` uses). `None` hides that room.
+
+### Changed
+
+- The tile feed checks portal destinations' planes and rooms in batch, so its cost no
+  longer grows with the number of portal cells. A `MAPS_ROOM_VISIBILITY` callable with a
+  `.many` attribute (such as evennia-building's `room_visibility`) is now asked in batch
+  for portal destinations; a batch that raises, leaves out a room or answers anything
+  but `True`, `False` or `None` hides every room in it (logged). A callable without
+  `.many` is still asked room by room, never more often than before.
+
 ## [0.14.0] - 2026-12-11
 
 ### Added

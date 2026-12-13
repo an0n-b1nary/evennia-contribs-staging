@@ -16,8 +16,21 @@ Settings:
         consult it: only those two flags keep an exit's direction off the map
         (see ``direction.destination_hidden``).
 
+        The callable may offer a batch form as its ``many`` attribute, as
+        Evennia Links' ``room_visibility_many`` does: ``many(rooms, viewer)``
+        is called once and must return a dict mapping every room's pk to
+        exactly ``True``, ``False`` or ``None``. ``None`` hides that room
+        (as ``bool(None)`` does in the single form). Any other value (``1``
+        or ``0`` included), a missing pk or an exception hides every room in
+        the batch, and is logged. Maps asks in batch wherever it needs many
+        answers at once: portal destinations and the rooms inside a portal
+        cell's interiors (``rooms_web_visible``, ``visible_plane_ids``).
+
 ``is_room_web_visible`` is a privacy predicate, so every uncertain answer
-resolves to "hidden". See its docstring for why.
+resolves to "hidden". See its docstring for why. ``rooms_web_visible`` and
+``visible_plane_ids`` give the same answers for many rooms and planes at
+once; tests compare them against the single forms over every room and
+plane.
 
 **This is a deliberate ten-line duplicate of
 ``evennia_regions.permissions.is_room_web_visible``.** A map tile and a
@@ -161,6 +174,82 @@ def is_room_web_visible(room, viewer=None) -> bool:
         return False
 
 
+def _room_visibility_override():
+    """The MAPS_ROOM_VISIBILITY callable: (path, callable) or (path, None).
+
+    ``(None, None)`` when the setting is unset. A path that fails to import
+    or resolves to None is logged and returned as ``(path, None)``, which
+    callers treat as "hide every room", as ``is_room_web_visible`` does.
+    """
+    override_path = getattr(settings, "MAPS_ROOM_VISIBILITY", None)
+    if not override_path:
+        return None, None
+    try:
+        override = resolve_dotted(override_path)
+    except Exception:
+        _log.exception(
+            "evennia_maps: MAPS_ROOM_VISIBILITY=%r failed to import; hiding all rooms",
+            override_path,
+        )
+        return override_path, None
+    if override is None:
+        _log.error(
+            "evennia_maps: MAPS_ROOM_VISIBILITY=%r resolved to None; hiding all rooms",
+            override_path,
+        )
+    return override_path, override
+
+
+def rooms_web_visible(rooms, viewer=None) -> dict:
+    """``is_room_web_visible()`` for many rooms: ``{room.pk: bool}``.
+
+    Each room gets the same answer the single form gives it.
+
+    - Without ``MAPS_ROOM_VISIBILITY``, each room's ``room_type`` and
+      ``allow_teleport`` flags are read per room through Evennia's
+      attribute cache. That costs no queries when the cache is warm, and
+      about two queries per never-seen room after a restart.
+    - With an override that has a ``many`` attribute, ``many(rooms,
+      viewer)`` is called once for all the rooms. It must map every
+      room's pk to exactly True, False or None; None hides that room.
+      Anything else, a missing pk or an exception hides every room in the
+      batch and is logged (fails closed, as the single form does).
+    - With an override that has no ``many``, each room is asked through
+      the single form, so it costs whatever the game's callable costs per
+      room.
+
+    Args:
+        rooms (iterable): Room objects; None entries are skipped.
+        viewer: The web character, or None.
+
+    Returns:
+        dict: room pk -> bool.
+    """
+    rooms = {room.pk: room for room in rooms if room is not None}
+    if not rooms:
+        return {}
+    override_path, override = _room_visibility_override()
+    if not override_path:
+        return {pk: _default_room_visible(room) for pk, room in rooms.items()}
+    if override is None:
+        return dict.fromkeys(rooms, False)
+    many = getattr(override, "many", None)
+    if many is None:
+        return {pk: is_room_web_visible(room, viewer) for pk, room in rooms.items()}
+    try:
+        answers = many(list(rooms.values()), viewer)
+        result = {pk: answers[pk] for pk in rooms}
+        if any(value is not None and type(value) is not bool for value in result.values()):
+            raise ValueError("the batch form must answer True, False or None per room")
+    except Exception:
+        _log.exception(
+            "evennia_maps: MAPS_ROOM_VISIBILITY=%r batch form failed; hiding every room in the batch",
+            override_path,
+        )
+        return dict.fromkeys(rooms, False)
+    return {pk: bool(value) for pk, value in result.items()}
+
+
 def is_plane_visible(plane, *, viewer=None, staff=False):
     """Guard plane metadata as well as tiles. Unanchored planes stay public.
 
@@ -178,6 +267,89 @@ def is_plane_visible(plane, *, viewer=None, staff=False):
     return any(
         is_room_web_visible(tile.room, viewer) for tile in plane.tiles.select_related("room")
     )
+
+
+def visible_plane_ids(planes, *, viewer=None, staff=False, known=None) -> set:
+    """``is_plane_visible()`` for many planes, in a fixed number of queries.
+
+    Same answer per plane as the single form: an archived plane is out; for
+    staff, or an unanchored plane, it is in; otherwise it is in when its
+    anchor room is visible to *viewer* and any of its own rooms is.
+
+    Anchored planes cost one tiles query in all, plus one anchor query for
+    planes whose ``visibility_room`` isn't already loaded. Room answers:
+
+    - without ``MAPS_ROOM_VISIBILITY``, or with an override offering a
+      ``many`` batch form: one ``rooms_web_visible`` call for every anchor
+      and tile room;
+    - with an override that has only the single form: the anchor, then the
+      plane's rooms one by one until the first visible one, as
+      ``is_plane_visible`` does, so a game with only the single form never
+      pays more policy calls than it did plane by plane.
+
+    Args:
+        planes (iterable): MapPlane rows.
+        viewer: The web character, or None.
+        staff (bool): Whether the viewer is staff.
+        known (dict, optional): ``{room_pk: bool}`` room answers for this
+            viewer. Read before asking and filled in place with every
+            answer computed here, so a caller can reuse them.
+
+    Returns:
+        set: pks of the planes *viewer* may see.
+    """
+    visible = set()
+    anchored = {}
+    for plane in planes:
+        if plane.is_archived:
+            continue
+        if staff or plane.visibility_room_id is None:
+            visible.add(plane.pk)
+        else:
+            anchored[plane.pk] = plane
+    if not anchored:
+        return visible
+    from evennia.objects.models import ObjectDB
+
+    from evennia_maps.models import RoomTile
+
+    known = {} if known is None else known
+    anchors = {}
+    for plane in anchored.values():
+        # portals_by_room loads anchors with its tiles; ask only for the rest.
+        loaded = type(plane)._meta.get_field("visibility_room").is_cached(plane)
+        if loaded and plane.visibility_room is not None:
+            anchors[plane.visibility_room_id] = plane.visibility_room
+    missing = {plane.visibility_room_id for plane in anchored.values()} - anchors.keys()
+    if missing:
+        anchors.update((room.pk, room) for room in ObjectDB.objects.filter(pk__in=missing))
+    rooms_by_plane = {pk: [] for pk in anchored}
+    tiles = RoomTile.objects.filter(plane_id__in=anchored).select_related("room").order_by("pk")
+    for tile in tiles:
+        if tile.room is not None:
+            rooms_by_plane[tile.plane_id].append(tile.room)
+
+    override_path, override = _room_visibility_override()
+    room_by_room = override is not None and getattr(override, "many", None) is None
+    if not room_by_room:
+        rooms = [*anchors.values(), *(room for rooms in rooms_by_plane.values() for room in rooms)]
+        unknown = [room for room in rooms if room.pk not in known]
+        if override_path and override is None:
+            known.update(dict.fromkeys((room.pk for room in unknown), False))
+        else:
+            known.update(rooms_web_visible(unknown, viewer))
+
+    def answer(room):
+        if room.pk not in known:
+            known[room.pk] = is_room_web_visible(room, viewer)
+        return known[room.pk]
+
+    for pk, plane in anchored.items():
+        anchor = anchors.get(plane.visibility_room_id)
+        # An anchor grants access to the stack, not to every floor's metadata.
+        if anchor is not None and answer(anchor) and any(map(answer, rooms_by_plane[pk])):
+            visible.add(pk)
+    return visible
 
 
 def visible_planes(queryset, *, viewer=None, staff=False):

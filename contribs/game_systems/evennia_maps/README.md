@@ -128,7 +128,7 @@ as a command would be a lie.
 | `MAPS_TERRAINS` | `{}` | `{terrain_key: {"label", "color", "sprite"}}`, each field optional: how a terrain looks on the web map. See [Terrain display](#terrain-display) |
 | `MAPS_TERRAIN_TILESET` | `{}` | `{terrain_key: sprite_url}`, the older sprite-only table; used when `MAPS_TERRAINS` gives a terrain no sprite |
 | `MAPS_UNMAPPABLE_ROOM_TYPES` | `()` | `room_type` values the auto-placer must never map — an OOC lounge, a chargen suite. Digging a directional exit into one places nothing; `+map/place` still honours an explicit request, and `/check` reports the result. **Not a privacy setting** — see below |
-| `MAPS_ROOM_VISIBILITY` | unset | Dotted path to a `callable(room) -> bool` replacing the default room-hiding rule. **Fails closed** — see below |
+| `MAPS_ROOM_VISIBILITY` | unset | Dotted path to a `callable(room[, viewer]) -> bool` replacing the default room-hiding rule. It may offer a batch form as its `.many` attribute: `many(rooms, viewer)` must return a dict mapping every room's pk to exactly `True`, `False` or `None` (`None` hides that room); any other value (`1`/`0` included), a missing pk or an exception hides every room in the batch (logged). **Fails closed** — see below |
 | `MAPS_OVERLAY_URL_NAMES` | see below | Route names the map links out to, merged over the defaults |
 | `MAPS_TILES_URL_NAME` | `"api-plane-tiles"` | Route name of the tile feed. Set to `""` to turn the live map off |
 | `MAPS_TILE_DETAIL_URL_NAME` | `"api-plane-tile-detail"` | Route name of the room panel's detail route. Set to `""` and the panel shows only what the tile feed carries |
@@ -365,6 +365,20 @@ shown. `MAPS_ROOM_VISIBILITY` replaces the rule wholesale; a configured-but-unus
 value **hides every room** rather than falling back to the default, because a game only
 overrides this when its rules are *stricter*, and silently reverting on a typo would
 publish exactly what the operator was trying to withhold.
+
+Where Maps needs many answers at once (portal destinations), it asks in batch:
+`permissions.rooms_web_visible(rooms, viewer)` and
+`permissions.visible_plane_ids(planes, viewer=..., staff=...)` give exactly the answers
+`is_room_web_visible` and `is_plane_visible` give one by one, at a cost that doesn't grow
+with the number of portal cells:
+
+- Without `MAPS_ROOM_VISIBILITY`, each room's `room_type`/`allow_teleport` flags are read
+  per room through Evennia's attribute cache. That costs no queries when the cache is
+  warm, and about two queries per never-seen room after a restart.
+- A `MAPS_ROOM_VISIBILITY` callable with a `.many` batch form is called once per batch
+  (see the Settings table for its contract). A batch that fails hides every room in it.
+- A callable without `.many` is asked room by room, and a plane's rooms only until the
+  first visible one, as before, so it costs no more calls than it did.
 
 ### Off-map room types
 
@@ -653,6 +667,14 @@ The viewer is the selected character on web requests, the caller in-game,
 and `None` for anonymous/public rendering. Errors hide the room. Staff keep
 the existing command/web staff override; the callback need not implement it.
 If regions is installed, set `REGIONS_ROOM_VISIBILITY` to the same callback.
+
+A callback whose rule costs a query per room should also offer the batch form
+`callback.many = many(rooms, viewer) -> {room.pk: True | False | None}`, the
+contract Evennia Links' `room_visibility_many` uses (evennia-building's
+`room_visibility` already has one). Maps then answers every portal destination
+on a plane in one call. It must give the same answers the single form gives;
+`None` hides the room, and any other non-boolean value, a missing pk or an
+exception hides every room in the batch (logged). Regions ignores `.many`.
 
 `MapPlane.visibility_room` optionally anchors **plane access** to a room's
 visibility. This guards names, direct URLs, empty planes, floor lists, portal
