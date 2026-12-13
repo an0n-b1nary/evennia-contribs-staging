@@ -109,22 +109,24 @@ def record_link_witness(activity, paths, using):
     )
 
 
-def link_witness_matches(activity, using):
+def link_witness_status(activity, using):
     from evennia_plots.models import TopicLinkWitness
 
+    if not storage_ready(using):
+        return "defer"
     witness = TopicLinkWitness.objects.using(using).filter(activity=activity).first()
     if (
         witness is None
         or not isinstance(witness.actor_ids, dict)
         or witness.actor_ids.get("activity") != activity.actor_ids
     ):
-        return False
+        return "invalid"
     for link_provider in provider.links:
         if link_provider.key != witness.bridge:
             continue
         subject = link_provider.subject_model()
-        if subject is None or subject._meta.label_lower != witness.subject:
-            return False
+        if not link_provider.available(using) or subject._meta.label_lower != witness.subject:
+            return "defer"
         link = (
             link_provider.bridge.objects.using(using)
             .filter(
@@ -138,26 +140,28 @@ def link_witness_matches(activity, using):
             .first()
         )
         if link is None or link.created_by_id != witness.actor_ids.get("linker"):
-            return False
+            return "invalid"
         item = (
             subject._base_manager.using(using)
             .filter(pk=witness.subject_id, created_at=witness.subject_created_at)
             .first()
         )
         authors = subject_authors(item) if item else None
-        return authors is not None and list(authors) == witness.actor_ids.get("subject")
+        return (
+            "visible"
+            if authors is not None and list(authors) == witness.actor_ids.get("subject")
+            else "invalid"
+        )
 
-    return False
+    return "defer"
 
 
 def storage_ready(using):
-    from django.db import router
-
-    from evennia_links.topic_schema import topic_schema_ready
+    from evennia_links.topic_schema import topic_models_colocated, topic_schema_ready
     from evennia_plots.models import PlotNoticeReceipt, TopicLinkWitness
 
     models = PlotActivity, PlotNoticeReceipt, TopicLinkWitness
-    return all(router.allow_migrate_model(using, model) for model in models) and topic_schema_ready(
+    return topic_models_colocated(using, PlotThread, *models) and topic_schema_ready(
         using,
         "evennia_plots",
         "0008_alter_plotnoticereceipt_state_topiclinkwitness",

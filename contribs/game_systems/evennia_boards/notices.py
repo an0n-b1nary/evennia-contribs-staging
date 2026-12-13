@@ -7,7 +7,7 @@ import time
 
 from django.apps import apps
 from django.conf import settings
-from django.db import OperationalError, connection, transaction
+from django.db import OperationalError, connection, router, transaction
 from django.db.models import F, Max, Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -41,23 +41,28 @@ def _inbox_enabled():
     return True
 
 
-def _account_lock(account_id):
-    AccountDB.objects.filter(pk=account_id).update(last_login=F("last_login"))
-    account = AccountDB.objects.select_for_update().get(pk=account_id)
+def _account_lock(account_id, using=None):
+    accounts = AccountDB.objects.using(using)
+    accounts.filter(pk=account_id).update(last_login=F("last_login"))
+    account = accounts.select_for_update().get(pk=account_id)
     account.attributes.reset_cache()
     return account
 
 
-def _subscriptions(account_id):
-    return Subscription.objects.filter(account_id=account_id).order_by(
-        "board__order", "board__name", "pk"
+def _subscriptions(account_id, using=None):
+    return (
+        Subscription.objects.using(using)
+        .filter(account_id=account_id)
+        .order_by("board__order", "board__name", "pk")
     )
 
 
 def _scope(subscription, *, position=_INITIAL, ceiling=None, inbox=False):
-    upper = Post.all_objects.filter(board_id=subscription.board_id).aggregate(last=Max("pk"))[
-        "last"
-    ]
+    upper = (
+        Post.all_objects.using(subscription._state.db)
+        .filter(board_id=subscription.board_id)
+        .aggregate(last=Max("pk"))["last"]
+    )
     if ceiling is not None:
         upper = min(upper or 0, ceiling)
     position = subscription.discovery_post_id if position is _INITIAL else position
@@ -78,7 +83,7 @@ def _checkpoint(subscription, upper, *, acknowledged):
     fields = {"discovery_post_id": upper}
     if acknowledged:
         fields["last_notified_at"] = timezone.now()
-    Subscription.objects.filter(pk=subscription.pk).update(**fields)
+    Subscription.objects.using(subscription._state.db).filter(pk=subscription.pk).update(**fields)
 
 
 class _StrictPolicy:
@@ -90,7 +95,7 @@ class _StrictPolicy:
 
     def load(self, rows):
         ids = {row[2] for row in rows if row[2] is not None and row[2] not in self.statuses}
-        for author_id, actor in ObjectDB.objects.in_bulk(ids).items():
+        for author_id, actor in ObjectDB.objects.using(self.account._state.db).in_bulk(ids).items():
             self.statuses[author_id] = notice_ignore_status(
                 self.account, actor, policy_cache=self.cache
             )
@@ -118,16 +123,20 @@ def _disposition(result, account):
     if result.status == "duplicate":
         from evennia_notices.models import DeliveryReceipt
 
-        return DeliveryReceipt.objects.get(
-            pk=result.receipt, recipient__account=account, source=SOURCE
-        ).disposition
+        return (
+            DeliveryReceipt.objects.using(account._state.db)
+            .get(pk=result.receipt, recipient__account=account, source=SOURCE)
+            .disposition
+        )
     return result.status
 
 
 def _eligible_posts(account, subscription, scope, *, floor):
-    return Post.objects.filter(
-        _scope_filter(scope, floor=floor), board_id=subscription.board_id
-    ).exclude(read_suppressions__account_id=account.pk)
+    return (
+        Post.objects.using(subscription._state.db)
+        .filter(_scope_filter(scope, floor=floor), board_id=subscription.board_id)
+        .exclude(read_suppressions__account_id=account.pk)
+    )
 
 
 def _witnesses(subscription, posts, *, policy=None):
@@ -180,10 +189,13 @@ def _route_witness(account, subscription, scopes, *, policy, off, fresh_post, no
 def _prepare_locked(account, *, board_id=None, fresh_post=None, nowait=False):
     from evennia_notices.services import effective_mode
 
+    using = account._state.db
     off = effective_mode(account, SOURCE) == "off"
     policy = _StrictPolicy(account)
-    pending = list(StandaloneNoticeClaim.objects.filter(account=account, status=Status.PENDING))
-    subscriptions = _subscriptions(account.pk)
+    pending = list(
+        StandaloneNoticeClaim.objects.using(using).filter(account=account, status=Status.PENDING)
+    )
+    subscriptions = _subscriptions(account.pk, using)
     if board_id is not None:
         subscriptions = subscriptions.filter(board_id=board_id)
     handled = set()
@@ -201,7 +213,9 @@ def _prepare_locked(account, *, board_id=None, fresh_post=None, nowait=False):
             nowait=nowait,
         )
         if witness is not None:
-            Subscription.objects.filter(pk=subscription.pk).update(inbox_witness_post_id=witness)
+            Subscription.objects.using(using).filter(pk=subscription.pk).update(
+                inbox_witness_post_id=witness
+            )
         if older or current[1] != subscription.discovery_post_id:
             _checkpoint(subscription, current[1], acknowledged=True)
         handled.add(key)
@@ -215,16 +229,17 @@ def _prepare_locked(account, *, board_id=None, fresh_post=None, nowait=False):
         elif len(remaining) != len(claim.ranges):
             # Keep the immutable original claim intact and stage only its
             # unhandled boards for fallback or a later preparation.
-            StandaloneNoticeClaim.objects.create(account=account, ranges=remaining)
+            StandaloneNoticeClaim.objects.using(using).create(account=account, ranges=remaining)
             _set_status(claim, Status.TRANSFERRED)
 
 
-def prepare_account(account_id, *, board_id=None, fresh_post=None):
+def prepare_account(account_id, *, board_id=None, fresh_post=None, using=None):
     """Account-first quiet discovery, with an exact fresh commit witness when supplied."""
     try:
         if not _inbox_enabled():
             return
-        account = AccountDB.objects.get(pk=account_id)
+        using = using or router.db_for_read(AccountDB)
+        account = AccountDB.objects.using(using).get(pk=account_id)
         if is_guest(account):
             if fresh_post is not None:
                 _guest_login(account, _sessions(None), True, board_id=board_id)
@@ -237,8 +252,8 @@ def prepare_account(account_id, *, board_id=None, fresh_post=None):
         nowait = (
             backend(using) is not None and connections[using].features.has_select_for_update_nowait
         )
-        with transaction.atomic():
-            account = _account_lock(account_id)
+        with transaction.atomic(using=using):
+            account = _account_lock(account_id, using)
             if not is_guest(account):
                 _prepare_locked(
                     account,
@@ -252,18 +267,20 @@ def prepare_account(account_id, *, board_id=None, fresh_post=None):
         logger.warning("Boards notice discovery deferred", exc_info=True)
 
 
-def post_committed(board_id, post_id):
+def post_committed(board_id, post_id, *, using=None):
     """Discover committed activity one subscriber at a time."""
     try:
         if not _inbox_enabled():
             return
+        using = using or router.db_for_read(Subscription)
         subscribers = (
-            Subscription.objects.filter(board_id=board_id)
+            Subscription.objects.using(using)
+            .filter(board_id=board_id)
             .order_by("account_id")
             .values_list("account_id", flat=True)
         )
         for account_id in subscribers.iterator(chunk_size=BATCH):
-            prepare_account(account_id, board_id=board_id, fresh_post=post_id)
+            prepare_account(account_id, board_id=board_id, fresh_post=post_id, using=using)
     except Exception:
         logger.warning("Boards post subscriber discovery deferred", exc_info=True)
 

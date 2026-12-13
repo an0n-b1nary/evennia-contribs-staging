@@ -5,6 +5,7 @@
 from typing import ClassVar
 
 from .notices import ActorRef
+from .topic_schema import topic_models_colocated
 from .topic_writers import catalog_names, guard_save, guard_tags
 from .topics import (
     Evidence,
@@ -24,7 +25,11 @@ class TagTopicProvider:
 
     def __init__(self, model):
         self.model = model
-        self.tag_model = model._meta.get_field("tags").remote_field.model
+        field = model._meta.get_field("tags")
+        self.tag_model = field.remote_field.model
+        self.through = field.remote_field.through
+        self.item_field = field.m2m_field_name()
+        self.tag_field = field.m2m_reverse_field_name()
         self.provider_key = model._meta.label_lower
         self.links = []
 
@@ -40,10 +45,36 @@ class TagTopicProvider:
         )
         guard_tags(self.model, self)
 
+    def available(self, using):
+        return topic_models_colocated(using, self.model, self.tag_model, self.through)
+
+    def tags(self, item, using):
+        memberships = (
+            self.through.objects.using(using)
+            .filter(
+                **{f"{self.item_field}_id": item.pk},
+                **{
+                    f"{self.tag_field}__{field}": value
+                    for field, value in self.major_filter.items()
+                },
+            )
+            .select_related(self.tag_field)
+        )
+        for membership in memberships:
+            tag = getattr(membership, self.tag_field)
+            try:
+                topic = make_topic("tag", tag.name).key
+            except ValueError:
+                continue
+            created = getattr(tag, "created_at", None)
+            yield topic, tag.pk, (str(membership.pk), created.isoformat() if created else "")
+
     def items(self, using):
         return self.model._default_manager.using(using)
 
     def catalog(self, sender, using, **kwargs):
+        if not self.available(using):
+            return {self.provider_key: []}
         names = (
             self.tag_model.objects.using(using)
             .filter(**self.major_filter)
@@ -52,10 +83,14 @@ class TagTopicProvider:
         return {self.provider_key: list(catalog_names("tag", names))}
 
     def tag_relation(self, using, pk, reverse):
+        if not self.available(using):
+            return ()
         ids = self.items(using).filter(tags=pk).values_list("pk", flat=True) if reverse else (pk,)
         return self.capture(using, ids)
 
     def capture(self, using, ids):
+        if not self.available(using):
+            return
         ids = tuple(ids)
         for link in self.links:
             yield from link.parent_paths(using, ids)
@@ -64,21 +99,20 @@ class TagTopicProvider:
             automation = not author and self.allow_automation and has_automated_origin(item, using)
             if not author and not automation:
                 continue
-            for tag in item.tags.using(using).filter(**self.major_filter):
-                try:
-                    topic = make_topic("tag", tag.name).key
-                except ValueError:
-                    continue
+            for topic, tag_id, anchors in self.tags(item, using):
                 yield Evidence(
                     self.provider_key,
                     topic,
                     subject_for(item),
-                    (item.pk, tag.pk),
+                    (item.pk, tag_id),
                     (ActorRef("character", author),) if author else (),
                     automation,
+                    anchors,
                 )
 
     def resolve(self, sender, evidence, context, using, **kwargs):
+        if not self.available(using):
+            raise TopicProviderUnavailable(self.provider_key)
         item_id, tag_id = evidence.refs
         item = self.items(using).filter(pk=item_id).first()
         if item is None or subject_for(item) != evidence.subject:
@@ -91,8 +125,7 @@ class TagTopicProvider:
             evidence.automation and self.allow_automation and has_automated_origin(item, using)
         ):
             return None
-        tag = item.tags.using(using).filter(pk=tag_id, **self.major_filter).first()
-        if tag is None or make_topic("tag", tag.name).key != evidence.topic:
+        if (evidence.topic, tag_id, evidence.anchors) not in self.tags(item, using):
             return None
         return self.render_item(item, context)
 
@@ -131,27 +164,37 @@ class LinkedTopicProvider:
         self.parent.links.append(self)
         guard_save(self.bridge, self.capture_links, guard=bridge_guard)
 
+    def available(self, using):
+        return (
+            (self.enabled is None or self.enabled())
+            and self.model is not None
+            and self.subject_model() is self.model
+            and self.parent.available(using)
+            and topic_models_colocated(using, self.bridge, self.model)
+        )
+
     def capture_links(self, using, ids):
-        return self._paths(self.bridge.objects.using(using).filter(pk__in=ids), using)
+        return self._evidence(self.bridge.objects.using(using).filter(pk__in=ids), using)
+
+    def _evidence(self, links, using):
+        return (path for path, _ in self._paths(links, using))
 
     def parent_paths(self, using, ids):
-        return self._paths(
+        return self._evidence(
             self.bridge.objects.using(using).filter(**{f"{self.parent_field}__in": ids}),
             using,
         )
 
     def subject_paths(self, sender, using, ids, **kwargs):
         return list(
-            self._paths(
+            self._evidence(
                 self.bridge.objects.using(using).filter(**{f"{self.subject_field}__in": ids}),
                 using,
             )
         )
 
     def _paths(self, links, using):
-        if (
-            self.enabled is not None and not self.enabled()
-        ) or self.subject_model() is not self.model:
+        if not self.available(using):
             return
         for link in links:
             parent_id = getattr(link, self.parent_field)
@@ -176,26 +219,26 @@ class LinkedTopicProvider:
                 ActorRef("character", pk)
                 for pk in sorted({parent_actor, link.created_by_id, *subject_actors} - {None})
             )
-            for tag in parent.tags.using(using).filter(**self.parent.major_filter):
-                try:
-                    topic = make_topic("tag", tag.name).key
-                except ValueError:
-                    continue
-                yield Evidence(
-                    self.key,
-                    topic,
-                    subject_for(item),
-                    (link.pk, parent.pk, item.pk, tag.pk),
-                    actors,
-                    not actors,
-                    (
-                        link.created_at.isoformat(),
-                        parent._meta.label_lower,
-                        parent.created_at.isoformat(),
-                        str(parent_actor),
-                        str(link.created_by_id),
-                        *(str(pk) for pk in subject_actors),
+            for topic, tag_id, anchors in self.parent.tags(parent, using):
+                yield (
+                    Evidence(
+                        self.key,
+                        topic,
+                        subject_for(item),
+                        (link.pk, parent.pk, item.pk, tag_id),
+                        actors,
+                        not actors,
+                        (
+                            link.created_at.isoformat(),
+                            parent._meta.label_lower,
+                            parent.created_at.isoformat(),
+                            str(parent_actor),
+                            str(link.created_by_id),
+                            *(str(pk) for pk in subject_actors),
+                            *anchors,
+                        ),
                     ),
+                    item,
                 )
 
     def resolve(self, sender, evidence, context, using, **kwargs):
@@ -205,13 +248,13 @@ class LinkedTopicProvider:
         links = self.bridge.objects.using(using).filter(
             pk=link_id, **{self.parent_field: parent_id, self.subject_field: item_id}
         )
-        if self.subject_model() is not self.model:
+        if not self.available(using):
             raise TopicProviderUnavailable(self.key)
-        if evidence not in self._paths(links, using):
-            return None
-        item = self.model._default_manager.using(using).get(pk=item_id)
-        results = subject_display.send(sender=self.model, instance=item, context=context)
-        return results[0][1] if len(results) == 1 else None
+        for current, item in self._paths(links, using):
+            if current == evidence:
+                results = subject_display.send(sender=self.model, instance=item, context=context)
+                return results[0][1] if len(results) == 1 else None
+        return None
 
 
 def subject_exists(item):

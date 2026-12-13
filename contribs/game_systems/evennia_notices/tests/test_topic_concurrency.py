@@ -174,3 +174,84 @@ class TopicConcurrencyTests(TransactionTestCase):
             self.assertIn("Writer race", project(NoticeContext(account, character))[0].text)
         self.assertFalse(TopicOutbox.objects.using("default").exists())
         self.assertFalse(self.entry.tags.filter(pk=self.major.pk).exists())
+
+    def test_linked_partner_alias_cannot_render_a_recycled_subject_id(self):
+        if not apps.is_installed("evennia_calendar") or not apps.is_installed("evennia_scenes"):
+            self.skipTest("Requires Calendar and Scenes producers")
+        from django.db import router
+        from django.utils import timezone
+        from evennia.accounts.models import AccountDB
+        from evennia.objects.models import ObjectDB
+
+        from evennia_calendar.models import CalendarEvent, EventTag, SceneCalendarLink
+        from evennia_links.notices import NoticeContext
+        from evennia_links.topics import make_topic
+        from evennia_notices.services import project
+        from evennia_notices.topics import change_follow, drain
+        from evennia_scenes.models import Scene
+
+        scene = Scene.objects.create(title="Native database subject", creator=self.author)
+        alias = "topic_calendar_scene_edge"
+        path = Path(self.original_path).with_name("topic-calendar-scene-edge.sqlite3")
+        original = connections["default"]
+        with sqlite3.connect(path) as database:
+            original.connection.backup(database)
+        config = {**original.settings_dict, "NAME": str(path)}
+        alternate = DatabaseWrapper(config, alias)
+        alternate.ensure_connection()
+        connections.databases[alias] = config
+        connections[alias] = alternate
+
+        def restore_alias():
+            alternate.close()
+            del connections[alias]
+            del connections.databases[alias]
+            for cls in (AccountDB, ObjectDB):
+                for instance in cls.get_all_cached_instances():
+                    if instance._state.db == alias:
+                        instance.flush_from_cache(force=True)
+
+        self.addCleanup(restore_alias)
+
+        alternate_scene = Scene.objects.using(alias).get(pk=scene.pk)
+        alternate_scene.title = "Copied alias decoy"
+        alternate_scene.save(using=alias, update_fields=["title"])
+
+        class SplitCalendarScene:
+            def db_for_read(self, model, **hints):
+                return "default" if model._meta.app_label == "evennia_scenes" else alias
+
+            db_for_write = db_for_read
+
+        class Colocated:
+            def db_for_read(self, model, **hints):
+                return alias
+
+            db_for_write = db_for_read
+
+        account = AccountDB.objects.using(alias).get(pk=self.account.pk)
+        character = ObjectDB.objects.using(alias).get(pk=self.character.pk)
+        author = ObjectDB.objects.using(alias).get(pk=self.author.pk)
+        context = NoticeContext(account, character)
+        tag = EventTag.objects.using(alias).create(name="Alias calendar topic")
+        key = make_topic("tag", tag.name).key
+
+        with patch.object(router, "routers", [SplitCalendarScene()]):
+            change_follow(context, key)
+            event = CalendarEvent.create_event(author, "Alias event", timezone.now())
+            event.tags.add(tag)
+            SceneCalendarLink.create_link(event, scene.pk, linked_by=author)
+            drain(character)
+            texts = [notice.text for notice in project(context, source="topics")]
+            self.assertTrue(any("Alias event" in text for text in texts))
+            self.assertFalse(any("Copied alias decoy" in text for text in texts))
+            self.assertFalse(any("Native database subject" in text for text in texts))
+
+        with patch.object(router, "routers", [Colocated()]):
+            colocated_scene = Scene.objects.using(alias).create(
+                title="Co-located linked subject", creator=author
+            )
+            SceneCalendarLink.create_link(event, colocated_scene.pk, linked_by=author)
+            drain(character)
+            texts = [notice.text for notice in project(context, source="topics")]
+            self.assertTrue(any("Co-located linked subject" in text for text in texts))

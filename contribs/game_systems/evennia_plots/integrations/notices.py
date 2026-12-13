@@ -306,9 +306,12 @@ def _authorized_character(context):
 
 
 def _managed_status(row, account_id):
-    from .topics import link_witness_matches
+    from .topics import link_witness_status
 
-    if not link_witness_matches(row.activity, row._state.db):
+    status = link_witness_status(row.activity, row._state.db)
+    if status != "visible":
+        return status
+    if account_id is None:
         return "defer"
     if (row._state.db, row.character_id, row.event_key) == _managed_route.get():
         return "visible"

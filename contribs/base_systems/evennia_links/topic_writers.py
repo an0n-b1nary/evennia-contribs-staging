@@ -136,6 +136,8 @@ class TopicTagsDescriptor(ManyToManyDescriptor):
         class TopicTagManager(parent):
             def _write_topics(self, operation):
                 using = router.db_for_write(self.through, instance=self.instance)
+                if not adapter.available(using):
+                    return operation()
                 return _write(
                     using,
                     lambda: adapter.tag_relation(using, self.instance.pk, reverse),
@@ -183,6 +185,8 @@ def guard_tags(model, adapter):
     source = field.m2m_field_name()
 
     def capture(using, ids):
+        if not adapter.available(using):
+            return ()
         return adapter.capture(
             using,
             set(

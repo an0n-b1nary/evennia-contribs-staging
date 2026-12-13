@@ -150,6 +150,7 @@ def native_stage(characters, callback, using):
 
 
 managed_projection = Signal()
+managed_ignore_snapshot = Signal()
 
 
 def managed_view(recipient_id, event_id, account_id, using):

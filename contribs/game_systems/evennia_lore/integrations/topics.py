@@ -9,6 +9,7 @@ from django.conf import settings
 
 from evennia_links.notices import ActorRef, NoticeAction, RenderedNotice
 from evennia_links.topic_providers import TagTopicProvider
+from evennia_links.topic_schema import topic_models_colocated
 from evennia_links.topic_writers import catalog_names, guard_save
 from evennia_links.topics import Evidence, TopicProviderUnavailable, make_topic, subject_for
 from evennia_lore.models import LoreEntry, LoreRegionLink
@@ -41,7 +42,7 @@ class LoreTopics(TagTopicProvider):
     def catalog(self, sender, using, **kwargs):
         result = super().catalog(sender, using, **kwargs)
         region = region_model()
-        if region is not None:
+        if region is not None and topic_models_colocated(using, region):
             names = (
                 region.objects.using(using).filter(is_archived=False).values_list("name", flat=True)
             )
@@ -64,8 +65,11 @@ class LoreTopics(TagTopicProvider):
         return self.region_paths(using, LoreRegionLink.objects.using(using).filter(pk__in=ids))
 
     def region_paths(self, using, links):
+        return (path for path, _ in self._region_paths(using, links))
+
+    def _region_paths(self, using, links):
         region = region_model()
-        if region is None:
+        if region is None or not topic_models_colocated(using, region, LoreEntry, LoreRegionLink):
             return
         for link in links.select_related("entry").filter(
             entry__status=LoreEntry.Status.PUBLISHED, entry__is_archived=False
@@ -73,7 +77,8 @@ class LoreTopics(TagTopicProvider):
             target = (
                 region.objects.using(using).filter(pk=link.region_id, is_archived=False).first()
             )
-            if target is None or not link.entry.author_id or not link.created_by_id:
+            entry = link.entry
+            if target is None or not entry.author_id or not link.created_by_id:
                 continue
             try:
                 topic = make_topic("region", target.name).key
@@ -83,32 +88,37 @@ class LoreTopics(TagTopicProvider):
                 ActorRef("character", pk)
                 for pk in sorted({link.entry.author_id, link.created_by_id})
             )
-            yield Evidence(
-                self.provider_key,
-                topic,
-                subject_for(link.entry),
-                (link.entry_id, link.pk, target.pk),
-                actors,
-                anchors=(
-                    link.created_at.isoformat(),
-                    region._meta.label_lower,
-                    target.created_at.isoformat(),
-                    str(link.created_by_id),
-                    str(link.entry.author_id),
+            yield (
+                Evidence(
+                    self.provider_key,
+                    topic,
+                    subject_for(link.entry),
+                    (link.entry_id, link.pk, target.pk),
+                    actors,
+                    anchors=(
+                        link.created_at.isoformat(),
+                        region._meta.label_lower,
+                        target.created_at.isoformat(),
+                        str(link.created_by_id),
+                        str(entry.author_id),
+                    ),
                 ),
+                entry,
             )
 
     def resolve(self, sender, evidence, context, using, **kwargs):
         if evidence.topic.namespace == "tag":
             return super().resolve(sender, evidence, context, using, **kwargs)
-        if region_model() is None:
+        region = region_model()
+        if region is None or not topic_models_colocated(using, region, LoreEntry, LoreRegionLink):
             raise TopicProviderUnavailable(self.provider_key)
         entry_id, link_id, region_id = evidence.refs
         links = LoreRegionLink.objects.using(using).filter(
             pk=link_id, entry_id=entry_id, region_id=region_id
         )
-        if evidence in self.region_paths(using, links):
-            return self.render_item(links.get().entry, context)
+        for current, entry in self._region_paths(using, links):
+            if current == evidence:
+                return self.render_item(entry, context)
         return None
 
     def render_item(self, item, context):

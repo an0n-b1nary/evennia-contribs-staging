@@ -312,9 +312,9 @@ def _route(row_id, character, *, fresh=False, context=None):
         ):
             return
         if managed:
-            from .integrations.topics import link_witness_matches
+            from .integrations.topics import link_witness_status
 
-            if not link_witness_matches(row.activity, row._state.db):
+            if link_witness_status(row.activity, row._state.db) != "visible":
                 return
         row.last_attempt = timezone.now()
         witnesses = Witnesses([row])
@@ -449,9 +449,9 @@ def _write_policy(row, context, mode):
     if current is None:
         return "invalid", None
     if current.state == State.MANAGED_ATTEMPTING:
-        from .integrations.topics import link_witness_matches
+        from .integrations.topics import link_witness_status
 
-        if not link_witness_matches(current.activity, current._state.db):
+        if link_witness_status(current.activity, current._state.db) != "visible":
             return ("defer", None)
     context.account.attributes.reset_cache()
     witnesses = Witnesses([current])
@@ -471,9 +471,9 @@ def _write_boundary(row, context, mode):
     if current is None:
         return "invalid"
     if current.state == State.MANAGED_ATTEMPTING:
-        from .integrations.topics import link_witness_matches
+        from .integrations.topics import link_witness_status
 
-        if not link_witness_matches(current.activity, current._state.db):
+        if link_witness_status(current.activity, current._state.db) != "visible":
             return "defer"
     status = Witnesses([current]).status(current, account=context.account)
     if status != "visible":
@@ -591,15 +591,21 @@ def _snapshot_ignore(sender, viewer, kind=None, **kwargs):
     _snapshot_receipts(viewer, character_ids, states)
 
 
-def snapshot_managed_ignore(viewer, character_id):
+def snapshot_managed_ignore(sender, viewer, character_id, **kwargs):
+    from .integrations.topics import storage_ready
+
+    if not storage_ready(viewer._state.db):
+        return False
     _snapshot_receipts(
         viewer,
         (character_id,),
         (State.MANAGED_PENDING, State.MANAGED_ATTEMPTING, State.MANAGED_INBOX),
+        managed=True,
     )
+    return True
 
 
-def _snapshot_receipts(viewer, character_ids, states):
+def _snapshot_receipts(viewer, character_ids, states, *, managed=False):
     rows = list(
         PlotNoticeReceipt.objects.using(viewer._state.db)
         .select_for_update()
@@ -610,10 +616,10 @@ def _snapshot_receipts(viewer, character_ids, states):
     cache = {}
     changed = []
     for row in rows:
-        if witnesses.status(row) == "invalid":
+        if not managed and witnesses.status(row) == "invalid":
             continue
         policy = _ignore(row, viewer, witnesses, cache)
-        if policy == "defer":
+        if policy == "defer" or (managed and policy == "invalid"):
             raise RuntimeError("Plots notice ignore policy could not be checked")
         if policy == "suppress" and viewer.pk not in row.suppressed_accounts:
             row.suppressed_accounts = sorted([*row.suppressed_accounts, viewer.pk])
@@ -730,6 +736,12 @@ def _puppet(sender, session=None, **kwargs):
 
 def register():
     from evennia.server.signals import SIGNAL_OBJECT_POST_PUPPET
+
+    from evennia_links.topics import managed_ignore_snapshot
+
+    managed_ignore_snapshot.connect(
+        snapshot_managed_ignore, dispatch_uid="evennia_plots.managed_ignore"
+    )
 
     SIGNAL_OBJECT_POST_PUPPET.connect(_puppet, dispatch_uid="evennia_plots.notices_puppet")
     ignore_policy_changing.connect(_snapshot_ignore, dispatch_uid="evennia_plots.notices_ignore")

@@ -270,3 +270,172 @@ class TopicRepairTests(EvenniaTest):
         self.assertEqual(retained.paths.count(), 1)
         self.assertEqual(retained.paths.get().witness["topic"]["name"], second_key.name)
         self.assertIn("Two independent paths", project(self.context, source="topics")[0].text)
+
+    def test_pending_tag_path_cannot_authenticate_a_recreated_membership(self):
+        self.require("lore", "social")
+        from evennia.utils.create import create_object
+
+        from evennia_links.topics import topic_actor
+        from evennia_lore.models import LoreEntry, LoreTag
+        from evennia_social import ignore
+
+        for account in (self.account, self.account2):
+            account.is_superuser = False
+            account.save(update_fields=["is_superuser"])
+            account.permissions.clear()
+        self.char1.permissions.clear()
+        self.char2.permissions.clear()
+        author = create_object("evennia.DefaultCharacter", key="Allowed tag author", nohome=True)
+        tag = LoreTag.objects.create(name="Retag witness", is_major=True)
+        filler_tag = LoreTag.objects.create(name="Through sequence filler", is_major=True)
+        entry = LoreEntry.create_entry("Deferred retag", author)
+        filler = LoreEntry.create_entry("Unrelated through row", author)
+        change_follow(self.context, make_topic("tag", tag.name).key)
+
+        with patch("evennia_notices.topics._dispatch"):
+            with topic_actor(author):
+                entry.tags.add(tag)
+            filler.tags.add(filler_tag)
+            original_path = TopicOutbox.objects.order_by("pk").first().paths.get()
+            original_membership = original_path.witness["anchors"][0]
+            ignore.set_entry(self.account, self.char2)
+            entry.tags.remove(tag)
+            with topic_actor(self.char2):
+                entry.tags.add(tag)
+
+        self.assertEqual(TopicOutbox.objects.filter(settled_at__isnull=True).count(), 2)
+        paths = list(TopicOutbox.objects.order_by("pk").last().paths.all())
+        self.assertNotEqual(original_membership, paths[0].witness["anchors"][0])
+
+        drain(self.char1)
+        self.assertFalse(project(self.context, source="topics"))
+        self.assertFalse(TopicItemReceipt.objects.exists())
+        self.assertFalse(TopicOutbox.objects.filter(settled_at__isnull=True).exists())
+
+    def test_region_resolver_renders_the_entry_checked_as_published(self):
+        self.require("lore", "regions")
+        from evennia_lore.integrations.topics import LoreTopics
+        from evennia_lore.models import LoreEntry, LoreRegionLink
+        from evennia_regions.models import Region
+
+        region = Region.create_region("Check-use coast", self.char2)
+        entry = LoreEntry.create_entry(
+            "Public at check time", self.char2, summary="Public summary at check time"
+        )
+        key = make_topic("region", region.name).key
+        change_follow(self.context, key)
+        LoreRegionLink.create_link(entry, region.pk, linked_by=self.char2)
+        drain(self.char1)
+
+        from evennia_notices.topics import _witness
+
+        path = TopicOutbox.objects.get().paths.get()
+        evidence = _witness(path.witness)
+        original = LoreTopics._region_paths
+
+        def unpublish_after_check(provider, using, links):
+            for evidence, checked_entry in original(provider, using, links):
+                LoreEntry.objects.using(using).filter(pk=checked_entry.pk).update(
+                    status=LoreEntry.Status.SUBMITTED,
+                    title="Private after check",
+                    summary="Private summary after check",
+                )
+                yield evidence, checked_entry
+
+        provider = LoreTopics(LoreEntry)
+        with patch.object(LoreTopics, "_region_paths", unpublish_after_check):
+            rendered = provider.resolve(
+                LoreEntry,
+                evidence,
+                self.context,
+                "default",
+            )
+        self.assertEqual(LoreEntry.objects.get(pk=entry.pk).status, LoreEntry.Status.SUBMITTED)
+        self.assertIn("Public at check time", rendered.text)
+        self.assertIn("Public summary at check time", rendered.text)
+        self.assertNotIn("Private after check", rendered.text)
+        self.assertNotIn("Private summary after check", rendered.text)
+
+    def test_pending_deleted_managed_link_is_settled_and_next_item_routes(self):
+        self.require("plots", "scenes")
+        from evennia_notices.models import TopicOccurrenceReceipt
+        from evennia_plots.follows import change_follow as follow_plot
+        from evennia_plots.models import PlotNoticeReceipt, PlotTag, PlotThread, ScenePlotLink
+        from evennia_scenes.models import Scene
+
+        plot = PlotThread.create_thread("Managed link deletion", self.char2)
+        plot.activate()
+        follow_plot(plot, self.char1)
+        tag = PlotTag.objects.create(name="Managed link topic", is_major=True)
+        plot.tags.add(tag)
+        change_follow(self.context, make_topic("tag", tag.name).key)
+
+        deleted_scene = Scene.objects.create(title="Deleted managed scene", creator=self.char2)
+        deleted_link, _ = ScenePlotLink.create_link(deleted_scene, plot, linked_by=self.char2)
+        deleted_row = PlotNoticeReceipt.objects.get(
+            character=self.char1, activity__subject_id=deleted_link.pk
+        )
+        self.assertEqual(deleted_row.state, PlotNoticeReceipt.State.MANAGED_PENDING)
+        deleted_link.delete()
+
+        next_scene = Scene.objects.create(title="Next managed scene", creator=self.char2)
+        next_link, _ = ScenePlotLink.create_link(next_scene, plot, linked_by=self.char2)
+        next_row = PlotNoticeReceipt.objects.get(
+            character=self.char1, activity__subject_id=next_link.pk
+        )
+        self.assertEqual(next_row.state, PlotNoticeReceipt.State.MANAGED_PENDING)
+
+        drain(self.char1)
+
+        deleted_row.refresh_from_db()
+        next_row.refresh_from_db()
+        self.assertEqual(deleted_row.state, PlotNoticeReceipt.State.SUPPRESSED)
+        self.assertEqual(next_row.state, PlotNoticeReceipt.State.MANAGED_INBOX)
+        self.assertEqual(
+            TopicOccurrenceReceipt.objects.get(occurrence=deleted_row.event_key).grants, {}
+        )
+        self.assertEqual(
+            TopicOccurrenceReceipt.objects.get(occurrence=next_row.event_key).grants,
+            {str(self.account.pk): "plots"},
+        )
+        self.assertFalse(TopicOutbox.objects.filter(settled_at__isnull=True).exists())
+        self.assertEqual(len(project(self.context, source="plots")), 1)
+
+    def test_managed_ignore_snapshot_is_independent_of_plot_delivery_binding(self):
+        self.require("plots", "scenes", "social")
+        from evennia_notices.models import TopicOccurrenceReceipt
+        from evennia_plots.follows import change_follow as follow_plot
+        from evennia_plots.models import PlotNoticeReceipt, PlotTag, PlotThread, ScenePlotLink
+        from evennia_scenes.models import Scene
+        from evennia_social import ignore
+
+        for account in (self.account, self.account2):
+            account.is_superuser = False
+            account.save(update_fields=["is_superuser"])
+            account.permissions.clear()
+        self.char1.permissions.clear()
+        self.char2.permissions.clear()
+        plot = PlotThread.create_thread("Snapshot with missing adapter", self.char2)
+        plot.activate()
+        follow_plot(plot, self.char1)
+        tag = PlotTag.objects.create(name="Independent snapshot", is_major=True)
+        plot.tags.add(tag)
+        change_follow(self.context, make_topic("tag", tag.name).key)
+        scene = Scene.objects.create(title="Retained managed scene", creator=self.char2)
+        ScenePlotLink.create_link(scene, plot, linked_by=self.char2)
+        drain(self.char1)
+
+        occurrence = TopicOccurrenceReceipt.objects.get()
+        self.assertEqual(occurrence.grants, {str(self.account.pk): "plots"})
+        plot_row = PlotNoticeReceipt.objects.get(character=self.char1, state="managed_inbox")
+        self.assertNotIn(self.account.pk, plot_row.suppressed_accounts)
+
+        disabled = {key: value for key, value in REGISTRY.items() if key != "plots"}
+        with override_settings(LINKS_NOTICE_SOURCES=disabled):
+            ignore.set_entry(self.account, self.char2)
+            ignore.remove_entry(self.account, self.char2)
+
+        plot_row.refresh_from_db()
+        self.assertIn(self.account.pk, plot_row.suppressed_accounts)
+        with override_settings(LINKS_NOTICE_SOURCES=REGISTRY):
+            self.assertFalse(project(self.context, source="plots"))

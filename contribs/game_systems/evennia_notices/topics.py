@@ -29,12 +29,13 @@ from evennia_links.notices import (
     evaluate,
     source_registry,
 )
-from evennia_links.topic_schema import topic_schema_ready
+from evennia_links.topic_schema import topic_models_colocated, topic_schema_ready
 from evennia_links.topics import (
     Evidence,
     Subject,
     TopicKey,
     catalog,
+    managed_ignore_snapshot,
     managed_projection,
     mutation_actor,
     project_evidence,
@@ -77,14 +78,7 @@ def storage_ready(using):
     # with matching names or a copy of the same numeric identifiers.
     if any(router.db_for_write(model) != using for model in models[:2]):
         return False
-    if any(
-        choose(model) not in (None, using)
-        for model in models[2:]
-        for db_router in router.routers
-        if (choose := getattr(db_router, "db_for_write", None)) is not None
-    ):
-        return False
-    return all(router.allow_migrate_model(using, model) for model in models) and topic_schema_ready(
+    return topic_models_colocated(using, *models) and topic_schema_ready(
         using,
         "evennia_notices",
         "0003_topicingress_topicorigin_topicitemreceipt_and_more",
@@ -727,11 +721,15 @@ def snapshot_paths(recipient, viewer):
     using = recipient._state.db or DEFAULT_DB_ALIAS
     if not storage_ready(using):
         return
-    adapter = source_registry().get("plots")
-    if getattr(adapter, "supports_managed_topics", False):
-        from evennia_plots.notices import snapshot_managed_ignore
-
-        snapshot_managed_ignore(viewer, recipient.character_id)
+    responses = managed_ignore_snapshot.send(
+        sender=TopicOccurrenceReceipt, viewer=viewer, character_id=recipient.character_id
+    )
+    if not any(result is True for _, result in responses) and (
+        TopicOccurrenceReceipt.objects.using(using)
+        .filter(recipient=recipient, plots__stored_event__isnull=False)
+        .exists()
+    ):
+        raise RetryRouting("Cannot safely snapshot managed Plots ignore policy")
     cache = {}
     for path in (
         TopicEvidence.objects.using(using)

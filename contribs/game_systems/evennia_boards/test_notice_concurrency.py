@@ -101,9 +101,9 @@ class BoardsWriterTests(TransactionTestCase):
         both_committed = Barrier(2, timeout=10)
         route = notices.post_committed
 
-        def overlap(*args):
+        def overlap(*args, **kwargs):
             both_committed.wait()
-            route(*args)
+            route(*args, **kwargs)
 
         with (
             patch.object(notices, "post_committed", side_effect=overlap),
@@ -117,6 +117,49 @@ class BoardsWriterTests(TransactionTestCase):
         self.assertEqual(sub.inbox_witness_post_id, latest)
         [item] = NoticeEvent.objects.filter(inactive_at__isnull=True, notice__source="boards")
         self.assertEqual(item.payload["post"], latest)
+
+    @override_settings(NOTICES_ENABLED=True)
+    def test_post_commit_discovery_uses_the_post_database_alias(self):
+        if not apps.is_installed("evennia_notices"):
+            self.skipTest("Inbox is physically optional")
+        from evennia_notices.models import DeliveryReceipt
+
+        original = connections["default"]
+        original.ensure_connection()
+        alias = "boards_source_alias"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "boards-source.sqlite3"
+            with sqlite3.connect(path) as database:
+                original.connection.backup(database)
+            config = {**original.settings_dict, "NAME": str(path), "OPTIONS": {"timeout": 10}}
+            connection = DatabaseWrapper(config, alias)
+            allowed_databases = type(self).databases
+            type(self).databases = {*allowed_databases, alias}
+            connections.databases[alias] = config
+            connections[alias] = connection
+            try:
+                account = AccountDB.objects.using(alias).create(username="alias-only-reader")
+                board = Board.objects.using(alias).create(name="Alias source board")
+                Subscription.objects.using(alias).create(account=account, board=board)
+                with patch("evennia_boards.models.router.db_for_write", return_value=alias):
+                    post = Post.create_post(board, None, "Alias-only title", "")
+
+                self.assertEqual(post._state.db, alias)
+                self.assertTrue(
+                    DeliveryReceipt.objects.using(alias)
+                    .filter(recipient__account=account, source="boards")
+                    .exists()
+                )
+                self.assertFalse(
+                    DeliveryReceipt.objects.using("default")
+                    .filter(recipient__account_id=account.pk, source="boards")
+                    .exists()
+                )
+            finally:
+                connection.close()
+                del connections[alias]
+                del connections.databases[alias]
+                type(self).databases = allowed_databases
 
     def test_overlapping_login_does_not_repeat_a_started_claim(self):
         sub = self.subscribe()

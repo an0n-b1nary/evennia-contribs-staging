@@ -453,9 +453,7 @@ def _evaluate_rows(rows, context):
                 managed = protected.get(row.pk)
                 if managed is None:
                     visible.append(row)
-                elif account_id is None:
-                    outcomes[row.pk] = Evaluation("defer", reason="context")
-                elif managed.grants.get(str(account_id)) != source:
+                elif account_id is not None and managed.grants.get(str(account_id)) != source:
                     outcomes[row.pk] = Evaluation("hidden")
                 elif adapter is None or (
                     source == "plots" and not getattr(adapter, "supports_managed_topics", False)

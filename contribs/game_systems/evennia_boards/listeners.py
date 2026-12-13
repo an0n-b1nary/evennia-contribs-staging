@@ -27,7 +27,9 @@ def _queue_board_activity(sender, post, board, **kwargs):
     from evennia_boards.notices import post_committed
 
     transaction.on_commit(
-        lambda: post_committed(board.pk, post.pk), using=post._state.db, robust=True
+        lambda: post_committed(board.pk, post.pk, using=post._state.db),
+        using=post._state.db,
+        robust=True,
     )
 
 

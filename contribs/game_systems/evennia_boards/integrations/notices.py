@@ -61,22 +61,23 @@ class BoardNoticeSource:
         if authorize_context(NoticeContext(context.account, session=context.session)):
             from evennia_boards.notices import prepare_account
 
-            prepare_account(context.account.pk)
+            prepare_account(context.account.pk, using=context.account._state.db)
 
     def evaluate(self, events, context):
         """Verify provenance and live subscription ownership; skip the account's own posts."""
         if not authorize_context(NoticeContext(context.account, session=context.session)):
             return {event.event_id: Evaluation("invalid") for event in events}
         subscriptions = (
-            Subscription.objects.filter(
-                pk__in=_ids(events, "subscription"), account_id=context.account.pk
-            )
+            Subscription.objects.using(context.account._state.db)
+            .filter(pk__in=_ids(events, "subscription"), account_id=context.account.pk)
             .only("pk", "account_id", "board_id", "inbox_start_post_id")
             .in_bulk()
         )
         posts = {
             row[0]: row
-            for row in Post.objects.filter(pk__in=_ids(events, "post")).values_list(*POST_FIELDS)
+            for row in Post.objects.using(context.account._state.db)
+            .filter(pk__in=_ids(events, "post"))
+            .values_list(*POST_FIELDS)
         }
 
         own = own_character_ids(context.account)
@@ -111,7 +112,11 @@ class BoardNoticeSource:
             return RenderedNotice("New activity on your subscribed boards.", (_board_action(),))
         [event] = events
         board_id = event.payload["board"]
-        name = Board.objects.values_list("name", flat=True).get(pk=board_id)
+        name = (
+            Board.objects.using(context.account._state.db)
+            .values_list("name", flat=True)
+            .get(pk=board_id)
+        )
         return RenderedNotice(f"New activity on {name}", (_board_action(board_id),))
 
 

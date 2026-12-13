@@ -25,3 +25,20 @@ def topic_schema_ready(using, app_label, migration, models):
     if not connection.in_atomic_block:
         connection._topic_schema_checked = {**cache, key: connection.connection}
     return True
+
+
+def topic_models_colocated(using, *models):
+    """Require each edge model to be readable and writable on the producer alias."""
+    from django.db import router
+
+    for model in models:
+        if not router.allow_migrate_model(using, model):
+            return False
+        for operation in ("db_for_read", "db_for_write"):
+            for configured in router.routers:
+                choose = getattr(configured, operation, None)
+                if choose is not None and (alias := choose(model)):
+                    if alias != using:
+                        return False
+                    break
+    return True
