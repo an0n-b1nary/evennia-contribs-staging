@@ -29,7 +29,7 @@ _ACCOUNT_ONLY_PROVIDERS = set()
 _MAX_DB_ID = (1 << 63) - 1
 _PROVIDER_FAILED = object()
 PARTIAL_RESULTS_MESSAGE = (
-    "Some Following sources are temporarily unavailable; results may be incomplete. "
+    "Some Following sources are temporarily unavailable. Results may be incomplete. "
     "Please try again shortly."
 )
 logger = logging.getLogger("evennia")

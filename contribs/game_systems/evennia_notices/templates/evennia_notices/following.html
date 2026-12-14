@@ -1,7 +1,7 @@
 {% extends "evennia_notices/base.html" %}
 {% block notice_content %}
 <h2>Following overview</h2>
-{% if following.partial %}<p role="status">Some Following sources are temporarily unavailable; results may be incomplete. Please try again shortly.</p>{% endif %}
+{% if following.partial %}<p role="status">Some Following sources are temporarily unavailable. Results may be incomplete. Please try again shortly.</p>{% endif %}
 {% if not selected_character %}<p>Select a playable character on the website to see character subscriptions. Account subscriptions remain available here.</p>{% endif %}
 <section aria-labelledby="following-account-heading">
 <h3 id="following-account-heading">Account subscriptions</h3>
