@@ -16,6 +16,7 @@ from evennia_plots.models import PlotFollow, PlotNoticeReceipt, PlotThread, Stor
 class PlotFollowUpgradeTests(EvenniaTestMixin, TransactionTestCase):
     def test_0008_story_writer_keeps_native_audience_until_mutes_migrate(self):
         from evennia_plots import follows, threads
+        from evennia_plots.models import StoryThread
 
         old_target = [("evennia_plots", "0008_alter_plotnoticereceipt_state_topiclinkwitness")]
         executor = MigrationExecutor(connection)
@@ -33,14 +34,20 @@ class PlotFollowUpgradeTests(EvenniaTestMixin, TransactionTestCase):
                 name="Pre-mute migration",
                 status="active",
                 privacy="public",
+                thread_policy="request",
             )
             plot_id = plot.pk
             Owner.objects.create(plot=plot, character_id=self.char1.pk)
             Follow.objects.create(character_id=self.char2.pk, plot_id=plot.pk, detail="whole plot")
+            self.account2.characters.add(self.char2)
 
             current_plot = PlotThread.objects.get(pk=plot.pk)
             with patch("evennia_plots.notices._safe_route"):
                 story = threads.add_thread(current_plot, self.char1, "Story before migration")
+                pending = threads.add_thread(current_plot, self.char2, "Request before migration")
+            pending_id = pending.pk
+            threads.withdraw(pending, self.char2)
+            self.assertFalse(StoryThread.objects.filter(pk=pending_id).exists())
             follows.change_follow(current_plot, self.char2, story)
             receipt = PlotNoticeReceipt.objects.get(
                 character=self.char2, thread=story, activity__kind="opened"
@@ -212,7 +219,7 @@ class PlotFollowUpgradeTests(EvenniaTestMixin, TransactionTestCase):
         from tempfile import TemporaryDirectory
         from unittest.mock import patch
 
-        from django.db import connections
+        from django.db import connections, router
         from evennia.objects.models import ObjectDB
 
         from evennia_plots import follows, threads
@@ -225,6 +232,9 @@ class PlotFollowUpgradeTests(EvenniaTestMixin, TransactionTestCase):
         plot.activate()
         story = threads.add_thread(plot, self.char1, "Alias mute target")
         follows.change_follow(plot, self.char2)
+        self.assertEqual(follows.change_mute(plot, self.char2, story.number), "muted")
+        PlotThread.objects.filter(pk=plot.pk).update(privacy=PlotThread.Privacy.PRIVATE)
+        plot.refresh_from_db()
 
         alias = "plot_mute_source"
         with TemporaryDirectory() as scratch:
@@ -238,6 +248,9 @@ class PlotFollowUpgradeTests(EvenniaTestMixin, TransactionTestCase):
             connections[alias] = alternate
             alias_character = None
             try:
+                ObjectDB.objects.using(alias).filter(pk=self.char2.pk).update(
+                    db_key="Alternate Builder"
+                )
                 alias_plot = PlotThread.objects.using(alias).get(pk=plot.pk)
                 alias_story = StoryThread.objects.using(alias).get(pk=story.pk)
                 # ObjectDB's shared cache is keyed by PK, not database alias.
@@ -248,23 +261,127 @@ class PlotFollowUpgradeTests(EvenniaTestMixin, TransactionTestCase):
                 self.assertEqual(alias_plot._state.db, alias)
                 self.assertEqual(alias_story._state.db, alias)
                 self.assertEqual(alias_character._state.db, alias)
+                self.assertEqual(alias_character.key, "Alternate Builder")
                 self.assertEqual(default_character_state.db, "default")
-                command = CmdPlot()
-                command.caller = alias_character
-                command.rhs = None
-                with patch.object(alias_character, "msg") as message:
-                    command._do_mute(alias_story.ref, mute=True)
-                self.assertIn("Saved a mute", message.call_args.args[0])
-                self.assertEqual(
-                    follows.change_mute(alias_plot, self.char2, alias_story.number, mute=False),
-                    "unavailable",
-                )
-                self.assertTrue(
-                    StoryThreadMute.objects.using(alias)
-                    .filter(character_id=self.char2.pk, thread_id=alias_story.pk)
-                    .exists()
-                )
-                self.assertFalse(StoryThreadMute.objects.exists())
+
+                read_route, write_route = router.db_for_read, router.db_for_write
+
+                def source_route(original, model, **hints):
+                    instance = hints.get("instance")
+                    source = getattr(getattr(instance, "_state", None), "db", None)
+                    if source in ("default", alias):
+                        return source
+                    return original(model, **hints)
+
+                with (
+                    patch.object(
+                        router,
+                        "db_for_read",
+                        side_effect=lambda model, **hints: source_route(read_route, model, **hints),
+                    ),
+                    patch.object(
+                        router,
+                        "db_for_write",
+                        side_effect=lambda model, **hints: source_route(
+                            write_route, model, **hints
+                        ),
+                    ),
+                    override_settings(PLOTS_STAFF_LOCK="cmd:attr(key,Alternate Builder)"),
+                ):
+                    self.assertEqual(
+                        follows.change_mute(
+                            alias_plot, alias_character, alias_story.number, mute=False
+                        ),
+                        "unmuted",
+                    )
+                    command = CmdPlot()
+                    command.caller = alias_character
+                    command.rhs = None
+                    with patch.object(alias_character, "msg") as message:
+                        command._do_mute(alias_story.ref, mute=True)
+                    self.assertIn("Saved a mute", message.call_args.args[0])
+                    self.assertEqual(follows.reconcile_mutes(plot, using="default"), 1)
+                    self.assertEqual(
+                        follows.change_mute(plot, self.char2, story.number), "not_found"
+                    )
+                    self.assertFalse(StoryThreadMute.objects.exists())
+                    self.assertTrue(StoryThreadMute.objects.using(alias).exists())
+                    self.assertEqual(alias_character._state.db, alias)
+                    self.assertEqual(alias_character.key, "Alternate Builder")
+                    PlotFollow.objects.using(alias).filter(
+                        character_id=self.char2.pk, plot_id=alias_plot.pk
+                    ).update(detail="Alternate source follow")
+                    PlotFollow.objects.using("default").filter(
+                        character_id=self.char2.pk, plot_id=plot.pk
+                    ).update(detail="Default source follow")
+                    private_command = CmdPlot()
+                    private_command.caller = alias_character
+                    private_command.rhs = None
+                    with patch.object(alias_character, "msg") as message:
+                        private_command._do_mine()
+                    alias_mine = message.call_args.args[0]
+                    self.assertIn("Alternate source follow", alias_mine)
+                    self.assertNotIn("Default source follow", alias_mine)
+                    self.assertIn("Alias mute target — active", alias_mine)
+                    with (
+                        patch.object(router, "db_for_read", return_value="default"),
+                        patch.object(router, "db_for_write", return_value="default"),
+                    ):
+                        StoryThread.objects.using(alias).filter(pk=alias_story.pk).delete()
+                    self.assertFalse(
+                        StoryThreadMute.objects.using(alias)
+                        .filter(thread_id=alias_story.pk)
+                        .exists()
+                    )
+                    self.assertEqual(
+                        follows.change_follow(alias_plot, alias_character, follow=False),
+                        "removed",
+                    )
+                    self.assertFalse(
+                        PlotFollow.objects.using(alias)
+                        .filter(character_id=self.char2.pk, plot_id=alias_plot.pk)
+                        .exists()
+                    )
+                    self.assertFalse(StoryThreadMute.objects.using(alias).exists())
+                    self.assertTrue(
+                        PlotFollow.objects.using("default")
+                        .filter(character_id=self.char2.pk, plot_id=plot.pk)
+                        .exists()
+                    )
+                    self.assertEqual(self.char2._state.db, "default")
+
+                    PlotThread.objects.using("default").filter(pk=plot.pk).update(
+                        privacy=PlotThread.Privacy.PUBLIC
+                    )
+                    plot.refresh_from_db()
+                    default_command = CmdPlot()
+                    default_command.caller = self.char2
+                    default_command.rhs = None
+                    with patch.object(self.char2, "msg") as message:
+                        default_command._do_mine()
+                    default_mine = message.call_args.args[0]
+                    self.assertIn("Default source follow", default_mine)
+                    self.assertNotIn("Alternate source follow", default_mine)
+                    self.assertEqual(alias_character._state.db, alias)
+                    self.assertEqual(alias_character.key, "Alternate Builder")
+
+                    from evennia_plots.activity import _audiences
+                    from evennia_plots.models import PlotActivity
+
+                    public = PlotThread.create_thread("Mute audience alias", self.char1)
+                    public.activate()
+                    public_story = threads.add_thread(public, self.char1, "Alias audience")
+                    follows.change_follow(public, self.char2)
+                    follows.change_mute(public, self.char2, public_story.number)
+                    activity = PlotActivity(
+                        kind=PlotActivity.Kind.RESOLVED,
+                        plot=public,
+                        thread=public_story,
+                        actor_ids=[self.char1.pk],
+                    )
+                    [(_, recipients)] = list(_audiences([activity], {}, "default"))
+                    self.assertNotIn(self.char2.pk, {row.pk for row in recipients})
+                    self.assertEqual(alias_character._state.db, alias)
             finally:
                 if alias_character is not None:
                     ObjectDB.flush_cached_instance(alias_character, force=True)

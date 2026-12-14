@@ -48,6 +48,7 @@ from time import sleep
 from django.core.exceptions import PermissionDenied
 from django.core.validators import MinValueValidator
 from django.db import DEFAULT_DB_ALIAS, OperationalError, connections, models, router, transaction
+from django.db.migrations.recorder import MigrationRecorder
 from django.db.models import F, Max, Q
 from django.utils import timezone
 
@@ -94,6 +95,31 @@ def with_plot_writers(plot_ids, write, *, using=None):
             ):
                 raise
             sleep(0.025 * (attempt + 1))
+
+
+def _story_thread_mute_schema_ready(using):
+    """Check mute storage on an explicit alias without relying on model routing."""
+    connection = connections[using]
+    key = ("evennia_plots", "0009_storythreadmute")
+    cache = getattr(connection, "_plots_mute_schema_checked", {})
+    connection.ensure_connection()
+    if cache.get(key) is connection.connection:
+        return True
+    if key not in MigrationRecorder(connection).applied_migrations():
+        return False
+    if StoryThreadMute._meta.db_table not in connection.introspection.table_names():
+        raise RuntimeError("evennia_plots mute migration is applied but mute storage is missing")
+    connection._plots_mute_schema_checked = {**cache, key: connection.connection}
+    return True
+
+
+def _cascade_story_thread_mutes(collector, field, sub_objs, using):
+    """Cascade mutes only when their additive migration exists on this DB."""
+    if _story_thread_mute_schema_ready(using):
+        models.CASCADE(collector, field, sub_objs, using)
+
+
+_cascade_story_thread_mutes.lazy_sub_objs = True
 
 
 # ---------------------------------------------------------------------------
@@ -1804,8 +1830,12 @@ class PlotFollow(models.Model):
 class StoryThreadMute(models.Model):
     """A private, per-character mute for inherited activity on one story thread."""
 
-    character = models.ForeignKey("objects.ObjectDB", on_delete=models.CASCADE, related_name="+")
-    thread = models.ForeignKey(StoryThread, on_delete=models.CASCADE, related_name="thread_mutes")
+    character = models.ForeignKey(
+        "objects.ObjectDB", on_delete=_cascade_story_thread_mutes, related_name="+"
+    )
+    thread = models.ForeignKey(
+        StoryThread, on_delete=_cascade_story_thread_mutes, related_name="thread_mutes"
+    )
 
     class Meta:
         constraints = [  # noqa: RUF012

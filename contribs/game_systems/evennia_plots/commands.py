@@ -1282,11 +1282,11 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
 
         usage = "Usage: +plot/mute #N.M" if mute else "Usage: +plot/unmute #N.M"
         if getattr(self, "rhs", None) is not None:
-            self.caller.msg(f"{usage} (do not use = with this command).")
+            self._private_reply(f"{usage} (do not use = with this command).")
             return
         parsed = _exact_story_thread_numbers(reference)
         if parsed is None:
-            self.caller.msg(usage)
+            self._private_reply(usage)
             return
         if not self._origin_authorized():
             self._private_reply("Use this command from the character controlled by this session.")
@@ -1342,6 +1342,9 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         self._private_reply(message)
 
     def _do_mine(self):
+        from django.db import router
+        from evennia.objects.models import ObjectDB
+
         from evennia_plots.follows import interests, subscriptions
         from evennia_plots.models import PlotThread
 
@@ -1349,19 +1352,20 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         if not self._origin_authorized():
             self._private_reply("Use +plot/mine from the character controlled by this session.")
             return
+        using = character._state.db or router.db_for_read(ObjectDB, instance=character)
         groups = {
             "Explicit follows": [],
             "Owned plots": [],
             "Thread leads": [],
             "Thread interests": [],
         }
-        for row in subscriptions(character):
+        for row in subscriptions(character, using=using):
             scope = row.story_thread
             label = f"{scope.ref}: {scope.title}" if scope else str(row.plot)
             groups["Explicit follows"].append(f"{label} — {row.detail}" if row.detail else label)
         from evennia_plots.follows import mute_listing
 
-        mute_rows = mute_listing(character)
+        mute_rows = mute_listing(character, using=using)
         if mute_rows is not None:
             groups["Thread mutes"] = [
                 f"{reference}: {title} — "
@@ -1374,11 +1378,11 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             ]
         groups["Owned plots"] = [
             str(plot)
-            for plot in PlotThread.objects.filter(owners__character=character).order_by(
-                "plot_number"
-            )
+            for plot in PlotThread.objects.using(using)
+            .filter(owners__character_id=character.pk)
+            .order_by("plot_number")
         ]
-        for role in interests(character):
+        for role in interests(character, using=using):
             title = "Thread leads" if role.is_lead else "Thread interests"
             groups[title].append(f"{role.thread.ref}: {role.thread.title}")
         lines = ["Your plots and threads"]

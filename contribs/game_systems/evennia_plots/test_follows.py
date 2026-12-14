@@ -220,8 +220,11 @@ class PlotFollowTests(EvenniaTest):
         )
 
     def test_access_restore_and_request_acceptance_clear_stale_mutes(self):
+        from evennia_plots.models import PlotNoticeReceipt
+
+        self.account2.characters.add(self.char2)
         follows.change_follow(self.plot, self.char2)
-        follows.change_mute(self.plot, self.char2, self.thread.number)
+        self.assertEqual(follows.change_mute(self.plot, self.char2, self.thread.number), "muted")
         PlotThread.objects.filter(pk=self.plot.pk).update(privacy=PlotThread.Privacy.PRIVATE)
         self.plot.refresh_from_db()
         self.plot.edit(self.char1, privacy=PlotThread.Privacy.PUBLIC)
@@ -229,16 +232,54 @@ class PlotFollowTests(EvenniaTest):
         self.assertFalse(
             StoryThreadMute.objects.filter(character=self.char2, thread=self.thread).exists()
         )
+        with self.captureOnCommitCallbacks(execute=True):
+            threads.resolve(self.thread, self.char1, "New activity after access returned")
+        self.assertTrue(
+            PlotNoticeReceipt.objects.filter(
+                character=self.char2,
+                thread=self.thread,
+                activity__kind="resolved",
+            ).exists()
+        )
 
         self.plot.thread_policy = PlotThread.ThreadPolicy.REQUEST
         self.plot.save(update_fields=["thread_policy"])
         request = threads.add_thread(self.plot, self.char2, "Pending access change")
-        follows.change_mute(self.plot, self.char2, request.number)
+        self.assertEqual(follows.change_mute(self.plot, self.char2, request.number), "muted")
         StoryThread.objects.filter(pk=request.pk).update(created_by=self.char1)
         threads.accept(request, self.char1)
         self.assertFalse(
             StoryThreadMute.objects.filter(character=self.char2, thread=request).exists()
         )
+        with self.captureOnCommitCallbacks(execute=True):
+            threads.resolve(request, self.char1, "Accepted request reaches the former creator")
+        self.assertTrue(
+            PlotNoticeReceipt.objects.filter(
+                character=self.char2,
+                thread=request,
+                activity__kind="resolved",
+            ).exists()
+        )
+
+    def test_page_mute_hint_rechecks_thread_rows_without_locking_normal_reads(self):
+        from evennia_plots.follows import mute_page_state
+
+        follows.change_follow(self.plot, self.char2)
+        threads_for_page = [self.thread]
+        with patch("evennia_plots.follows.with_plot_writer") as writer:
+            self.assertEqual(
+                mute_page_state(self.char2, self.plot, threads_for_page),
+                ({self.thread.pk}, {}),
+            )
+        writer.assert_not_called()
+
+        self.assertEqual(follows.change_mute(self.plot, self.char2, self.thread.number), "muted")
+        stale_thread = StoryThread.objects.get(pk=self.thread.pk)
+        StoryThread.objects.filter(pk=self.thread.pk).update(status=StoryThread.Status.REQUESTED)
+        eligible, statuses = mute_page_state(self.char2, self.plot, [stale_thread])
+        self.assertEqual(eligible, set())
+        self.assertEqual(statuses, {})
+        self.assertFalse(StoryThreadMute.objects.filter(character=self.char2, thread=self.thread))
 
     def test_mutes_cascade_with_character_thread_and_parent(self):
         from evennia.utils.create import create_object

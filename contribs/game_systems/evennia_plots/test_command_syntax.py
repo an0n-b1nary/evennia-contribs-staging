@@ -119,11 +119,27 @@ class TestPlotSyntax(EvenniaCommandTest):
         self.assertIn("Unknown", self.invoke(commands.CmdPlot, "/un"))
 
     def test_thread_mute_requires_one_exact_positive_address(self):
+        from unittest.mock import Mock
+
         from evennia_plots.follows import change_follow
         from evennia_plots.models import StoryThreadMute
 
         story = threads.add_thread(self.plot, self.char2, "Mute target")
         change_follow(self.plot, self.char1)
+        session = Mock()
+        session.get_puppet.return_value = self.char1
+        session.get_account.return_value = self.char1.account
+        malformed = commands.CmdPlot()
+        malformed.caller = self.char1
+        malformed.session = session
+        malformed.rhs = None
+        with (
+            patch.object(malformed, "msg") as private_reply,
+            patch.object(self.char1, "msg") as broadcast,
+        ):
+            malformed._do_mute("not a thread reference", mute=True)
+        private_reply.assert_called_once_with("Usage: +plot/mute #N.M", session=session)
+        broadcast.assert_not_called()
         malformed = (
             self.ref,
             f"#{self.plot.plot_number}.0.1",
@@ -200,6 +216,7 @@ class TestPlotSyntax(EvenniaCommandTest):
         self.assertIn("Saved a mute", send.call_args.args[0])
         self.assertIs(send.call_args.kwargs["session"], valid_session)
         self.assertTrue(StoryThreadMute.objects.filter(character=self.char1, thread=story).exists())
+
         PlotThread.objects.filter(pk=self.plot.pk).update(privacy=PlotThread.Privacy.PRIVATE)
 
         cmd = commands.CmdPlot()
@@ -223,6 +240,40 @@ class TestPlotSyntax(EvenniaCommandTest):
             "Use this command from the character controlled by this session.", session=session
         )
         self.assertTrue(StoryThreadMute.objects.filter(character=self.char1, thread=story).exists())
+
+    def test_mute_does_not_retarget_a_replacement_with_the_same_thread_number(self):
+        from evennia_plots import follows
+        from evennia_plots.models import StoryThreadMute
+
+        plot = PlotThread.create_thread(
+            "Replacement race", self.char1, thread_policy=PlotThread.ThreadPolicy.REQUEST
+        )
+        plot.activate()
+        request = threads.add_thread(plot, self.char2, "Pending mute target")
+        old_id, number = request.pk, request.number
+        command = commands.CmdPlot()
+        command.caller = self.char1
+        command.rhs = None
+        original_writer = follows.with_plot_writer
+        replacement = None
+
+        def replace_target(plot_id, write, *, using=None):
+            nonlocal replacement
+            if plot_id == plot.pk and replacement is None:
+                threads.withdraw(request, self.char2)
+                replacement = threads.add_thread(plot, self.char2, "Replacement request")
+                self.assertEqual(replacement.number, number)
+                self.assertNotEqual(replacement.pk, old_id)
+            return original_writer(plot_id, write, using=using)
+
+        with (
+            patch("evennia_plots.follows.with_plot_writer", side_effect=replace_target),
+            patch.object(self.char1, "msg") as message,
+        ):
+            command._do_mute(request.ref, mute=True)
+        self.assertIn("No such thread, or you cannot view it", message.call_args.args[0])
+        self.assertFalse(StoryThreadMute.objects.filter(thread__plot=plot).exists())
+        self.assertEqual(StoryThread.objects.get(pk=replacement.pk).number, number)
 
     def test_retired_plot_and_arc_switches_are_refused(self):
         for cls, forms in (

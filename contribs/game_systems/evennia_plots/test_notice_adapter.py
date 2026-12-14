@@ -756,7 +756,8 @@ class PlotFollowInboxTests(PlotNoticeFixture):
         )
 
     def test_thread_mute_filters_new_claims_and_preserves_queued_delivery(self):
-        from evennia_notices.models import DeliveryReceipt, SourcePreference
+        from evennia_notices.models import DeliveryReceipt, NoticeEvent, SourcePreference
+        from evennia_notices.services import project
         from evennia_plots.follows import change_follow, change_mute
         from evennia_plots.models import PlotActivity
 
@@ -815,6 +816,21 @@ class PlotFollowInboxTests(PlotNoticeFixture):
             (queued.pk, queued.event_key, queued.state), (original_id, original_key, State.INBOX)
         )
         self.assertTrue(DeliveryReceipt.objects.filter(event_id=original_key).exists())
+        self.assertTrue(
+            NoticeEvent.objects.filter(
+                event_id=original_key,
+                notice__source="plots",
+                notice__recipient__character=self.char2,
+            ).exists()
+        )
+        queued_projection = project(NoticeContext(self.account2, self.char2), source="plots")
+        self.assertTrue(
+            any(
+                event.event_id == original_key
+                for item in queued_projection
+                for event in item.events
+            )
+        )
 
         self.assertEqual(change_mute(self.plot, self.char2, story.number, mute=False), "unmuted")
         with self.captureOnCommitCallbacks(execute=True):
@@ -1072,12 +1088,16 @@ class PlotFollowInboxTests(PlotNoticeFixture):
     def test_carry_and_sequel_notice_actions_hide_unreadable_counterpart(self):
         from evennia_notices.services import project
         from evennia_plots.commands import _display_thread
-        from evennia_plots.models import ThreadLink
+        from evennia_plots.follows import change_follow, change_mute
+        from evennia_plots.models import PlotActivity, ThreadLink
 
         threads.add_owner(self.plot, self.char1, self.char2)
+        change_follow(self.plot, self.requester)
 
         with self.captureOnCommitCallbacks(execute=True):
             old = threads.add_thread(self.plot, self.char1, "Public loose end")
+        self.assertEqual(change_mute(self.plot, self.char2, old.number), "muted")
+        with self.captureOnCommitCallbacks(execute=True):
             self.plot.conclude(self.char1)
         old.refresh_from_db()
         sequel = PlotThread.create_thread("Secret sequel", self.char1)
@@ -1094,9 +1114,25 @@ class PlotFollowInboxTests(PlotNoticeFixture):
         context = NoticeContext(self.account2, self.char2)
         active = [event for item in project(context) for event in item.events]
         sequel_row = PlotNoticeReceipt.objects.get(character=self.char2, activity__kind="sequel")
-        carry_row = PlotNoticeReceipt.objects.get(character=self.char2, activity__kind="carried")
+        carried = PlotActivity.objects.get(plot=self.plot, thread=old, kind="carried")
+        self.assertFalse(
+            PlotNoticeReceipt.objects.filter(activity=carried, character=self.char2).exists()
+        )
+        self.assertTrue(
+            PlotNoticeReceipt.objects.filter(activity=carried, character=self.requester).exists()
+        )
+        plot_close = PlotActivity.objects.get(plot=self.plot, thread__isnull=True, kind="concluded")
+        self.assertTrue(
+            PlotNoticeReceipt.objects.filter(activity=plot_close, character=self.char2).exists()
+        )
+        self.assertTrue(
+            PlotNoticeReceipt.objects.filter(activity=plot_close, character=self.requester).exists()
+        )
         self.assertNotIn(sequel_row.event_key, {event.event_id for event in active})
-        self.assertIn(carry_row.event_key, {event.event_id for event in active})
+        requester_context = NoticeContext(self.account2, self.requester)
+        requester_events = [event for item in project(requester_context) for event in item.events]
+        requester_carry = PlotNoticeReceipt.objects.get(activity=carried, character=self.requester)
+        self.assertIn(requester_carry.event_key, {event.event_id for event in requester_events})
         for item in project(context):
             self.assertNotIn("Secret sequel", item.text)
             self.assertNotIn(carried.ref, repr(item.actions))

@@ -124,8 +124,17 @@ class TopicRoutingTests(EvenniaCommandTestMixin, EvenniaTest):
 
     def test_preference_matrix_selects_one_native_group(self):
         self.require("plots", "scenes")
+        from evennia_plots import threads
         from evennia_plots.follows import change_follow as follow_plot
-        from evennia_plots.models import PlotTag, PlotThread, ScenePlotLink
+        from evennia_plots.follows import change_mute
+        from evennia_plots.models import (
+            PlotActivity,
+            PlotNoticeReceipt,
+            PlotTag,
+            PlotThread,
+            ScenePlotLink,
+            StorySceneLink,
+        )
         from evennia_scenes.models import Scene
 
         tag = PlotTag.objects.create(name="Summer", is_major=True)
@@ -157,39 +166,26 @@ class TopicRoutingTests(EvenniaCommandTestMixin, EvenniaTest):
                     int(expected is not None),
                 )
 
-    def test_thread_mute_keeps_independent_topic_and_plot_overlap(self):
-        self.require("plots", "scenes")
-        from evennia_plots import threads
-        from evennia_plots.follows import change_follow as follow_plot
-        from evennia_plots.follows import change_mute
-        from evennia_plots.models import (
-            PlotActivity,
-            PlotNoticeReceipt,
-            PlotTag,
-            PlotThread,
-            ScenePlotLink,
-        )
-        from evennia_scenes.models import Scene
-
-        tag = PlotTag.objects.create(name="Muted topic overlap", is_major=True)
-        key = make_topic("tag", tag.name).key
-        plot = PlotThread.create_thread("Muted topic plot", self.char2)
-        plot.activate()
-        plot.tags.add(tag)
         story = threads.add_thread(plot, self.char2, "Muted scoped link")
-        follow_plot(plot, self.char1)
         self.assertEqual(change_mute(plot, self.char1, story.number), "muted")
-        change_follow(self.context, key)
         set_preference(self.context, "plots", "summary")
         set_preference(self.context, "topics", "immediate")
         scene = Scene.objects.create(title="Muted overlap scene", creator=self.char2)
 
         ScenePlotLink.create_link(scene, plot, linked_by=self.char2, story_thread=story)
+        scoped = StorySceneLink.objects.get(scene_id=scene.pk, story_thread=story)
+        scoped_activity = PlotActivity.objects.get(subject_id=scoped.pk, thread=story)
         self.assertFalse(
             PlotNoticeReceipt.objects.filter(
                 character=self.char1,
                 thread=story,
                 activity__kind=PlotActivity.Kind.SCENE,
+            ).exists()
+        )
+        drain(self.char1)
+        self.assertFalse(
+            TopicOccurrenceReceipt.objects.filter(
+                occurrence=f"plot-follow-{scoped_activity.pk}"
             ).exists()
         )
 
@@ -200,6 +196,7 @@ class TopicRoutingTests(EvenniaCommandTestMixin, EvenniaTest):
             occurrence=f"plot-follow-{whole_activity.pk}"
         )
         self.assertEqual(occurrence.grants.get(str(self.account.pk)), "topics")
+        self.assertEqual(sum(bool(side) for side in (occurrence.plots_id, occurrence.topics_id)), 1)
         self.assertTrue(
             PlotNoticeReceipt.objects.filter(activity=whole_activity, character=self.char1).exists()
         )

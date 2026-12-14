@@ -153,13 +153,14 @@ class TestSeededPlotThreads(SeededSandboxMixin, EvenniaTest):
             "Private request example",
         )
         change_follow(self.storm, self.char2)
+        change_follow(self.storm, self.owner, open_story)
         change_mute(self.storm, self.owner, open_story.number)
         change_mute(self.storm, self.owner, finished_story.number)
         change_mute(self.storm, self.owner, hidden_request.number)
         self.account.characters.add(self.owner)
         self.account.characters.add(self.char2)
 
-        def render_selected(puppet, live, user=None):
+        def render_selected(puppet, live, user=None, *, return_response=False):
             request = RequestFactory().get(f"/plots/{self.storm.pk}/")
             user = user or self.account
             request.user = user
@@ -172,11 +173,18 @@ class TestSeededPlotThreads(SeededSandboxMixin, EvenniaTest):
                 response = middleware(request)
             response.render()
             self.assertEqual(response.status_code, 200)
-            return response.content.decode()
+            return response if return_response else response.content.decode()
 
-        owner_page = render_selected(self.owner, [self.char2])
+        from evennia_plots.models import with_plot_writer
+
+        with mock.patch("evennia_plots.follows.with_plot_writer", wraps=with_plot_writer) as writer:
+            owner_response = render_selected(self.owner, [self.char2], return_response=True)
+        writer.assert_not_called()
+        owner_page = owner_response.content.decode()
+        self.assertEqual(owner_response["Cache-Control"], "private, no-store")
         self.assertIn(f"+plot/unmute {open_story.ref}", owner_page)
         self.assertIn(f"+plot/unmute {finished_story.ref}", owner_page)
+        self.assertIn("Your saved mute is overridden by this explicit thread follow", owner_page)
         self.assertIn("The mute is active", owner_page)
 
         follower_page = render_selected(self.char2, [self.owner])

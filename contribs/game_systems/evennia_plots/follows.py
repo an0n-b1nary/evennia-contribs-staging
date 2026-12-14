@@ -3,8 +3,7 @@
 """Private subscriptions and thread mutes with their live access boundaries."""
 
 from django.core.exceptions import PermissionDenied
-from django.db import connections, router
-from django.db.migrations.recorder import MigrationRecorder
+from django.db import router
 from evennia.objects.models import ObjectDB
 
 from evennia_plots.models import (
@@ -14,17 +13,34 @@ from evennia_plots.models import (
     StoryThread,
     StoryThreadInterest,
     StoryThreadMute,
+    _story_thread_mute_schema_ready,
     with_plot_writer,
 )
 from evennia_plots.threads import can_view_thread
 
 MAX_PLOT_FOLLOWS = 20
-MUTE_MIGRATION = "0009_storythreadmute"
 
 
 def _on_alias(instance, using):
     """Fail closed when an instance's stored identity belongs to another DB."""
     return getattr(getattr(instance, "_state", None), "db", None) == using
+
+
+def _character_on_alias(character_id, using):
+    """Load an uncached permission witness from the requested database."""
+    cached = ObjectDB.get_cached_instance(character_id)
+    if cached is not None and _on_alias(cached, using):
+        return cached
+    fields = [field.attname for field in ObjectDB._meta.concrete_fields]
+    values = ObjectDB.objects.using(using).filter(pk=character_id).values(*fields).first()
+    if values is None:
+        return None
+    # Evennia's idmapper cache is PK-only across aliases. Construct a detached
+    # row witness so a background permission check cannot borrow that cache.
+    character = type.__call__(ObjectDB, **values)
+    character._state.adding = False
+    character._state.db = using
+    return character
 
 
 def can_view_scope(plot, story_thread, character):
@@ -45,24 +61,12 @@ def mute_storage_ready(using, *, instance=None):
     """
     if instance is not None and not _on_alias(instance, using):
         return False
-    connection = connections[using]
     for operation in (router.db_for_read, router.db_for_write):
         if operation(StoryThreadMute, instance=instance) != using:
             return False
     if not router.allow_migrate_model(using, StoryThreadMute):
         return False
-    key = ("evennia_plots", MUTE_MIGRATION)
-    cache = getattr(connection, "_plots_mute_schema_checked", {})
-    connection.ensure_connection()
-    if cache.get(key) is connection.connection:
-        return True
-
-    if ("evennia_plots", MUTE_MIGRATION) not in MigrationRecorder(connection).applied_migrations():
-        return False
-    if StoryThreadMute._meta.db_table not in connection.introspection.table_names():
-        raise RuntimeError("evennia_plots mute migration is applied but mute storage is missing")
-    connection._plots_mute_schema_checked = {**cache, key: connection.connection}
-    return True
+    return _story_thread_mute_schema_ready(using)
 
 
 def can_mute_scope(plot, story_thread, character, *, using=None):
@@ -96,15 +100,23 @@ def reconcile_mutes(plot, *, character=None, using=None):
     using = using or plot._state.db or router.db_for_write(PlotThread, instance=plot)
     if not _on_alias(plot, using) or (character is not None and not _on_alias(character, using)):
         return 0
+    if any(
+        router.db_for_read(model, instance=plot) != using
+        for model in (StoryThread, PlotOwner, PlotFollow)
+    ):
+        return 0
     if not mute_storage_ready(using, instance=character or plot):
         return 0
     rows = StoryThreadMute.objects.using(using).filter(thread__plot_id=plot.pk)
     if character is not None:
         rows = rows.filter(character_id=character.pk)
     stale = []
-    for row in rows.select_related("character", "thread__plot"):
+    for row in rows.select_related("thread__plot"):
         row.thread.plot = plot
-        if not can_mute_scope(plot, row.thread, row.character, using=using):
+        row_character = character or _character_on_alias(row.character_id, using)
+        if row_character is None:
+            continue
+        if not can_mute_scope(plot, row.thread, row_character, using=using):
             stale.append(row.pk)
     if stale:
         StoryThreadMute.objects.using(using).filter(pk__in=stale).delete()
@@ -114,14 +126,17 @@ def reconcile_mutes(plot, *, character=None, using=None):
 def reconcile(plot, *, character=None, using=None, include_mutes=True):
     """Prune denied subscriptions and saved mutes under the locked parent."""
     using = using or plot._state.db or router.db_for_write(PlotThread, instance=plot)
-    rows = plot.follows.using(using).select_related("character", "story_thread__plot")
+    rows = plot.follows.using(using).select_related("story_thread__plot")
     if character is not None:
         rows = rows.filter(character=character)
     stale = []
     for row in rows:
+        row_character = character or _character_on_alias(row.character_id, using)
+        if row_character is None:
+            continue
         if row.story_thread_id:
             row.story_thread.plot = plot
-        if not can_view_scope(plot, row.story_thread, row.character):
+        if not can_view_scope(plot, row.story_thread, row_character):
             stale.append(row.pk)
     if stale:
         PlotFollow.objects.using(using).filter(pk__in=stale).delete()
@@ -131,11 +146,14 @@ def reconcile(plot, *, character=None, using=None, include_mutes=True):
 
 def subscriptions(character, plot=None, *, prune=True, using=None):
     """Read exact-character subscriptions; optionally prune denied legacy rows."""
-    rows = (
-        PlotFollow.objects.using(using).filter(character=character)
-        if using
-        else PlotFollow.objects.filter(character=character)
-    )
+    using = using or character._state.db or router.db_for_read(ObjectDB, instance=character)
+    if not _on_alias(character, using) or any(
+        route(model, instance=character) != using
+        for model in (PlotFollow, PlotOwner, PlotThread, StoryThread)
+        for route in (router.db_for_read, router.db_for_write)
+    ):
+        return []
+    rows = PlotFollow.objects.using(using).filter(character_id=character.pk)
     if plot is not None:
         rows = rows.filter(plot=plot)
     visible = []
@@ -143,8 +161,7 @@ def subscriptions(character, plot=None, *, prune=True, using=None):
     for row in rows.select_related("plot", "story_thread__plot").order_by(
         "plot__plot_number", "story_thread__number"
     ):
-        alias = using or row._state.db
-        if alias and router.db_for_read(PlotOwner, instance=row.plot) != alias:
+        if router.db_for_read(PlotOwner, instance=row.plot) != using:
             denied.add(row.plot_id)
             continue
         if can_view_scope(row.plot, row.story_thread, character):
@@ -179,10 +196,11 @@ def mute_page_state(character, plot, threads, *, using=None):
         ):
             return set(), {}
 
-    def read(current):
-        reconcile_mutes(current, character=character, using=using)
+    thread_ids = {thread.pk for thread in threads if thread.plot_id == plot.pk}
+
+    def state(current):
         if not can_view_scope(current, None, character):
-            return set(), {}
+            return set(), {}, []
         owns = (
             PlotOwner.objects.using(using)
             .filter(plot_id=current.pk, character_id=character.pk)
@@ -194,41 +212,65 @@ def mute_page_state(character, plot, threads, *, using=None):
             .exists()
         )
         if not owns and not follows_parent:
-            return set(), {}
-        eligible = set()
-        for thread in threads:
-            if thread.plot_id == current.pk:
-                thread.plot = current
-                if can_view_scope(current, thread, character):
-                    eligible.add(thread.pk)
-        if not eligible:
-            return set(), {}
-        rows = (
+            eligible = set()
+        else:
+            eligible = {
+                thread.pk
+                for thread in StoryThread.objects.using(using)
+                .filter(pk__in=thread_ids, plot_id=current.pk)
+                .select_related("plot")
+                if can_view_scope(current, thread, character)
+            }
+        rows = list(
             StoryThreadMute.objects.using(using)
-            .filter(character_id=character.pk, thread_id__in=eligible)
+            .filter(character_id=character.pk, thread__plot_id=current.pk)
             .select_related("thread__plot")
         )
-        exact = set(
-            PlotFollow.objects.using(using)
-            .filter(character_id=character.pk, plot_id=current.pk, story_thread_id__in=eligible)
-            .values_list("story_thread_id", flat=True)
-        )
-        statuses = {
-            row.thread_id: "overridden" if row.thread_id in exact else "active"
-            for row in rows
-            if row.thread_id in eligible
-        }
-        return eligible, statuses
+        exact = set()
+        statuses = {}
+        stale = []
+        if eligible:
+            exact = set(
+                PlotFollow.objects.using(using)
+                .filter(
+                    character_id=character.pk,
+                    plot_id=current.pk,
+                    story_thread_id__in=eligible,
+                )
+                .values_list("story_thread_id", flat=True)
+            )
+        for row in rows:
+            row.thread.plot = current
+            if not can_mute_scope(current, row.thread, character, using=using):
+                stale.append(row.pk)
+            elif row.thread_id in eligible:
+                statuses[row.thread_id] = "overridden" if row.thread_id in exact else "active"
+        return eligible, statuses, stale
 
     try:
-        return with_plot_writer(plot.pk, read, using=using)
+        current = PlotThread.objects.using(using).filter(pk=plot.pk).first()
+        if current is None:
+            return set(), {}
+        eligible, statuses, stale = state(current)
+        if not stale:
+            return eligible, statuses
+
+        def write(locked):
+            eligible, statuses, stale = state(locked)
+            if stale:
+                StoryThreadMute.objects.using(using).filter(pk__in=stale).delete()
+                eligible, statuses, _ = state(locked)
+            return eligible, statuses
+
+        return with_plot_writer(plot.pk, write, using=using)
     except PlotThread.DoesNotExist:
         return set(), {}
 
 
 def mute_statuses(character, plot, *, using=None):
     """Return this viewer's visible saved mutes as ``thread_id: active|overridden``."""
-    threads = StoryThread.objects.filter(plot_id=plot.pk).select_related("plot")
+    using = using or plot._state.db or router.db_for_read(PlotThread, instance=plot)
+    threads = StoryThread.objects.using(using).filter(plot_id=plot.pk)
     return mute_page_state(character, plot, threads, using=using)[1]
 
 
@@ -242,6 +284,11 @@ def mute_listing(character, *, using=None):
     if (
         router.db_for_read(PlotThread, instance=character) != using
         or router.db_for_write(PlotThread, instance=character) != using
+        or router.db_for_read(StoryThread, instance=character) != using
+        or router.db_for_read(PlotOwner, instance=character) != using
+        or router.db_for_write(PlotOwner, instance=character) != using
+        or router.db_for_read(PlotFollow, instance=character) != using
+        or router.db_for_write(PlotFollow, instance=character) != using
         or router.db_for_read(StoryThreadMute, instance=character) != using
         or router.db_for_write(StoryThreadMute, instance=character) != using
     ):
@@ -306,21 +353,33 @@ def change_mute(plot, character, thread_number, *, mute=True, authorize=None):
             return "unavailable"
     if not mute_storage_ready(using, instance=character):
         return "unavailable"
+    target_id = (
+        StoryThread.objects.using(using)
+        .filter(plot_id=plot.pk, number=thread_number)
+        .values_list("pk", flat=True)
+        .first()
+    )
+    if target_id is None:
+        return "not_found"
 
     def write(current):
         if authorize is not None and not authorize():
             return "unauthorized"
-        locked_character = (
-            ObjectDB.objects.using(using).select_for_update().filter(pk=character.pk).first()
+        locked_character_id = (
+            ObjectDB.objects.using(using)
+            .select_for_update()
+            .filter(pk=character.pk)
+            .values_list("pk", flat=True)
+            .first()
         )
-        if locked_character is None:
+        if locked_character_id is None:
             return "not_found"
         if authorize is not None and not authorize():
             return "unauthorized"
         scope = (
             StoryThread.objects.using(using)
             .select_for_update()
-            .filter(plot_id=current.pk, number=thread_number)
+            .filter(pk=target_id, plot_id=current.pk, number=thread_number)
             .first()
         )
         if scope is None:
@@ -329,20 +388,20 @@ def change_mute(plot, character, thread_number, *, mute=True, authorize=None):
         saved = (
             StoryThreadMute.objects.using(using)
             .select_for_update()
-            .filter(character_id=locked_character.pk, thread_id=scope.pk)
+            .filter(character_id=locked_character_id, thread_id=scope.pk)
             .first()
         )
-        if not can_view_scope(current, scope, locked_character):
+        if not can_view_scope(current, scope, character):
             if saved is not None:
                 saved.delete(using=using)
             return "not_found"
-        if not can_mute_scope(current, scope, locked_character, using=using):
+        if not can_mute_scope(current, scope, character, using=using):
             if saved is not None:
                 saved.delete(using=using)
             return "follow_parent"
         if mute:
             _, created = StoryThreadMute.objects.using(using).get_or_create(
-                character_id=locked_character.pk, thread_id=scope.pk
+                character_id=locked_character_id, thread_id=scope.pk
             )
             return "muted" if created else "already_muted"
         if saved is None:
@@ -356,10 +415,18 @@ def change_mute(plot, character, thread_number, *, mute=True, authorize=None):
         return "not_found"
 
 
-def interests(character):
+def interests(character, *, using=None):
+    using = using or character._state.db or router.db_for_read(ObjectDB, instance=character)
+    if (
+        not _on_alias(character, using)
+        or router.db_for_read(StoryThreadInterest, instance=character) != using
+        or router.db_for_read(StoryThread, instance=character) != using
+    ):
+        return []
     return [
         role
-        for role in StoryThreadInterest.objects.filter(character=character)
+        for role in StoryThreadInterest.objects.using(using)
+        .filter(character_id=character.pk)
         .select_related("thread__plot")
         .order_by("thread__plot__plot_number", "thread__number")
         if can_view_scope(role.thread.plot, role.thread, character)
@@ -369,38 +436,75 @@ def interests(character):
 def change_follow(plot, character, story_thread=None, *, follow=True, detail=""):
     """Serialize explicit whole-plot capacity per character across plot writers."""
     using = router.db_for_write(PlotThread, instance=plot)
+    if (
+        not _on_alias(plot, using)
+        or not _on_alias(character, using)
+        or (story_thread is not None and not _on_alias(story_thread, using))
+    ):
+        raise PermissionDenied("No such plot or thread.")
+    for model, instance in (
+        (ObjectDB, character),
+        (StoryThread, plot),
+        (PlotOwner, plot),
+        (PlotFollow, character),
+    ):
+        if (
+            router.db_for_read(model, instance=instance) != using
+            or router.db_for_write(model, instance=instance) != using
+        ):
+            raise PermissionDenied("No such plot or thread.")
 
     def write(current):
         scope = None
         if story_thread is not None:
-            scope = StoryThread.objects.filter(pk=story_thread.pk, plot=current).first()
+            scope = (
+                StoryThread.objects.using(using).filter(pk=story_thread.pk, plot=current).first()
+            )
             if scope is None:
                 raise PermissionDenied("No such thread.")
         if not can_view_scope(current, scope, character):
             raise PermissionDenied("No such plot or thread.")
 
-        ObjectDB.objects.select_for_update().get(pk=character.pk)
-        rows = PlotFollow.objects.filter(character_id=character.pk)
-        existing = rows.filter(plot=current, story_thread=scope).first()
+        locked_character_id = (
+            ObjectDB.objects.using(using)
+            .select_for_update()
+            .filter(pk=character.pk)
+            .values_list("pk", flat=True)
+            .first()
+        )
+        if locked_character_id is None:
+            raise PermissionDenied("No such plot or thread.")
+        rows = PlotFollow.objects.using(using).filter(character_id=locked_character_id)
+        existing = rows.filter(plot_id=current.pk, story_thread=scope).first()
         if not follow:
-            if scope is None and current.is_owner(character):
+            if (
+                scope is None
+                and PlotOwner.objects.using(using)
+                .filter(plot_id=current.pk, character_id=locked_character_id)
+                .exists()
+            ):
                 return "owner"
             if existing is None:
                 return "missing"
-            existing.delete()
+            existing.delete(using=using)
             if scope is None:
                 reconcile(current, character=character, using=using)
             return "removed"
         if existing is not None:
             if detail and existing.detail != detail:
                 existing.detail = detail
-                existing.save(update_fields=["detail", "updated_at"])
+                existing.save(using=using, update_fields=["detail", "updated_at"])
             return "following"
         if scope is None and rows.filter(story_thread__isnull=True).count() >= MAX_PLOT_FOLLOWS:
             return "limit"
         if scope is None:
             reconcile_mutes(current, character=character, using=using)
-        rows.create(character=character, plot=current, story_thread=scope, detail=detail)
+        rows.create(
+            character_id=locked_character_id,
+            plot_id=current.pk,
+            story_thread_id=scope.pk if scope else None,
+            detail=detail,
+        )
         return "following"
 
     return with_plot_writer(plot.pk, write, using=using)

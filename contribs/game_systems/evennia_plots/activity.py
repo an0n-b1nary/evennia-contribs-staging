@@ -11,7 +11,7 @@ from django.db.models import Q
 
 from evennia_links.topics import backend, native_stage
 
-from .follows import can_view_scope, mute_storage_ready
+from .follows import _character_on_alias, can_view_scope, mute_storage_ready
 from .models import (
     PlotActivity,
     PlotFollow,
@@ -86,24 +86,27 @@ def _audiences(items, subjects, using):
     plots = {item.plot_id: item.plot for item in items}
     scopes = {item.thread_id for item in items if item.thread_id}
     owners = defaultdict(dict)
-    for owner in (
+    for plot_id, character_id in (
         PlotOwner.objects.using(using)
         .filter(plot_id__in=plots, character__isnull=False)
-        .select_related("character")
+        .values_list("plot_id", "character_id")
     ):
-        owners[owner.plot_id][owner.character_id] = owner.character
+        character = _character_on_alias(character_id, using)
+        if character is not None:
+            owners[plot_id][character_id] = character
     followers = defaultdict(dict)
     denied = []
     for follow in (
         PlotFollow.objects.using(using)
         .filter(plot_id__in=plots)
         .filter(Q(story_thread__isnull=True) | Q(story_thread_id__in=scopes))
-        .select_related("character", "story_thread__plot")
+        .select_related("story_thread__plot")
     ):
-        if can_view_scope(plots[follow.plot_id], follow.story_thread, follow.character):
-            followers[(follow.plot_id, follow.story_thread_id)][follow.character_id] = (
-                follow.character
-            )
+        character = _character_on_alias(follow.character_id, using)
+        if character is None:
+            continue
+        if can_view_scope(plots[follow.plot_id], follow.story_thread, character):
+            followers[(follow.plot_id, follow.story_thread_id)][follow.character_id] = character
         else:
             denied.append(follow.pk)
     if denied:
@@ -114,14 +117,15 @@ def _audiences(items, subjects, using):
         for saved in (
             StoryThreadMute.objects.using(using)
             .filter(thread__plot_id__in=plots)
-            .select_related("character", "thread__plot")
+            .select_related("thread__plot")
         ):
             plot = plots[saved.thread.plot_id]
             saved.thread.plot = plot
             inherited = owners[saved.thread.plot_id] | followers[(saved.thread.plot_id, None)]
-            if can_view_scope(plot, saved.thread, saved.character) and (
-                saved.character_id in inherited
-            ):
+            character = _character_on_alias(saved.character_id, using)
+            if character is None:
+                continue
+            if can_view_scope(plot, saved.thread, character) and saved.character_id in inherited:
                 mutes[(saved.thread.plot_id, saved.thread_id)].add(saved.character_id)
             else:
                 stale_mutes.append(saved.pk)
