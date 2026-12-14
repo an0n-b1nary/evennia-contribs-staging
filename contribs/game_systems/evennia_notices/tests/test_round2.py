@@ -148,7 +148,10 @@ class RoundTwoTests(EvenniaCommandTest):
             with patch.object(self.session, "msg") as messages:
                 session_summary(npc, session=self.session)
             messages.assert_called_once()
-            self.assertIn("1 unread alerts", messages.call_args.args[0])
+            self.assertEqual(
+                messages.call_args.args[0],
+                "Notices: Test source 1 unread.\nUse +notices for details.",
+            )
             self.assertTrue(authorize_context(NoticeContext(self.account, session=self.session)))
             self.assertFalse(
                 authorize_context(NoticeContext(self.account, self.char1, self.session))

@@ -374,8 +374,8 @@ class XPPuppetNoticeSeam(EvenniaTestMixin, TransactionTestCase):
             self.session.puppet = self.char1
             SIGNAL_OBJECT_POST_PUPPET.send(sender=self.char1, session=self.session)
             self.assertEqual(DeliveryReceipt.objects.filter(source="xp").count(), 1)
-            summaries = sum("1 unread alerts" in str(call) for call in message.call_args_list)
+            summaries = sum("Notices: XP 1 unread." in str(call) for call in message.call_args_list)
             self.assertEqual(summaries, 1)
             SIGNAL_OBJECT_POST_PUPPET.send(sender=self.char1, session=self.session)
-            summaries = sum("1 unread alerts" in str(call) for call in message.call_args_list)
+            summaries = sum("Notices: XP 1 unread." in str(call) for call in message.call_args_list)
             self.assertEqual(summaries, 1)

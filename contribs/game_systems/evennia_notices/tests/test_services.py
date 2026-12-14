@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 from django.test import override_settings
 from django.utils import timezone
+from evennia.utils.ansi import ANSI_PARSER
 from evennia.utils.test_resources import EvenniaTest
 
 from evennia_links.ignoring import ignore_mode_requested
@@ -95,6 +96,14 @@ class ServicesTests(EvenniaTest):
             context=self.context,
             **kwargs,
         )
+
+    def summary_session(self):
+        """Build a session mock with the exact account and playable character."""
+        session = Mock()
+        session.get_account.return_value = self.account
+        session.get_puppet.return_value = self.char1
+        session._notice_summaries = {}
+        return session
 
     def test_duplicate_after_disabled_and_removed_source(self):
         event = self.event()
@@ -259,16 +268,186 @@ class ServicesTests(EvenniaTest):
         self.assertTrue(DeliveryReceipt.objects.exists())
 
     def test_summary_dedup_never_renders_and_is_per_session(self):
-        self.emit()
-        session = Mock()
-        session.get_account.return_value = self.account
-        session.get_puppet.return_value = self.char1
-        session._notice_summaries = {}
+        self.emit(self.event("account-one"))
+        session = self.summary_session()
         context = NoticeContext(self.account, self.char1, session)
         with patch.object(Source, "render", side_effect=AssertionError("No rendering for counts")):
             self.assertEqual(summarize(context), (1, 0))
             self.assertEqual(summarize(context), (0, 0))
         session.msg.assert_called_once()
+        session.msg.assert_called_once_with(
+            "Notices: Test source 1 unread.\nUse +notices for details."
+        )
+
+        mutate(context, Notice.objects.get(source="test").public_ref, "read")
+        self.emit(self.event("account-two"))
+        with patch.object(Source, "render", side_effect=AssertionError("No rendering for counts")):
+            self.assertEqual(summarize(context), (1, 0))
+        self.assertEqual(session.msg.call_count, 2)
+
+        self.emit(self.event("character-one"), recipient=self.char1)
+        with patch.object(Source, "render", side_effect=AssertionError("No rendering for counts")):
+            self.assertEqual(summarize(context), (1, 0))
+        self.assertEqual(session.msg.call_count, 3)
+        self.assertEqual(
+            session.msg.call_args.args[0],
+            "Notices: Test source 1 unread.\nUse +notices for details.",
+        )
+
+        other_session = self.summary_session()
+        other_context = NoticeContext(self.account, self.char1, other_session)
+        with patch.object(Source, "render", side_effect=AssertionError("No rendering for counts")):
+            self.assertEqual(summarize(other_context), (2, 0))
+            self.assertEqual(summarize(other_context), (0, 0))
+            self.assertEqual(summarize(context), (0, 0))
+            self.assertEqual(summarize(NoticeContext(self.account, self.char1)), (2, 0))
+        other_session.msg.assert_called_once_with(
+            "Notices: Test source 2 unread.\nUse +notices for details."
+        )
+
+    def test_summary_counts_unread_envelopes_by_source_and_outstanding_decisions(self):
+        with override_settings(LINKS_NOTICE_SOURCES=ROUTINE_SOURCES, NOTICES_ROUTINE_LIMIT=4):
+            self.emit(self.event("rollup-one", payload={"group": "daily", "text": "private"}))
+            self.emit(self.event("rollup-two", payload={"group": "daily", "text": "private"}))
+            self.emit(
+                self.event("character-routine", payload={"group": "character"}),
+                recipient=self.char1,
+            )
+            self.emit(self.event("account-offer", action_kind="waitlist_offer"))
+            self.emit(
+                self.event("character-offer", action_kind="waitlist_offer"),
+                recipient=self.char1,
+            )
+            route(
+                self.account,
+                source="other",
+                event=self.event("other-one", payload={"text": "private"}),
+                context=self.context,
+            )
+
+            session = self.summary_session()
+            context = NoticeContext(self.account, self.char1, session)
+            with (
+                patch.object(
+                    RoutineSource, "render", side_effect=AssertionError("Summary rendered a source")
+                ),
+                patch.object(
+                    Source, "render", side_effect=AssertionError("Summary rendered a source")
+                ),
+            ):
+                self.assertEqual(summarize(context), (5, 2))
+            expected = (
+                "Notices: Test source 1 unread, Test source 4 unread.\n"
+                "Outstanding decisions: 2.\n"
+                "Use +notices for details."
+            )
+            session.msg.assert_called_once_with(expected)
+            digest = session.msg.call_args.args[0]
+            self.assertNotIn("rollup-one", digest)
+            self.assertNotIn("private", digest)
+
+            decisions = [
+                item for item in project(context, status="unread", render=False) if item.outstanding
+            ]
+            self.assertEqual(len(decisions), 2)
+            for item in decisions:
+                mutate(context, item.notice.public_ref, "read")
+            with patch.object(
+                Source, "render", side_effect=AssertionError("Summary rendered a source")
+            ):
+                self.assertEqual(summarize(context), (3, 2))
+            self.assertEqual(
+                session.msg.call_args.args[0],
+                "Notices: Test source 1 unread, Test source 2 unread.\n"
+                "Outstanding decisions: 2.\n"
+                "Use +notices for details.",
+            )
+
+            remaining = project(context, status="unread", render=False, page_size=None)
+            self.assertEqual(len(remaining), 5)
+            for item in remaining:
+                if not item.outstanding:
+                    mutate(context, item.notice.public_ref, "read")
+            with patch.object(
+                Source, "render", side_effect=AssertionError("Summary rendered a source")
+            ):
+                self.assertEqual(summarize(context), (0, 2))
+            self.assertEqual(
+                session.msg.call_args.args[0],
+                "Outstanding decisions: 2.\nUse +notices for details.",
+            )
+
+            def resolved(events, _context):
+                return {event.event_id: Evaluation("visible") for event in events}
+
+            with (
+                patch.object(RoutineSource, "evaluate", side_effect=resolved),
+                patch.object(Source, "evaluate", side_effect=resolved),
+            ):
+                self.assertEqual(summarize(context), (0, 0))
+            self.assertEqual(session.msg.call_count, 3)
+
+        self.emit(self.event("label-check", payload={"text": "private label fixture"}))
+        legacy_label = "\x1b[31m|rLegacy|n\nTest||/Source\x1b[2K\x1b[2J"
+        legacy_session = self.summary_session()
+        legacy_context = NoticeContext(self.account, self.char1, legacy_session)
+        expected = (
+            "Notices: Legacy Test /Source 1 unread.\n"
+            "Outstanding decisions: 2.\n"
+            "Use +notices for details."
+        )
+        with patch.object(Source, "label", legacy_label):
+            self.assertEqual(summarize(legacy_context), (1, 2))
+        legacy_message = legacy_session.msg.call_args.args[0]
+        self.assertEqual(legacy_message, expected)
+        self.assertEqual(ANSI_PARSER.parse_ansi(legacy_message), expected)
+
+        empty_session = self.summary_session()
+        empty_context = NoticeContext(self.account, self.char1, empty_session)
+        expected = "Notices: test 1 unread.\nOutstanding decisions: 2.\nUse +notices for details."
+        with patch.object(Source, "label", "\x1b[31m\x1b[2K\x1b[2J"):
+            self.assertEqual(summarize(empty_context), (1, 2))
+        empty_message = empty_session.msg.call_args.args[0]
+        self.assertEqual(empty_message, expected)
+        self.assertEqual(ANSI_PARSER.parse_ansi(empty_message), expected)
+
+    def test_summary_excludes_activity_no_longer_eligible(self):
+        self.emit(self.event("invalid"))
+        self.emit(self.event("hidden"))
+        self.emit(self.event("ignored", actors=(ActorRef("character", self.char2.pk),)))
+        self.emit(self.event("eligible"))
+        route(
+            self.account,
+            source="other",
+            event=self.event("missing-source"),
+            context=self.context,
+        )
+
+        def current_evaluations(events, _context):
+            status = {"invalid": "invalid", "hidden": "hidden"}
+            return {
+                event.event_id: Evaluation(status.get(event.event_id, "visible"))
+                for event in events
+            }
+
+        def ignored(sender, viewer, sender_object, kind, **kwargs):
+            return "hide" if kind == "notices" and sender_object == self.char2 else None
+
+        session = self.summary_session()
+        context = NoticeContext(self.account, self.char1, session)
+        ignore_mode_requested.connect(ignored, weak=False)
+        try:
+            with (
+                override_settings(LINKS_NOTICE_SOURCES={"test": SOURCES["test"]}),
+                patch.object(Source, "evaluate", side_effect=current_evaluations),
+            ):
+                self.assertEqual(summarize(context), (1, 0))
+        finally:
+            ignore_mode_requested.disconnect(ignored)
+        session.msg.assert_called_once_with(
+            "Notices: Test source 1 unread.\nUse +notices for details."
+        )
+        self.assertEqual(Stored.objects.count(), 5)
 
     def test_immediate_failure_does_not_fall_back_or_lose_receipt(self):
         set_preference(self.context, "test", "immediate")

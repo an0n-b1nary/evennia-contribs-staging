@@ -90,6 +90,7 @@ class CalendarNoticeSeams(EvenniaTest):
         from evennia_links.notices import NoticeContext
         from evennia_notices.listeners import session_summary
         from evennia_notices.services import project
+        from world.sandbox.notices_seed import emit_lore_demo_notices
 
         self.account.puppet_object(self.session, self.char1)
         event = CalendarEvent.objects.create(
@@ -101,11 +102,13 @@ class CalendarNoticeSeams(EvenniaTest):
         row = CalendarNotice.objects.create(
             rsvp=rsvp, character=self.char1, kind="drawn", status=rsvp.status, message="Legacy draw"
         )
+        lore_entry = emit_lore_demo_notices(self.account, self.char1)
         # Invoke Inbox first, independently of registered signal order.
         with (
             mock.patch.object(self.session, "msg") as message,
             self.captureOnCommitCallbacks(execute=True),
         ):
+            session_summary(self.char1, session=self.session)
             session_summary(self.char1, session=self.session)
         row.refresh_from_db()
         self.assertEqual(row.route_state, "inbox")
@@ -113,8 +116,15 @@ class CalendarNoticeSeams(EvenniaTest):
             len(project(NoticeContext(self.account, self.char1), source="calendar")), 1
         )
         self.assertEqual(message.call_count, 1)
-        self.assertIn("Notices:", message.call_args.args[0])
+        self.assertEqual(
+            message.call_args.args[0],
+            "Notices: Calendar 1 unread, Lore 1 unread.\n"
+            "Outstanding decisions: 1.\n"
+            "Use +notices for details.",
+        )
         self.assertNotIn("Pending Calendar fixture", message.call_args.args[0])
+        self.assertNotIn("Legacy draw", message.call_args.args[0])
+        self.assertNotIn(lore_entry.title, message.call_args.args[0])
         self.assertEqual(
             __import__("evennia_calendar.notices", fromlist=["deliver_pending"]).deliver_pending(
                 self.char1
