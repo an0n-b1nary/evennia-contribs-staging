@@ -177,6 +177,19 @@ class FollowingTests(EvenniaTest):
         self.assertIn(PARTIAL_RESULTS_MESSAGE, output.call_args.args[0])
         self.assertIn("Healthy provider row", output.call_args.args[0])
 
+        character_command = CmdFollowing()
+        character_command.caller = self.char1
+        character_command.session = SimpleNamespace(
+            get_account=lambda: self.account, get_puppet=lambda: self.char1
+        )
+        character_command.args = ""
+        character_command.switches = []
+        with patch.object(character_command, "msg") as output:
+            character_command.func()
+        self.assertIn("Healthy provider row", output.call_args.args[0])
+        self.assertIn("Character subscriptions", output.call_args.args[0])
+        self.assertNotIn("No subscriptions here.", output.call_args.args[0])
+
         response = CsrfViewMiddleware(lambda _request: page).process_response(get, page)
         csrf = re.search(r'name="csrfmiddlewaretoken" value="([^"]+)"', response.content.decode())
         self.assertIsNotNone(csrf)

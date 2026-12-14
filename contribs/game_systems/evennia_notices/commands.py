@@ -142,7 +142,7 @@ class CmdFollowing(StrictSwitchMixin, MuxCommand):
                     )
                     for row in rows
                 )
-                if not rows:
+                if not rows and not sections["partial"]:
                     lines.append("No subscriptions here.")
             if context.character is None:
                 lines.append(
