@@ -9,8 +9,9 @@ A **plot** is a storyline that players run, anything from a feud between two fam
 
 - `+plot` lists active public plots, and `+plot <number>` shows one.
 - `+plot/follow #12` follows an entire plot privately. Use `+plot/follow #12.3` for one thread, and append `=your note` to keep a private note about the follow.
-- `+plot/mine` lists your follows and their notes, your owned plots, and your thread leads and interests.
+- `+plot/mine` lists your follows and their notes, saved thread mutes, owned plots, leads and interests. It marks a mute as active or overridden by an explicit thread follow.
 - `+plot/unfollow #12` or `+plot/unfollow #12.3` removes a follow. You follow plots automatically while you own them.
+- `+plot/mute #12.3` mutes future inherited routine activity for one thread. `+plot/unmute #12.3` removes the saved mute.
 - `+plot/create <name>=<tagline>` proposes a plot, and `+plot/activate <number>` starts it.
 - `+plot/update <number>` adds an in-character update to the plot's story, and `+plot/note` adds an OOC note that only the plot's participants and staff can read.
 - `+plot/scene <number>=<scene>` ties a scene to the plot. `/event` and `/post` do the same for calendar events and board posts.
@@ -27,6 +28,8 @@ A [[glossary-thread|thread]] is an open question, problem or lead inside a plot:
 - `+thread/new <number>=<title>` adds a thread.
 - `+thread/lead #12.3` says you're chasing it, and `+thread/interest` marks your interest. Neither gives you any special powers. They show who's working on what.
 - `+thread/resolve #12.3=<what happened>` closes it with a short summary.
+
+A thread mute applies to inherited activity for that thread from a plot you own or explicitly follow as a whole. An explicit follow of the exact thread stays active and overrides a saved mute. Remove the thread follow with `+plot/unfollow #12.3` to make the mute effective. Sibling threads, plot-wide activity and direct request or decision notices keep their existing behavior. Unmuting affects later activity. Skipped activity is not replayed.
 
 Each plot's owners decide who may add threads:
 

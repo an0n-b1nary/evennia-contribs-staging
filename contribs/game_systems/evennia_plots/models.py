@@ -845,7 +845,7 @@ class PlotThread(models.Model):
             privacy: New privacy value, or None to leave unchanged.
             thread_policy: New thread policy, or None to leave unchanged.
         """
-        from evennia_plots.follows import reconcile
+        from evennia_plots.follows import reconcile, reconcile_mutes
 
         changes = {
             field: value
@@ -862,12 +862,14 @@ class PlotThread(models.Model):
             if authorize is not None:
                 authorize(current)
             old_privacy = current.privacy
+            if "privacy" in changes:
+                reconcile_mutes(current, using=current._state.db)
             for field, value in changes.items():
                 setattr(current, field, value)
             if changes:
                 current.save(update_fields=list(changes))
             if old_privacy != current.privacy:
-                reconcile(current)
+                reconcile(current, using=current._state.db)
             for field in changes:
                 setattr(self, field, getattr(current, field))
             plot_signals.plot_thread_edited.send(sender=type(self), thread=self, editor=editor)
@@ -1796,6 +1798,20 @@ class PlotFollow(models.Model):
                 condition=Q(story_thread__isnull=False),
                 name="plots_unique_story_follow",
             ),
+        ]
+
+
+class StoryThreadMute(models.Model):
+    """A private, per-character mute for inherited activity on one story thread."""
+
+    character = models.ForeignKey("objects.ObjectDB", on_delete=models.CASCADE, related_name="+")
+    thread = models.ForeignKey(StoryThread, on_delete=models.CASCADE, related_name="thread_mutes")
+
+    class Meta:
+        constraints = [  # noqa: RUF012
+            models.UniqueConstraint(
+                fields=("character", "thread"), name="plots_unique_story_thread_mute"
+            )
         ]
 
 

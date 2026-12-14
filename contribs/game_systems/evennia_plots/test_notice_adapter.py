@@ -82,6 +82,45 @@ class StandalonePlotNoticeTests(PlotNoticeFixture):
             State.FALLBACK_DELIVERED,
         )
 
+    def test_thread_mute_filters_native_fallback_without_optional_sources(self):
+        from evennia.utils.create import create_account, create_object
+
+        from evennia_plots.follows import change_follow, change_mute
+        from evennia_plots.models import PlotActivity, PlotNoticeReceipt
+
+        peer_account = create_account("Mute fallback peer", "", "thread-mute-fallback-test")
+        peer = create_object("evennia.DefaultCharacter", key="Mute fallback peer", nohome=True)
+        peer_account.characters.add(peer)
+        change_follow(self.plot, self.char2)
+        change_follow(self.plot, peer)
+        muted_session = connected(self.account2, self.char2)
+        peer_session = connected(peer_account, peer)
+        sessions = [muted_session, peer_session]
+        with (
+            patch(SESSION_LIST, return_value=sessions),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            story = threads.add_thread(self.plot, self.char1, "Standalone mute target")
+        self.assertEqual(change_mute(self.plot, self.char2, story.number), "muted")
+        muted_sends = muted_session.msg.call_count
+        peer_sends = peer_session.msg.call_count
+
+        with (
+            patch(SESSION_LIST, return_value=sessions),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            threads.resolve(story, self.char1, "A standalone occurrence")
+
+        [resolved] = PlotActivity.objects.filter(thread=story, kind=PlotActivity.Kind.RESOLVED)
+        self.assertFalse(
+            PlotNoticeReceipt.objects.filter(activity=resolved, character=self.char2).exists()
+        )
+        self.assertTrue(
+            PlotNoticeReceipt.objects.filter(activity=resolved, character=peer).exists()
+        )
+        self.assertEqual(muted_session.msg.call_count, muted_sends)
+        self.assertGreater(peer_session.msg.call_count, peer_sends)
+
     @skipUnless(HAS_INBOX, "Inbox partner is absent")
     def test_disabled_off_snapshot_blocks_restored_transfer(self):
         from evennia_notices.models import DeliveryReceipt, SourcePreference
@@ -714,6 +753,81 @@ class PlotFollowInboxTests(PlotNoticeFixture):
         self.assertEqual(
             DeliveryReceipt.objects.filter(source="plots", recipient__character=self.char2).count(),
             4,
+        )
+
+    def test_thread_mute_filters_new_claims_and_preserves_queued_delivery(self):
+        from evennia_notices.models import DeliveryReceipt, SourcePreference
+        from evennia_plots.follows import change_follow, change_mute
+        from evennia_plots.models import PlotActivity
+
+        SourcePreference.objects.create(account=self.account2, source="plots", mode="immediate")
+        with (
+            patch("evennia_plots.notices._safe_route"),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            story = threads.add_thread(self.plot, self.char1, "Mute lifecycle")
+        [queued] = PlotNoticeReceipt.objects.filter(
+            character=self.char2, thread=story, activity__kind="opened"
+        )
+        self.assertEqual(queued.state, State.PENDING)
+        original_id, original_key = queued.pk, queued.event_key
+        self.assertFalse(DeliveryReceipt.objects.filter(event_id=original_key).exists())
+
+        self.assertEqual(change_mute(self.plot, self.char2, story.number), "muted")
+        with self.captureOnCommitCallbacks(execute=True):
+            threads.resolve(story, self.char1, "A new occurrence while muted")
+            sibling = threads.add_thread(self.plot, self.char1, "Unmuted sibling")
+        self.assertTrue(PlotActivity.objects.filter(thread=story, kind="resolved").exists())
+        self.assertFalse(
+            PlotNoticeReceipt.objects.filter(
+                character=self.char2, thread=story, activity__kind="resolved"
+            ).exists()
+        )
+
+        override = threads.add_thread(self.plot, self.char1, "Explicit override")
+        change_follow(self.plot, self.char2, override)
+        change_mute(self.plot, self.char2, override.number)
+        with self.captureOnCommitCallbacks(execute=True):
+            threads.resolve(override, self.char1, "Explicit follow remains active")
+        self.assertTrue(
+            PlotNoticeReceipt.objects.filter(
+                character=self.char2, thread=override, activity__kind="resolved"
+            ).exists()
+        )
+        change_follow(self.plot, self.char2, override, follow=False)
+        with self.captureOnCommitCallbacks(execute=True):
+            threads.reopen(override, self.char1)
+        self.assertFalse(
+            PlotNoticeReceipt.objects.filter(
+                character=self.char2, thread=override, activity__kind="reopened"
+            ).exists()
+        )
+        self.assertTrue(
+            PlotNoticeReceipt.objects.filter(
+                character=self.char2, thread=sibling, activity__kind="opened"
+            ).exists()
+        )
+
+        with self.captureOnCommitCallbacks(execute=True):
+            notices.prepare(NoticeContext(self.account2, self.char2))
+        queued.refresh_from_db()
+        self.assertEqual(
+            (queued.pk, queued.event_key, queued.state), (original_id, original_key, State.INBOX)
+        )
+        self.assertTrue(DeliveryReceipt.objects.filter(event_id=original_key).exists())
+
+        self.assertEqual(change_mute(self.plot, self.char2, story.number, mute=False), "unmuted")
+        with self.captureOnCommitCallbacks(execute=True):
+            threads.reopen(story, self.char1)
+        self.assertTrue(
+            PlotNoticeReceipt.objects.filter(
+                character=self.char2, thread=story, activity__kind="reopened"
+            ).exists()
+        )
+        self.assertFalse(
+            PlotNoticeReceipt.objects.filter(
+                character=self.char2, thread=story, activity__kind="resolved"
+            ).exists()
         )
 
     @override_settings(NOTICES_ROUTINE_LIMIT=1)

@@ -298,6 +298,11 @@ def _decide(thread, actor, status, reason=""):
         if accepted and plot.status not in _PLOT_LIVE:
             raise ThreadError(f"Plot #{plot.plot_number} is {plot.get_status_display().lower()}.")
 
+        if accepted:
+            from evennia_plots.follows import reconcile_mutes
+
+            reconcile_mutes(plot, using=plot._state.db)
+
         current.status = status
         current.decided_by = actor
         current.decided_by_name = _name(actor)
@@ -685,6 +690,9 @@ def _add_owner_locked(plot, actor, character):
     _require_manager(plot, actor, "add owners")
     if plot.is_owner(character):
         raise ThreadError(f"{character.key} already owns plot #{plot.plot_number}.")
+    from evennia_plots.follows import reconcile_mutes
+
+    reconcile_mutes(plot, character=character, using=plot._state.db)
     owner = PlotOwner.objects.create(
         plot=plot,
         character=character,
@@ -713,7 +721,7 @@ def _remove_owner_locked(plot, actor, character):
     from evennia_plots.follows import reconcile
 
     owner.delete()
-    reconcile(plot, character=character)
+    reconcile(plot, character=character, using=plot._state.db)
     _note_staff(plot, actor, "removed owner", character.key)
     return character
 

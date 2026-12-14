@@ -2222,7 +2222,7 @@ payments.
 
 ### Private plot follows
 
-Use `+plot/follow #N`, `+plot/follow #N.M`, and `+plot/mine` on your playable character. Plot detail pages show your own follow status. In the synthetic golden game, the Example Plot Follow fixture demonstrates group delivery in `+notices` alongside the separate request example. The ordinary `seed_sandbox` path keeps the existing story content and leaves follow activity empty.
+Use `+plot/follow #N`, `+plot/follow #N.M`, and `+plot/mine` on your playable character. Plot detail pages show your own follow status. To quiet inherited routine activity for one thread on a plot you own or follow as a whole, use `+plot/mute #N.M`. Use `+plot/unmute #N.M` to restore later activity. An explicit follow of that exact thread stays active and overrides a saved mute. `+plot/mine` marks saved mutes as active or overridden. Mutes affect future staging. Skipped activity is not replayed. In the synthetic golden game, the Example Plot Follow fixture demonstrates group delivery in `+notices` alongside the separate request example. The ordinary `seed_sandbox` path keeps the existing story content and leaves follow activity empty.
 
 ### Topic follows
 

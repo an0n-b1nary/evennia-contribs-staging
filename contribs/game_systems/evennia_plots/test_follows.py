@@ -8,7 +8,7 @@ from evennia.utils.test_resources import EvenniaTest
 
 from evennia_plots import follows, threads
 from evennia_plots.commands import CmdPlot
-from evennia_plots.models import PlotFollow, PlotOwner, PlotThread, StoryThread
+from evennia_plots.models import PlotFollow, PlotOwner, PlotThread, StoryThread, StoryThreadMute
 
 
 class PlotFollowTests(EvenniaTest):
@@ -24,11 +24,19 @@ class PlotFollowTests(EvenniaTest):
         self.cmd._do_follow(f"#{self.plot.plot_number}", "parent detail")
         self.cmd._do_follow(self.thread.ref, "thread detail")
         self.cmd._do_follow(self.thread.ref, "")
+        follows.change_mute(self.plot, self.char2, self.thread.number)
         threads.toggle_interest(self.thread, self.char2)
         with patch.object(self.char2, "msg") as msg:
             self.cmd._do_mine()
         result = msg.call_args.args[0]
-        for expected in ("Explicit follows", "parent detail", "thread detail", "Thread interests"):
+        for expected in (
+            "Explicit follows",
+            "parent detail",
+            "thread detail",
+            "Thread mutes",
+            "saved, overridden by an explicit thread follow",
+            "Thread interests",
+        ):
             self.assertIn(expected, result)
         self.assertFalse(follows.subscriptions(self.char1))
         self.assertEqual(len(follows.subscriptions(self.char2)), 2)
@@ -171,6 +179,86 @@ class PlotFollowTests(EvenniaTest):
         self.plot.edit(self.char1, privacy=PlotThread.Privacy.PRIVATE)
         self.plot.edit(self.char1, privacy=PlotThread.Privacy.PUBLIC)
         self.assertFalse(PlotFollow.objects.filter(character=self.char2).exists())
+
+    def test_thread_mute_override_parent_routes_and_last_route_cleanup(self):
+        follows.change_follow(self.plot, self.char2)
+        self.assertEqual(follows.change_mute(self.plot, self.char2, self.thread.number), "muted")
+        self.assertEqual(follows.mute_statuses(self.char2, self.plot), {self.thread.pk: "active"})
+
+        follows.change_follow(self.plot, self.char2, self.thread)
+        self.assertTrue(
+            StoryThreadMute.objects.filter(character=self.char2, thread=self.thread).exists()
+        )
+        self.assertEqual(
+            follows.mute_statuses(self.char2, self.plot), {self.thread.pk: "overridden"}
+        )
+        follows.change_follow(self.plot, self.char2, self.thread, follow=False)
+        self.assertEqual(follows.mute_statuses(self.char2, self.plot), {self.thread.pk: "active"})
+
+        threads.add_owner(self.plot, self.char1, self.char2)
+        self.assertEqual(follows.change_follow(self.plot, self.char2, follow=False), "owner")
+        self.account2.characters.add(self.char2)
+        row = PlotFollow.objects.get(character=self.char2, plot=self.plot, story_thread=None)
+        identity = (row.pk, row.created_at.isoformat(), self.plot.pk, None)
+        from evennia_links.notices import NoticeContext
+
+        self.assertTrue(follows.stop_exact(NoticeContext(self.account2, self.char2), identity))
+        self.assertTrue(
+            StoryThreadMute.objects.filter(character=self.char2, thread=self.thread).exists()
+        )
+        threads.remove_owner(self.plot, self.char1, self.char2)
+        self.assertFalse(
+            StoryThreadMute.objects.filter(character=self.char2, thread=self.thread).exists()
+        )
+
+        follows.change_follow(self.plot, self.char2, self.thread)
+        self.assertEqual(
+            follows.change_mute(self.plot, self.char2, self.thread.number), "follow_parent"
+        )
+        self.assertFalse(
+            StoryThreadMute.objects.filter(character=self.char2, thread=self.thread).exists()
+        )
+
+    def test_access_restore_and_request_acceptance_clear_stale_mutes(self):
+        follows.change_follow(self.plot, self.char2)
+        follows.change_mute(self.plot, self.char2, self.thread.number)
+        PlotThread.objects.filter(pk=self.plot.pk).update(privacy=PlotThread.Privacy.PRIVATE)
+        self.plot.refresh_from_db()
+        self.plot.edit(self.char1, privacy=PlotThread.Privacy.PUBLIC)
+        self.assertTrue(PlotFollow.objects.filter(character=self.char2, plot=self.plot).exists())
+        self.assertFalse(
+            StoryThreadMute.objects.filter(character=self.char2, thread=self.thread).exists()
+        )
+
+        self.plot.thread_policy = PlotThread.ThreadPolicy.REQUEST
+        self.plot.save(update_fields=["thread_policy"])
+        request = threads.add_thread(self.plot, self.char2, "Pending access change")
+        follows.change_mute(self.plot, self.char2, request.number)
+        StoryThread.objects.filter(pk=request.pk).update(created_by=self.char1)
+        threads.accept(request, self.char1)
+        self.assertFalse(
+            StoryThreadMute.objects.filter(character=self.char2, thread=request).exists()
+        )
+
+    def test_mutes_cascade_with_character_thread_and_parent(self):
+        from evennia.utils.create import create_object
+
+        follows.change_follow(self.plot, self.char2)
+        follows.change_mute(self.plot, self.char2, self.thread.number)
+        self.thread.delete()
+        self.assertFalse(StoryThreadMute.objects.filter(character=self.char2).exists())
+
+        second = threads.add_thread(self.plot, self.char1, "Parent cascade")
+        another = create_object("evennia.objects.objects.DefaultCharacter", key="Mute cascade")
+        follows.change_follow(self.plot, another)
+        follows.change_mute(self.plot, another, second.number)
+        self.assertTrue(StoryThreadMute.objects.filter(character=another, thread=second).exists())
+        another.delete()
+        self.assertFalse(StoryThreadMute.objects.filter(thread=second).exists())
+
+        follows.change_mute(self.plot, self.char2, second.number)
+        self.plot.delete()
+        self.assertFalse(StoryThreadMute.objects.filter(character=self.char2).exists())
 
     def test_cover_private_owner_loss_and_thread_scope_denials(self):
         threads.add_owner(self.plot, self.char1, self.char2)

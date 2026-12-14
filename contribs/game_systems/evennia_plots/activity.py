@@ -11,8 +11,15 @@ from django.db.models import Q
 
 from evennia_links.topics import backend, native_stage
 
-from .follows import can_view_scope
-from .models import PlotActivity, PlotFollow, PlotNoticeReceipt, PlotOwner, PlotUpdate
+from .follows import can_view_scope, mute_storage_ready
+from .models import (
+    PlotActivity,
+    PlotFollow,
+    PlotNoticeReceipt,
+    PlotOwner,
+    PlotUpdate,
+    StoryThreadMute,
+)
 
 Kind = PlotActivity.Kind
 _suppressed = ContextVar("plots_follow_activity_fixture_suppression", default=False)
@@ -101,15 +108,36 @@ def _audiences(items, subjects, using):
             denied.append(follow.pk)
     if denied:
         PlotFollow.objects.using(using).filter(pk__in=denied).delete()
+    mutes = defaultdict(set)
+    if mute_storage_ready(using, instance=items[0].plot):
+        stale_mutes = []
+        for saved in (
+            StoryThreadMute.objects.using(using)
+            .filter(thread__plot_id__in=plots)
+            .select_related("character", "thread__plot")
+        ):
+            plot = plots[saved.thread.plot_id]
+            saved.thread.plot = plot
+            inherited = owners[saved.thread.plot_id] | followers[(saved.thread.plot_id, None)]
+            if can_view_scope(plot, saved.thread, saved.character) and (
+                saved.character_id in inherited
+            ):
+                mutes[(saved.thread.plot_id, saved.thread_id)].add(saved.character_id)
+            else:
+                stale_mutes.append(saved.pk)
+        if stale_mutes:
+            StoryThreadMute.objects.using(using).filter(pk__in=stale_mutes).delete()
     for item in items:
-        candidates = owners[item.plot_id] | followers[(item.plot_id, None)]
+        inherited = owners[item.plot_id] | followers[(item.plot_id, None)]
         if item.thread_id:
-            candidates.update(followers[(item.plot_id, item.thread_id)])
+            for character_id in mutes[(item.plot_id, item.thread_id)]:
+                inherited.pop(character_id, None)
+            inherited.update(followers[(item.plot_id, item.thread_id)])
         yield (
             item,
             [
                 character
-                for character in candidates.values()
+                for character in inherited.values()
                 if is_visible(item, character, subjects=subjects)
             ],
         )

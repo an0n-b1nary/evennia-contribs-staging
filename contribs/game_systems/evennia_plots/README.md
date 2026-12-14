@@ -29,6 +29,7 @@ or `+plot/unfollow` behavior.
 | `PlotThread` (a plot), `PlotArc`, `PlotTag` | Core domain models |
 | `PlotOwner` | Who runs a plot (never affects XP) |
 | `StoryThread`, `StoryThreadInterest`, `StoryThreadAnswerVersion` | Threads, leads and interest, sealed-answer history |
+| `StoryThreadMute` | Private per-character mute for inherited activity on one exact thread |
 | `threads.py` | Every thread and owner rule, shared by `+plot` and the web |
 | `PlotParticipant`, `PlotUpdate`, `PlotUpdateVersion` | Journaling + version history |
 | `ThreadLink` | Sequel/related links between plots |
@@ -425,6 +426,10 @@ they're ignored. To restate one for your game, add a page with the same key to
 
 ## Plot follows and story links
 
-Characters can follow a whole plot with `+plot/follow #N[=<detail>]` or one story thread with `+plot/follow #N.M`. Use `+plot/mine` to see your explicit follows, ownership, leads and interests. Plot owners receive plot-wide activity automatically. Follow details and lists are private to the character. Scenes, board posts and calendar events can also link to `#N.M`.
+Characters can follow a whole plot with `+plot/follow #N[=<detail>]` or one story thread with `+plot/follow #N.M`. Use `+plot/mine` to see your explicit follows, saved thread mutes, ownership, leads and interests. Plot owners receive plot-wide activity automatically. Follow details, mute states and lists are private to the character.
+
+Use `+plot/mute #N.M` or `+plot/unmute #N.M` to manage a private mute for inherited routine activity on one visible thread when you own the parent plot or explicitly follow that whole plot. An explicit follow of the exact thread remains effective and overrides its saved mute. Removing that exact follow restores the mute while parent eligibility and thread visibility remain. Losing thread access or both parent-follow routes clears the saved mute. `+plot/mine` identifies active mutes and saved mutes overridden by exact thread follows. Mutes affect future audience selection at staging time. They do not move queued notices, change history, or replay activity after unmuting. Plot-wide activity, sibling threads, direct request and decision notices, and independent Topics keep their existing routing.
+
+The additive Plots migration `0009_storythreadmute` creates an empty preference table. Apply Plots migrations before using the new controls. Legacy producers keep their previous audience behavior on a database where `0009` is still unapplied. Scenes, board posts and calendar events can also link to `#N.M`.
 
 Install the optional `evennia-plots[inbox]` extra and register the Plots source to group routine activity for each recipient and plot in fixed five-minute windows. The Plots preference controls hints and new alerts. A host with Inbox absent or cleanly disabled uses connected-only delivery. Story-scoped partner display requires Scenes 0.8.5 or Lore 0.10.6 where applicable.

@@ -157,6 +157,53 @@ class TopicRoutingTests(EvenniaCommandTestMixin, EvenniaTest):
                     int(expected is not None),
                 )
 
+    def test_thread_mute_keeps_independent_topic_and_plot_overlap(self):
+        self.require("plots", "scenes")
+        from evennia_plots import threads
+        from evennia_plots.follows import change_follow as follow_plot
+        from evennia_plots.follows import change_mute
+        from evennia_plots.models import (
+            PlotActivity,
+            PlotNoticeReceipt,
+            PlotTag,
+            PlotThread,
+            ScenePlotLink,
+        )
+        from evennia_scenes.models import Scene
+
+        tag = PlotTag.objects.create(name="Muted topic overlap", is_major=True)
+        key = make_topic("tag", tag.name).key
+        plot = PlotThread.create_thread("Muted topic plot", self.char2)
+        plot.activate()
+        plot.tags.add(tag)
+        story = threads.add_thread(plot, self.char2, "Muted scoped link")
+        follow_plot(plot, self.char1)
+        self.assertEqual(change_mute(plot, self.char1, story.number), "muted")
+        change_follow(self.context, key)
+        set_preference(self.context, "plots", "summary")
+        set_preference(self.context, "topics", "immediate")
+        scene = Scene.objects.create(title="Muted overlap scene", creator=self.char2)
+
+        ScenePlotLink.create_link(scene, plot, linked_by=self.char2, story_thread=story)
+        self.assertFalse(
+            PlotNoticeReceipt.objects.filter(
+                character=self.char1,
+                thread=story,
+                activity__kind=PlotActivity.Kind.SCENE,
+            ).exists()
+        )
+
+        whole, _ = ScenePlotLink.create_link(scene, plot, linked_by=self.char2)
+        whole_activity = PlotActivity.objects.get(subject_id=whole.pk, thread__isnull=True)
+        drain(self.char1)
+        occurrence = TopicOccurrenceReceipt.objects.get(
+            occurrence=f"plot-follow-{whole_activity.pk}"
+        )
+        self.assertEqual(occurrence.grants.get(str(self.account.pk)), "topics")
+        self.assertTrue(
+            PlotNoticeReceipt.objects.filter(activity=whole_activity, character=self.char1).exists()
+        )
+
     def test_stage_rollback_removes_outbox(self):
         self.require("calendar")
         from django.utils import timezone

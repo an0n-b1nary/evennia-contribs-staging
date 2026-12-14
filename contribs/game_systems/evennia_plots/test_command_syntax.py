@@ -118,6 +118,112 @@ class TestPlotSyntax(EvenniaCommandTest):
         self.assertIn("one switch", self.invoke(commands.CmdPlot, "/list/active"))
         self.assertIn("Unknown", self.invoke(commands.CmdPlot, "/un"))
 
+    def test_thread_mute_requires_one_exact_positive_address(self):
+        from evennia_plots.follows import change_follow
+        from evennia_plots.models import StoryThreadMute
+
+        story = threads.add_thread(self.plot, self.char2, "Mute target")
+        change_follow(self.plot, self.char1)
+        malformed = (
+            self.ref,
+            f"#{self.plot.plot_number}.0.1",
+            f"#{self.plot.plot_number}.0",
+            f"##{self.plot.plot_number}.1",
+            f"{story.ref} extra",
+            f"{story.ref},other",
+            f"{story.ref}=value",
+            f"{story.ref}=",
+            "#" + "9" * 200 + ".1",
+        )
+        for target in malformed:
+            with self.subTest(target=target):
+                self.assertIn(
+                    "Usage: +plot/mute #N.M",
+                    self.invoke(commands.CmdPlot, f"/mute {target}", self.char1),
+                )
+        self.assertFalse(StoryThreadMute.objects.filter(character=self.char1).exists())
+
+        self.assertIn(
+            "Saved a mute",
+            self.invoke(commands.CmdPlot, f"/mute {story.ref}", self.char1),
+        )
+        self.assertIn(
+            "Removed the saved mute",
+            self.invoke(commands.CmdPlot, f"/unm {story.ref}", self.char1),
+        )
+        self.assertFalse(StoryThreadMute.objects.filter(character=self.char1).exists())
+
+    def test_hidden_thread_and_missing_target_have_the_same_reply(self):
+        from evennia_plots.follows import change_follow, change_mute
+        from evennia_plots.models import StoryThreadMute
+
+        private = PlotThread.create_thread("Private target", self.char2)
+        private.activate()
+        story = threads.add_thread(private, self.char2, "Private thread")
+        visitor = create.create_object("evennia.objects.objects.DefaultCharacter", key="Visitor")
+        change_follow(private, visitor)
+        self.assertEqual(change_mute(private, visitor, story.number), "muted")
+        PlotThread.objects.filter(pk=private.pk).update(privacy=PlotThread.Privacy.PRIVATE)
+
+        def mute_reply(reference):
+            command = commands.CmdPlot()
+            command.caller = visitor
+            command.rhs = None
+            with patch.object(visitor, "msg") as message:
+                command._do_mute(reference, mute=True)
+            return message.call_args.args[0]
+
+        hidden = mute_reply(story.ref)
+        missing = mute_reply("#2147483647.32767")
+        self.assertEqual(hidden, missing)
+        self.assertIn("No such thread, or you cannot view it", hidden)
+        self.assertFalse(StoryThreadMute.objects.filter(character=visitor).exists())
+
+    def test_mute_session_must_match_the_character_before_and_after_lock_wait(self):
+        from unittest.mock import Mock
+
+        from evennia_plots.models import StoryThreadMute
+
+        story = threads.add_thread(self.plot, self.char2, "Session target")
+        from evennia_plots.follows import change_follow
+
+        change_follow(self.plot, self.char1)
+        valid_session = Mock()
+        valid_session.get_account.return_value = self.char1.account
+        valid_session.get_puppet.return_value = self.char1
+        authorized = commands.CmdPlot()
+        authorized.caller = self.char1
+        authorized.rhs = None
+        authorized.session = valid_session
+        with patch.object(authorized, "msg") as send:
+            authorized._do_mute(story.ref, mute=True)
+        self.assertIn("Saved a mute", send.call_args.args[0])
+        self.assertIs(send.call_args.kwargs["session"], valid_session)
+        self.assertTrue(StoryThreadMute.objects.filter(character=self.char1, thread=story).exists())
+        PlotThread.objects.filter(pk=self.plot.pk).update(privacy=PlotThread.Privacy.PRIVATE)
+
+        cmd = commands.CmdPlot()
+        cmd.caller = self.char1
+        cmd.rhs = None
+        session = Mock()
+        session.get_account.return_value = self.char1.account
+        session.get_puppet.return_value = self.char2
+        cmd.session = session
+        with patch.object(cmd, "msg") as send:
+            cmd._do_mute(story.ref, mute=True)
+        send.assert_called_once_with(
+            "Use this command from the character controlled by this session.", session=session
+        )
+        self.assertTrue(StoryThreadMute.objects.filter(character=self.char1, thread=story).exists())
+
+        session.get_puppet.side_effect = [self.char1, self.char1, self.char2, self.char2]
+        with patch.object(cmd, "msg") as send:
+            cmd._do_mute(story.ref, mute=True)
+        send.assert_called_once_with(
+            "Use this command from the character controlled by this session.", session=session
+        )
+        self.assertTrue(StoryThreadMute.objects.filter(character=self.char1, thread=story).exists())
+
     def test_retired_plot_and_arc_switches_are_refused(self):
         for cls, forms in (
             (

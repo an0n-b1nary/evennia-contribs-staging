@@ -9,6 +9,14 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.6] - 2026-12-14
+
+- Add private per-character story-thread mutes for inherited routine activity.
+  Explicit thread follows override saved mutes. Mutes affect future staging and
+  do not replay activity skipped while muted.
+- Add the additive `0009_storythreadmute` migration and selected-character
+  status hints on plot detail pages.
+
 ## [0.8.5] - 2026-12-13
 
 - Add the optional Following overview integration for exact account or character subscriptions.

@@ -136,6 +136,61 @@ class TestSeededPlotThreads(SeededSandboxMixin, EvenniaTest):
             self.assertNotIn("follow note", html)
             self.assertNotIn("+plot/mine", html)
 
+    def test_plot_detail_thread_mutes_follow_the_selected_character_and_visible_scope(self):
+        from evennia.utils.create import create_object
+
+        from evennia_links.web import WebCharacterMiddleware
+        from evennia_plots import threads
+        from evennia_plots.follows import change_follow, change_mute
+        from evennia_plots.views import PlotDetailView
+
+        open_story = threads.add_thread(self.storm, self.owner, "Open mute example")
+        finished_story = threads.add_thread(self.storm, self.owner, "Finished mute example")
+        threads.resolve(finished_story, self.owner, "The clue was in the bell tower.")
+        hidden_request = threads.add_thread(
+            self.storm,
+            create_object("evennia.objects.objects.DefaultCharacter", key="Requesting character"),
+            "Private request example",
+        )
+        change_follow(self.storm, self.char2)
+        change_mute(self.storm, self.owner, open_story.number)
+        change_mute(self.storm, self.owner, finished_story.number)
+        change_mute(self.storm, self.owner, hidden_request.number)
+        self.account.characters.add(self.owner)
+        self.account.characters.add(self.char2)
+
+        def render_selected(puppet, live, user=None):
+            request = RequestFactory().get(f"/plots/{self.storm.pk}/")
+            user = user or self.account
+            request.user = user
+            request.session = import_module(settings.SESSION_ENGINE).SessionStore()
+            if puppet is not None:
+                request.session["puppet"] = puppet.pk
+            view = PlotDetailView.as_view()
+            middleware = WebCharacterMiddleware(lambda current: view(current, pk=self.storm.pk))
+            with mock.patch.object(user, "get_all_puppets", return_value=live):
+                response = middleware(request)
+            response.render()
+            self.assertEqual(response.status_code, 200)
+            return response.content.decode()
+
+        owner_page = render_selected(self.owner, [self.char2])
+        self.assertIn(f"+plot/unmute {open_story.ref}", owner_page)
+        self.assertIn(f"+plot/unmute {finished_story.ref}", owner_page)
+        self.assertIn("The mute is active", owner_page)
+
+        follower_page = render_selected(self.char2, [self.owner])
+        self.assertNotIn(f"+plot/unmute {open_story.ref}", follower_page)
+        self.assertNotIn("Private request example", follower_page)
+        self.assertNotIn("The mute is active", follower_page)
+
+        self.account2.characters.remove(self.char2)
+        try:
+            visitor_page = render_selected(None, [], user=self.account2)
+        finally:
+            self.account2.characters.add(self.char2)
+        self.assertNotIn("+plot/mute", visitor_page)
+
     def test_ordinary_plot_seed_and_reset_preserve_legacy_effects_without_follow_activity(self):
         from django.core.management import call_command
 

@@ -372,6 +372,44 @@ class PlotNoticeConcurrencyTests(TransactionTestCase):
             stale.conclude_with_checklist()
         self.assertEqual(relevant.count(), 3)
 
+    def test_thread_mute_and_activity_staging_share_plot_writer_order(self):
+        from evennia_plots.follows import change_follow, change_mute
+        from evennia_plots.models import PlotActivity, StoryThreadMute
+
+        for mute_first in (True, False):
+            with self.subTest(mute_first=mute_first):
+                plot = self.plot()
+                story = threads.add_thread(plot, self.owner, "Mute ordering")
+                change_follow(plot, self.requester)
+
+                def mute(story=story, plot=plot):
+                    return change_mute(plot, self.requester, story.number)
+
+                def resolve(story=story):
+                    return threads.resolve(
+                        StoryThread.objects.get(pk=story.pk),
+                        self.owner,
+                        "Ordered occurrence",
+                    )
+
+                if mute_first:
+                    result, _ = self.overlap(mute, resolve)
+                else:
+                    _, result = self.overlap(resolve, mute)
+                self.assertEqual(result, "muted")
+                [activity] = PlotActivity.objects.filter(
+                    thread=story, kind=PlotActivity.Kind.RESOLVED
+                )
+                self.assertTrue(
+                    StoryThreadMute.objects.filter(character=self.requester, thread=story).exists()
+                )
+                self.assertEqual(
+                    PlotNoticeReceipt.objects.filter(
+                        activity=activity, character=self.requester
+                    ).exists(),
+                    not mute_first,
+                )
+
     def test_stale_conclusion_and_archive_emit_only_actual_transitions(self):
         from evennia_plots.models import PlotActivity
 
