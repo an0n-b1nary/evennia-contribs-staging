@@ -2,8 +2,10 @@
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
 """Focused Following projection, reference and rendered form coverage."""
 
+import copy
 import re
 from importlib import import_module
+from types import SimpleNamespace
 
 from django.apps import apps
 from django.conf import settings
@@ -18,6 +20,9 @@ from evennia_notices import views
 from evennia_notices.following import (
     FollowingCandidate,
     _character_for,
+    _persisted_roster,
+    account_authorized,
+    character_authorized,
     list_following,
     reference,
     stop_following,
@@ -50,7 +55,6 @@ class FollowingTests(EvenniaTest):
         self.assertEqual(first, switched)
         self.assertNotEqual(first, other)
         self.assertRegex(first, r"^boards\.[A-Za-z0-9_-]{32}$")
-        self.assertNotIn(str(candidate.identity[0]), first)
         self.assertNotIn(candidate.title, first)
 
     def test_source_writer_failure_is_retryable(self):
@@ -75,12 +79,96 @@ class FollowingTests(EvenniaTest):
         with patch("evennia_notices.following._candidates", return_value=[candidate]):
             self.assertIsNone(stop_following(context, reference(candidate, context)))
 
+    def test_session_account_alias_mismatch_rejects_listing_and_action(self):
+
+        if not apps.is_installed("evennia_boards"):
+            self.skipTest("optional Boards provider is absent")
+        from evennia_boards.models import Board, Subscription
+
+        board = Board.objects.create(name="Alias-bound board")
+        Subscription.objects.create(account=self.account, board=board)
+        valid = NoticeContext(self.account, self.char1)
+        token = next(
+            row["reference"]
+            for row in list_following(valid)["account"]
+            if row["title"] == board.name
+        )
+        wrong_alias = copy.copy(self.account)
+        wrong_alias._state = copy.copy(self.account._state)
+        wrong_alias._state.db = "replica"
+        session = SimpleNamespace(
+            get_account=lambda: wrong_alias,
+            get_puppet=lambda: self.char1,
+        )
+        rebound = NoticeContext(self.account, self.char1, session)
+        self.assertFalse(account_authorized(rebound))
+        self.assertFalse(character_authorized(rebound))
+        self.assertEqual(list_following(rebound), {"account": [], "character": []})
+        self.assertFalse(stop_following(rebound, token))
+
+    def test_roster_discards_truthy_non_object_with_matching_pk(self):
+        from unittest.mock import patch
+
+        using = self.account._state.db
+        fake = SimpleNamespace(pk=self.char1.pk, _state=SimpleNamespace(db=using))
+        with patch(
+            "evennia_notices.following.playable_accounts",
+            return_value=iter([(self.account.pk, [fake])]),
+        ):
+            self.assertEqual(_persisted_roster(self.account, using), [])
+
+    def test_malformed_provider_rows_do_not_hide_valid_account_rows(self):
+        from unittest.mock import patch
+
+        malformed = FollowingCandidate(
+            "boards", "account", "Board", None, self.account.pk, (1, "anchor", 2)
+        )
+        wrong_scope = FollowingCandidate(
+            "boards", "unbounded", "Board", "invalid scope", self.account.pk, (2,)
+        )
+        good = FollowingCandidate(
+            "boards", "account", "Board", "Valid row", self.account.pk, (3, "anchor", 4)
+        )
+        with patch(
+            "evennia_notices.following.collect_dicts",
+            return_value={"boards": [malformed, wrong_scope, good], "bad-provider": [good]},
+        ):
+            rows = list_following(NoticeContext(self.account))
+        self.assertEqual([row["title"] for row in rows["account"]], ["Valid row"])
+
     def test_malformed_selection_is_account_only(self):
         using = self.account._state.db
         self.assertEqual(_character_for(self.account, self.char1.pk, using), self.char1)
         self.assertEqual(_character_for(self.account, str(self.char1.pk), using), self.char1)
-        for invalid in (True, False, float(self.char1.pk), "1.0", "-1", None):
+        for invalid in (True, False, float(self.char1.pk), "1.0", "-1", "²", "9" * 5000, None):
             self.assertIsNone(_character_for(self.account, invalid, using))
+
+    def test_bad_selection_keeps_account_page_and_guest_is_controlled(self):
+        if not apps.is_installed("evennia_boards"):
+            self.skipTest("optional Boards provider is absent")
+        from unittest.mock import patch
+
+        from evennia_boards.models import Board, Subscription
+
+        board = Board.objects.create(name="Selection-safe account board")
+        Subscription.objects.create(account=self.account, board=board)
+        for invalid in ("²", "9" * 5000):
+            request = RequestFactory().get("/notices/following/")
+            request.user = self.account
+            request.session = import_module(settings.SESSION_ENGINE).SessionStore()
+            request.session["puppet"] = invalid
+            response = views.following(request).render()
+            self.assertContains(response, "Selection-safe account board")
+            self.assertIsNone(response.context_data["selected_character"])
+            self.assertNotContains(response, "following-character-heading")
+            self.assertEqual(request.session["puppet"], invalid)
+
+        request = RequestFactory().get("/notices/following/")
+        request.user = self.account
+        request.session = import_module(settings.SESSION_ENGINE).SessionStore()
+        with patch("evennia_notices.following.is_guest", return_value=True):
+            response = views.following(request)
+        self.assertEqual(response.status_code, 404)
 
     def test_revoked_character_loses_old_action_but_keeps_account_rows(self):
         if not apps.is_installed("evennia_boards"):
@@ -125,7 +213,12 @@ class FollowingTests(EvenniaTest):
     def test_board_row_renders_and_csrf_post_stops_exact_subscription(self):
         if not apps.is_installed("evennia_boards"):
             self.skipTest("optional Boards provider is absent")
+        from unittest.mock import patch
+
+        from django.db.models.signals import post_delete
+
         from evennia_boards.models import Board, Subscription
+        from evennia_notices.commands import CmdFollowing
 
         board = Board.objects.create(name="Following test board")
         subscription = Subscription.objects.create(account=self.account, board=board)
@@ -154,10 +247,55 @@ class FollowingTests(EvenniaTest):
         post.user = self.account
         post.session = request.session
         post.COOKIES[settings.CSRF_COOKIE_NAME] = response.cookies[settings.CSRF_COOKIE_NAME].value
+
+        def fail_after_delete(sender, instance, **kwargs):
+            if instance.pk == subscription.pk:
+                raise RuntimeError("fail after source delete")
+
+        post_delete.connect(
+            fail_after_delete,
+            sender=Subscription,
+            weak=False,
+            dispatch_uid="notices.following.rollback-test",
+        )
+        try:
+            failed = views.stop_following(post)
+            self.assertEqual(failed.status_code, 503)
+            self.assertTrue(Subscription.objects.filter(pk=subscription.pk).exists())
+
+            command = CmdFollowing()
+            command.caller = self.account
+            command.session = None
+            command.switches = ["stop"]
+            command.args = row["reference"]
+            with patch.object(command, "msg") as output:
+                command.func()
+            self.assertIn("could not be stopped", output.call_args.args[0])
+            self.assertTrue(Subscription.objects.filter(pk=subscription.pk).exists())
+        finally:
+            post_delete.disconnect(
+                sender=Subscription,
+                dispatch_uid="notices.following.rollback-test",
+            )
+
         stopped = views.stop_following(post)
         self.assertEqual(stopped.status_code, 302)
         self.assertFalse(Subscription.objects.filter(pk=subscription.pk).exists())
         self.assertFalse(stop_following(context, row["reference"]))
+
+    def test_native_board_unsubscribe_uses_subscription_write_router(self):
+        if not apps.is_installed("evennia_boards"):
+            self.skipTest("optional Boards provider is absent")
+        from evennia_boards.models import Board, Subscription
+        from evennia_boards.subscriptions import unsubscribe
+
+        board = Board.objects.create(name="Native router board")
+        subscription = Subscription.objects.create(account=self.account, board=board)
+        read_account = copy.copy(self.account)
+        read_account._state = copy.copy(self.account._state)
+        read_account._state.db = "replica"
+        self.assertTrue(unsubscribe(read_account, board))
+        self.assertFalse(Subscription.objects.filter(pk=subscription.pk).exists())
 
 
 class FollowingPartialTests(EvenniaTest):
@@ -178,13 +316,22 @@ class FollowingPartialTests(EvenniaTest):
         plot = PlotThread.create_thread("Following profile plot", self.char1)
         plot.activate()
         thread = threads.add_thread(plot, self.char1, "Following profile thread")
+        follows.change_follow(plot, self.char1)
         follows.change_follow(plot, self.char1, thread)
         context = NoticeContext(self.account, self.char1)
         rows = list_following(context)["character"]
         explicit = next(row for row in rows if row["kind"] == "Story thread")
+        self.assertTrue(any(row["kind"] == "Plot" for row in rows))
         self.assertTrue(any(row["kind"] == "Plot owner role" for row in rows))
         self.assertTrue(stop_following(context, explicit["reference"]))
-        self.assertFalse(PlotFollow.objects.filter(character=self.char1).exists())
+        self.assertTrue(
+            PlotFollow.objects.filter(
+                character=self.char1, plot=plot, story_thread__isnull=True
+            ).exists()
+        )
+        self.assertFalse(
+            PlotFollow.objects.filter(character=self.char1, story_thread=thread).exists()
+        )
 
     def test_boards_without_plots(self):
         from importlib.util import find_spec

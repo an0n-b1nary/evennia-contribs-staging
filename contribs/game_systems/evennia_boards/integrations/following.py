@@ -6,7 +6,8 @@ from django.db import DEFAULT_DB_ALIAS, router, transaction
 from evennia.accounts.models import AccountDB
 
 from evennia_boards.models import Board, Subscription
-from evennia_notices.following import FollowingCandidate, register_provider
+from evennia_boards.subscriptions import delete_subscription
+from evennia_notices.following import FollowingCandidate, account_authorized, register_provider
 
 
 def _identity(row):
@@ -16,18 +17,22 @@ def _identity(row):
 def stop_subscription(context, identity):
     """Remove only the current account/board enrollment matching this identity."""
     from evennia_boards.notices import _account_lock
-    from evennia_links.notices import NoticeContext, authorize_context
+    from evennia_links.notices import NoticeContext
 
     account = context.account
     using = account._state.db or DEFAULT_DB_ALIAS
-    if router.db_for_write(AccountDB, instance=account) != using:
+    if (
+        router.db_for_write(AccountDB, instance=account) != using
+        or router.db_for_write(Subscription, instance=account) != using
+    ):
         return False
-    if not authorize_context(NoticeContext(account, session=context.session)):
+    if not account_authorized(context):
         return False
     row_id, created, board_id = identity
     with transaction.atomic(using=using):
         fresh = _account_lock(account.pk, using=using)
-        if context.session is not None and context.session.get_account() != fresh:
+        fresh_context = NoticeContext(fresh, session=context.session)
+        if not account_authorized(fresh_context):
             return False
         row = (
             Subscription.objects.using(using)
@@ -42,8 +47,12 @@ def stop_subscription(context, identity):
         )
         if row is None:
             return False
-        row.delete(using=using)
-        return True
+        return delete_subscription(
+            fresh.pk,
+            board_id,
+            using=using,
+            expected=(row_id, created),
+        )
 
 
 def provide(sender, context, provider=None, **kwargs):
@@ -52,11 +61,13 @@ def provide(sender, context, provider=None, **kwargs):
         return {}
     account = context.account
     using = account._state.db or DEFAULT_DB_ALIAS
-    if any(router.db_for_read(model, instance=account) != using for model in (Board, Subscription)):
+    if (
+        any(router.db_for_read(model, instance=account) != using for model in (Board, Subscription))
+        or router.db_for_write(Subscription, instance=account) != using
+    ):
         return {"boards": []}
-    from evennia_links.notices import NoticeContext, authorize_context
 
-    if not authorize_context(NoticeContext(account, session=context.session)):
+    if not account_authorized(context):
         return {"boards": []}
     with transaction.atomic(using=using):
         rows = (

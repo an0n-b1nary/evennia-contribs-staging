@@ -5,7 +5,13 @@
 from django.core.exceptions import PermissionDenied
 from evennia.objects.models import ObjectDB
 
-from evennia_plots.models import PlotFollow, StoryThread, StoryThreadInterest, with_plot_writer
+from evennia_plots.models import (
+    PlotFollow,
+    PlotOwner,
+    StoryThread,
+    StoryThreadInterest,
+    with_plot_writer,
+)
 from evennia_plots.threads import can_view_thread
 
 MAX_PLOT_FOLLOWS = 20
@@ -30,6 +36,8 @@ def reconcile(plot, *, character=None):
 
 def subscriptions(character, plot=None, *, prune=True, using=None):
     """Read exact-character subscriptions; optionally prune denied legacy rows."""
+    from django.db import router
+
     rows = (
         PlotFollow.objects.using(using).filter(character=character)
         if using
@@ -42,6 +50,9 @@ def subscriptions(character, plot=None, *, prune=True, using=None):
     for row in rows.select_related("plot", "story_thread__plot").order_by(
         "plot__plot_number", "story_thread__number"
     ):
+        if using and router.db_for_read(PlotOwner, instance=row.plot) != using:
+            denied.add(row.plot_id)
+            continue
         if can_view_scope(row.plot, row.story_thread, character):
             visible.append(row)
         else:
@@ -105,7 +116,7 @@ def stop_exact(context, identity):
     from evennia.objects.models import ObjectDB
 
     from evennia_notices.following import character_authorized
-    from evennia_plots.models import PlotOwner, PlotThread
+    from evennia_plots.models import PlotThread
 
     account, character = context.account, context.character
     using = account._state.db or DEFAULT_DB_ALIAS
@@ -113,18 +124,24 @@ def stop_exact(context, identity):
         not character_authorized(context)
         or character._state.db != using
         or router.db_for_read(ObjectDB) != using
-        or router.db_for_read(PlotFollow) != using
-        or router.db_for_read(PlotOwner) != using
+        or router.db_for_read(PlotFollow, instance=character) != using
+        or router.db_for_write(PlotFollow, instance=character) != using
+        or router.db_for_write(ObjectDB, instance=character) != using
         or router.db_for_write(PlotThread) != using
     ):
         return False
     row_id, created, plot_id, thread_id = identity
 
     def write(plot):
-        if not character_authorized(context):
+        if (
+            not character_authorized(context, strict=True)
+            or router.db_for_read(PlotOwner, instance=plot) != using
+        ):
             return False
-        char = ObjectDB.objects.using(using).filter(pk=character.pk).first()
+        char = ObjectDB.objects.using(using).select_for_update().filter(pk=character.pk).first()
         if char is None:
+            return False
+        if not character_authorized(context, strict=True):
             return False
         thread = None
         if thread_id is not None:

@@ -141,7 +141,10 @@ def _following_render_request(request, account, roster, character):
 @login_required
 def following(request):
     """Render the same exact account and selected-character overview as +following."""
-    context, roster = following_from_web(request)
+    try:
+        context, roster = following_from_web(request)
+    except ValueError:
+        return HttpResponse("Following is unavailable.", status=404)
     rows = list_following(context)
     render_request, facade = _following_render_request(
         request, context.account, roster, context.character

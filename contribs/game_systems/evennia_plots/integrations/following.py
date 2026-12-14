@@ -57,7 +57,9 @@ def provide(sender, context, provider=None, character_ok=False, **kwargs):
         )
         for role in owners:
             plot = role.plot
-            if not plot.can_view(character):
+            if router.db_for_read(PlotOwner, instance=plot) != using or not plot.can_view(
+                character
+            ):
                 continue
             candidates.append(
                 FollowingCandidate(

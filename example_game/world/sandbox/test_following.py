@@ -4,6 +4,7 @@
 
 import re
 from importlib import import_module
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.conf import settings
@@ -38,6 +39,22 @@ class FollowingSeams(EvenniaCommandTest):
         with patch.object(command, "msg") as output:
             command.func()
         return output.call_args.args[0]
+
+    def test_older_notices_command_module_without_following(self):
+        from commands.default_cmdsets import AccountCmdSet
+
+        real_import = import_module
+        legacy = SimpleNamespace(CmdNotices=real_import("evennia_notices.commands").CmdNotices)
+
+        def load(name):
+            if name == "evennia_notices.commands":
+                return legacy
+            return real_import(name)
+
+        with patch("commands.default_cmdsets.import_module", side_effect=load):
+            commands = AccountCmdSet()
+        self.assertIsNotNone(commands.get("+notices"))
+        self.assertIsNone(commands.get("+following"))
 
     def test_rendered_and_command_overview_and_stop(self):
         from commands.default_cmdsets import AccountCmdSet

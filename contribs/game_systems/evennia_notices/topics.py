@@ -422,7 +422,7 @@ def stop_following_exact(context, identity):
     account, character = context.account, context.character
     using = account._state.db or DEFAULT_DB_ALIAS
     if (
-        not character_authorized(context)
+        not character_authorized(context, strict=True)
         or character._state.db != using
         or not storage_ready(using)
     ):
@@ -430,7 +430,7 @@ def stop_following_exact(context, identity):
     row_id, generation, namespace, name = identity
     with TopicBackend.unit(using):
         _lock_account(account.pk, using=using)
-        if not character_authorized(context):
+        if not character_authorized(context, strict=True):
             return False
         _recipient("character", character.pk, using=using)
         row = (

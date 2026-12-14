@@ -16,10 +16,12 @@ def provide(sender, context, provider=None, character_ok=False, **kwargs):
     if provider not in (None, "topics"):
         return {}
     character = context.character
-    if character is None or is_guest(context.account) or is_guest(character) or not character_ok:
+    if character is None or not character_ok:
         return {"topics": []}
     using = character._state.db or DEFAULT_DB_ALIAS
     with transaction.atomic(using=using):
+        if is_guest(context.account) or is_guest(character):
+            return {"topics": []}
         rows = following_rows(character, using=using)
     if provider is None:
         try:
@@ -31,16 +33,20 @@ def provide(sender, context, provider=None, character_ok=False, **kwargs):
         known = {}
     candidates = []
     for row in rows:
-        key = TopicKey(row.namespace, row.name)
-        topic = known.get(key, Topic(key, key.name))
         kind = "Lore region" if row.namespace == "region" else "Topic tag"
         identity = (row.pk, str(row.generation), row.namespace, row.name)
+        if provider is not None:
+            title = row.name
+        else:
+            key = TopicKey(row.namespace, row.name)
+            topic = known.get(key, Topic(key, key.name))
+            title = topic_address(topic)
         candidates.append(
             FollowingCandidate(
                 "topics",
                 "character",
                 kind,
-                topic_address(topic),
+                title,
                 character.pk,
                 identity,
                 lambda fresh, identity=identity: stop_following_exact(fresh, identity),
