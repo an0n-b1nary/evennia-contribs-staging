@@ -388,7 +388,7 @@ class ServicesTests(EvenniaTest):
             self.assertEqual(session.msg.call_count, 3)
 
         self.emit(self.event("label-check", payload={"text": "private label fixture"}))
-        legacy_label = "\x1b[31mLegacy\nTest||/Source\x1b[2K\x1b[2J"
+        legacy_label = "\x1b[31m|rLegacy|n\nTest||/Source\x1b[2K\x1b[2J"
         legacy_session = self.summary_session()
         legacy_context = NoticeContext(self.account, self.char1, legacy_session)
         expected = (
