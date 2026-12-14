@@ -148,6 +148,7 @@ def stop_exact(context, identity):
             thread = StoryThread.objects.using(using).filter(pk=thread_id, plot=plot).first()
             if thread is None:
                 return False
+            thread.plot = plot
         if not can_view_scope(plot, thread, char):
             return False
         row = (

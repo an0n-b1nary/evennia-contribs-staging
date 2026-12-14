@@ -95,4 +95,4 @@ def provide(sender, context, provider=None, **kwargs):
 
 def register():
     """Connect once without creating a hard dependency on Notices."""
-    register_provider("boards", provide, "evennia_boards.following")
+    register_provider("boards", provide, "evennia_boards.following", account_only=True)

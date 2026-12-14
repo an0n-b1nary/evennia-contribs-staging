@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass
 
 from django.conf import settings
-from django.db import DEFAULT_DB_ALIAS, router
+from django.db import DEFAULT_DB_ALIAS, router, transaction
 from django.dispatch import Signal
 from evennia.accounts.models import AccountDB
 from evennia.objects.models import ObjectDB
@@ -24,6 +24,8 @@ collect_following = Signal()
 _REF = re.compile(r"^([a-z][a-z0-9-]{0,15})\.([A-Za-z0-9_-]{32})$")
 _SALT = b"evennia_notices.following.v1"
 _PROVIDERS = set()
+_ACCOUNT_ONLY_PROVIDERS = set()
+_MAX_DB_ID = (1 << 63) - 1
 
 
 @dataclass(frozen=True)
@@ -39,11 +41,17 @@ class FollowingCandidate:
     remove: object = None
 
 
-def register_provider(provider, receiver, dispatch_uid):
+def register_provider(provider, receiver, dispatch_uid, *, account_only=False):
     """Register one validated disjoint collector provider."""
     if not isinstance(provider, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,15}", provider):
         raise ValueError("Invalid Following provider name")
+    if type(account_only) is not bool:
+        raise ValueError("Following account-only flag must be boolean")
     _PROVIDERS.add(provider)
+    if account_only:
+        _ACCOUNT_ONLY_PROVIDERS.add(provider)
+    else:
+        _ACCOUNT_ONLY_PROVIDERS.discard(provider)
     collect_following.connect(receiver, dispatch_uid=dispatch_uid, weak=False)
 
 
@@ -65,24 +73,20 @@ def _persisted_roster(account, using, *, strict=False):
     if router.db_for_read(ObjectDB) != using:
         return []
     try:
-        matches = next(
-            playable_accounts(AccountDB.objects.using(using).filter(pk=account.pk)), None
-        )
-    except Exception:
-        if strict:
-            raise
-        return []
-    if not matches or not isinstance(matches, tuple) or matches[0] != account.pk:
-        return []
-    try:
-        return [
-            char
-            for char in matches[1]
-            if isinstance(char, ObjectDB)
-            and char.pk
-            and _alias(char) == using
-            and not is_guest(char)
-        ]
+        with transaction.atomic(using=using):
+            matches = next(
+                playable_accounts(AccountDB.objects.using(using).filter(pk=account.pk)), None
+            )
+            if not matches or not isinstance(matches, tuple) or matches[0] != account.pk:
+                return []
+            return [
+                char
+                for char in matches[1]
+                if isinstance(char, ObjectDB)
+                and char.pk
+                and _alias(char) == using
+                and not is_guest(char)
+            ]
     except Exception:
         if strict:
             raise
@@ -245,7 +249,7 @@ def _valid_candidate(candidate, provider, context, character_ok):
     for value in candidate.identity:
         if value is None:
             continue
-        if type(value) is int and value >= 0:
+        if type(value) is int and 0 <= value <= _MAX_DB_ID:
             continue
         if isinstance(value, str) and len(value) <= 2048:
             continue
@@ -253,9 +257,11 @@ def _valid_candidate(candidate, provider, context, character_ok):
     return True
 
 
-def _candidates(context, provider=None, *, strict_scope=False):
-    character_ok = context.character is not None and character_authorized(
-        context, strict=strict_scope
+def _candidates(context, provider=None, *, strict_scope=False, authorize_character=True):
+    character_ok = (
+        authorize_character
+        and context.character is not None
+        and character_authorized(context, strict=strict_scope)
     )
     payload = {"context": context, "provider": provider, "character_ok": character_ok}
     collected = collect_dicts(collect_following, sender=FollowingCandidate, **payload)
@@ -307,8 +313,14 @@ def stop_following(context, token):
     provider = match.group(1)
     if provider not in _PROVIDERS:
         return False
+    account_only = provider in _ACCOUNT_ONLY_PROVIDERS
     try:
-        candidates = _candidates(context, provider, strict_scope=True)
+        candidates = _candidates(
+            context,
+            provider,
+            strict_scope=not account_only,
+            authorize_character=not account_only,
+        )
     except Exception:
         return None
     found = [

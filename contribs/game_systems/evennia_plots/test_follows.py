@@ -8,7 +8,7 @@ from evennia.utils.test_resources import EvenniaTest
 
 from evennia_plots import follows, threads
 from evennia_plots.commands import CmdPlot
-from evennia_plots.models import PlotFollow, PlotThread, StoryThread
+from evennia_plots.models import PlotFollow, PlotOwner, PlotThread, StoryThread
 
 
 class PlotFollowTests(EvenniaTest):
@@ -94,6 +94,48 @@ class PlotFollowTests(EvenniaTest):
 
         with patch("evennia_plots.follows.with_plot_writer", side_effect=revoke_inside_writer):
             self.assertFalse(follows.stop_exact(context, identity))
+        self.assertTrue(PlotFollow.objects.filter(pk=row.pk).exists())
+
+    def test_locked_stop_uses_pinned_plot_for_restricted_thread_visibility(self):
+        from django.db import router
+
+        from evennia_links.notices import NoticeContext
+
+        self.account.characters.add(self.char2)
+        threads.add_owner(self.plot, self.char1, self.char2)
+        self.thread.status = StoryThread.Status.REQUESTED
+        self.thread.save(update_fields=["status"])
+        follows.change_follow(self.plot, self.char2, self.thread)
+        row = PlotFollow.objects.get(character=self.char2, story_thread=self.thread)
+        identity = (row.pk, row.created_at.isoformat(), self.plot.pk, self.thread.pk)
+        writer = follows.with_plot_writer
+        original_read = router.db_for_read
+        diverted_hints = []
+
+        def revoke_owner_inside_writer(plot_id, operation, *, using):
+            def revoke_and_check(plot):
+                PlotOwner.objects.using(using).filter(
+                    plot_id=plot.pk, character_id=self.char2.pk
+                ).delete()
+                return operation(plot)
+
+            return writer(plot_id, revoke_and_check, using=using)
+
+        def divert_thread_parent(model, **hints):
+            if model is PlotThread and hints.get("instance") is not None:
+                diverted_hints.append(hints["instance"])
+                return "replica"
+            return original_read(model, **hints)
+
+        with (
+            patch(
+                "evennia_plots.follows.with_plot_writer",
+                side_effect=revoke_owner_inside_writer,
+            ),
+            patch("django.db.router.db_for_read", side_effect=divert_thread_parent),
+        ):
+            self.assertFalse(follows.stop_exact(NoticeContext(self.account, self.char2), identity))
+        self.assertEqual(diverted_hints, [])
         self.assertTrue(PlotFollow.objects.filter(pk=row.pk).exists())
 
     def test_following_provider_checks_hinted_owner_read_route(self):

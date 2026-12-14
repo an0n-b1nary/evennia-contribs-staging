@@ -120,21 +120,79 @@ class FollowingTests(EvenniaTest):
     def test_malformed_provider_rows_do_not_hide_valid_account_rows(self):
         from unittest.mock import patch
 
+        from evennia_notices.following import _PROVIDERS
+
+        provider = "test-source"
         malformed = FollowingCandidate(
-            "boards", "account", "Board", None, self.account.pk, (1, "anchor", 2)
+            provider, "account", "Topic tag", None, self.account.pk, (1, "anchor", 2)
         )
         wrong_scope = FollowingCandidate(
-            "boards", "unbounded", "Board", "invalid scope", self.account.pk, (2,)
+            provider, "unbounded", "Topic tag", "invalid scope", self.account.pk, (2,)
+        )
+        huge_identity = FollowingCandidate(
+            provider,
+            "account",
+            "Topic tag",
+            "Oversized identity",
+            self.account.pk,
+            (10**5000,),
         )
         good = FollowingCandidate(
-            "boards", "account", "Board", "Valid row", self.account.pk, (3, "anchor", 4)
+            provider,
+            "account",
+            "Topic tag",
+            "Valid row",
+            self.account.pk,
+            (3, "anchor", 4),
+            lambda _context: True,
         )
-        with patch(
-            "evennia_notices.following.collect_dicts",
-            return_value={"boards": [malformed, wrong_scope, good], "bad-provider": [good]},
+        context = NoticeContext(self.account)
+        with (
+            patch("evennia_notices.following._PROVIDERS", _PROVIDERS | {provider}),
+            patch(
+                "evennia_notices.following.collect_dicts",
+                return_value={
+                    provider: [malformed, wrong_scope, huge_identity, good],
+                    "bad-provider": [good],
+                },
+            ),
         ):
-            rows = list_following(NoticeContext(self.account))
-        self.assertEqual([row["title"] for row in rows["account"]], ["Valid row"])
+            rows = list_following(context)
+            self.assertEqual([row["title"] for row in rows["account"]], ["Valid row"])
+            self.assertTrue(stop_following(context, rows["account"][0]["reference"]))
+
+    def test_board_stop_is_independent_of_character_roster_failure(self):
+        if not apps.is_installed("evennia_boards"):
+            self.skipTest("optional Boards provider is absent")
+        from unittest.mock import patch
+
+        from django.db import connections
+
+        from evennia_boards.models import Board, Subscription
+
+        board = Board.objects.create(name="Account-only Board")
+        subscription = Subscription.objects.create(account=self.account, board=board)
+        context = NoticeContext(self.account, self.char1)
+        row = next(row for row in list_following(context)["account"] if row["title"] == board.name)
+        using = self.account._state.db
+
+        def broken_roster(_accounts):
+            with connections[using].cursor() as cursor:
+                cursor.execute("SELECT * FROM missing_following_roster_table")
+
+        with patch(
+            "evennia_notices.following.playable_accounts", side_effect=broken_roster
+        ) as roster_read:
+            rows = list_following(context)
+            self.assertIn(board.name, [item["title"] for item in rows["account"]])
+            roster_read.assert_called_once()
+
+        with patch(
+            "evennia_notices.following.playable_accounts", side_effect=broken_roster
+        ) as roster_read:
+            self.assertTrue(stop_following(context, row["reference"]))
+            roster_read.assert_not_called()
+        self.assertFalse(Subscription.objects.filter(pk=subscription.pk).exists())
 
     def test_malformed_selection_is_account_only(self):
         using = self.account._state.db
