@@ -8,7 +8,7 @@ from evennia.utils.test_resources import EvenniaTest
 
 from evennia_plots import follows, threads
 from evennia_plots.commands import CmdPlot
-from evennia_plots.models import PlotFollow, PlotThread, StoryThread
+from evennia_plots.models import PlotFollow, PlotOwner, PlotThread, StoryThread
 
 
 class PlotFollowTests(EvenniaTest):
@@ -45,6 +45,124 @@ class PlotFollowTests(EvenniaTest):
         threads.remove_owner(self.plot, self.char1, self.char2)
         self.assertEqual(PlotFollow.objects.get(character=self.char2).detail, "retain")
         self.assertFalse(self.plot.is_owner(self.char2))
+
+    def test_locked_following_stop_rechecks_scope_and_exact_enrollment(self):
+        from evennia_links.notices import NoticeContext
+
+        self.account.characters.add(self.char2)
+        context = NoticeContext(self.account, self.char2)
+        follows.change_follow(self.plot, self.char2)
+        row = PlotFollow.objects.get(character=self.char2, plot=self.plot)
+        identity = (row.pk, row.created_at.isoformat(), self.plot.pk, None)
+        self.assertTrue(follows.stop_exact(context, identity))
+        self.assertFalse(PlotFollow.objects.filter(pk=row.pk).exists())
+
+        follows.change_follow(self.plot, self.char2)
+        rebound = PlotFollow.objects.get(character=self.char2, plot=self.plot)
+        identity = (rebound.pk, rebound.created_at.isoformat(), self.plot.pk, None)
+        PlotFollow.objects.filter(pk=rebound.pk).update(character_id=self.char1.pk)
+        self.assertFalse(follows.stop_exact(context, identity))
+        self.assertTrue(PlotFollow.objects.filter(pk=rebound.pk, character=self.char1).exists())
+
+        PlotFollow.objects.filter(pk=rebound.pk).delete()
+        follows.change_follow(self.plot, self.char2)
+        stale = PlotFollow.objects.get(character=self.char2, plot=self.plot)
+        identity = (stale.pk, stale.created_at.isoformat(), self.plot.pk, None)
+        PlotThread.objects.filter(pk=self.plot.pk).update(privacy=PlotThread.Privacy.PRIVATE)
+        self.assertFalse(follows.stop_exact(context, identity))
+        self.assertTrue(PlotFollow.objects.filter(pk=stale.pk).exists())
+
+    def test_following_stop_rechecks_late_scope_revocation(self):
+        from evennia_links.notices import NoticeContext
+
+        self.account.characters.add(self.char2)
+        context = NoticeContext(self.account, self.char2)
+        follows.change_follow(self.plot, self.char2)
+        row = PlotFollow.objects.get(character=self.char2, plot=self.plot)
+        identity = (row.pk, row.created_at.isoformat(), self.plot.pk, None)
+        writer = follows.with_plot_writer
+
+        def revoke_inside_writer(plot_id, operation, *, using):
+            def revoke_and_check(plot):
+                PlotThread.objects.using(using).filter(pk=plot.pk).update(
+                    privacy=PlotThread.Privacy.PRIVATE
+                )
+                plot.refresh_from_db(using=using)
+                return operation(plot)
+
+            return writer(plot_id, revoke_and_check, using=using)
+
+        with patch("evennia_plots.follows.with_plot_writer", side_effect=revoke_inside_writer):
+            self.assertFalse(follows.stop_exact(context, identity))
+        self.assertTrue(PlotFollow.objects.filter(pk=row.pk).exists())
+
+    def test_locked_stop_uses_pinned_plot_for_restricted_thread_visibility(self):
+        from django.db import router
+
+        from evennia_links.notices import NoticeContext
+
+        self.account.characters.add(self.char2)
+        threads.add_owner(self.plot, self.char1, self.char2)
+        self.thread.status = StoryThread.Status.REQUESTED
+        self.thread.save(update_fields=["status"])
+        follows.change_follow(self.plot, self.char2, self.thread)
+        row = PlotFollow.objects.get(character=self.char2, story_thread=self.thread)
+        identity = (row.pk, row.created_at.isoformat(), self.plot.pk, self.thread.pk)
+        writer = follows.with_plot_writer
+        original_read = router.db_for_read
+        diverted_hints = []
+
+        def revoke_owner_inside_writer(plot_id, operation, *, using):
+            def revoke_and_check(plot):
+                PlotOwner.objects.using(using).filter(
+                    plot_id=plot.pk, character_id=self.char2.pk
+                ).delete()
+                return operation(plot)
+
+            return writer(plot_id, revoke_and_check, using=using)
+
+        def divert_thread_parent(model, **hints):
+            if model is PlotThread and hints.get("instance") is not None:
+                diverted_hints.append(hints["instance"])
+                return "replica"
+            return original_read(model, **hints)
+
+        with (
+            patch(
+                "evennia_plots.follows.with_plot_writer",
+                side_effect=revoke_owner_inside_writer,
+            ),
+            patch("django.db.router.db_for_read", side_effect=divert_thread_parent),
+        ):
+            self.assertFalse(follows.stop_exact(NoticeContext(self.account, self.char2), identity))
+        self.assertEqual(diverted_hints, [])
+        self.assertTrue(PlotFollow.objects.filter(pk=row.pk).exists())
+
+    def test_following_provider_checks_hinted_owner_read_route(self):
+        from django.db import router
+
+        from evennia_links.notices import NoticeContext
+        from evennia_notices.following import list_following, stop_following
+
+        self.account.characters.add(self.char2)
+        threads.add_owner(self.plot, self.char1, self.char2)
+        self.plot.edit(self.char1, privacy=PlotThread.Privacy.PRIVATE)
+        follows.change_follow(self.plot, self.char2)
+        context = NoticeContext(self.account, self.char2)
+        before = list_following(context)["character"]
+        enrollment = next(row for row in before if row["kind"] == "Plot")
+        original = router.db_for_read
+
+        def hinted_route(model, **hints):
+            instance = hints.get("instance")
+            if model.__name__ == "PlotOwner" and instance is not None:
+                return "replica"
+            return original(model, **hints)
+
+        with patch("django.db.router.db_for_read", side_effect=hinted_route):
+            self.assertEqual(list_following(context)["character"], [])
+            self.assertFalse(stop_following(context, enrollment["reference"]))
+        self.assertTrue(PlotFollow.objects.filter(character=self.char2, plot=self.plot).exists())
 
     def test_loss_is_pruned_before_privacy_is_restored(self):
         follows.change_follow(self.plot, self.char2)

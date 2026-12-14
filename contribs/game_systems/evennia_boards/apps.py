@@ -22,6 +22,18 @@ class BoardsConfig(AppConfig):
 
         topics.register()
 
+        from importlib.util import find_spec
+
+        from django.apps import apps
+
+        try:
+            if apps.is_installed("evennia_notices") and find_spec("evennia_notices.following"):
+                from .integrations import following
+
+                following.register()
+        except ImportError:
+            pass
+
         import evennia_boards.listeners as _listeners
         import evennia_boards.signals  # noqa: F401
 

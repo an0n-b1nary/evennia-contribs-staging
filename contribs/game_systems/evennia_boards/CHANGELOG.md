@@ -9,6 +9,11 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-13
+
+- Add the optional Following overview integration for exact account or character subscriptions.
+
+
 ## [0.6.2] - 2026-12-11
 
 - Recheck directly linked posts for topic follows using existing Board visibility.

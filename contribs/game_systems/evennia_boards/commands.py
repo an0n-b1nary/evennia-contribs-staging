@@ -635,10 +635,10 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
         if err:
             caller.msg(err)
             return
-        from evennia_boards.models import Subscription
-
         account = _resolve_account(caller)
-        deleted, _ = Subscription.objects.filter(account=account, board=board).delete()
+        from evennia_boards.subscriptions import unsubscribe
+
+        deleted = unsubscribe(account, board)
         if deleted:
             caller.msg(f"|yUnsubscribed from {board.name}.|n")
         else:

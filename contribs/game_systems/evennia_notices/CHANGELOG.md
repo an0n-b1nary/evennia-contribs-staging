@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.5 — 2026-12-13
+
+- Add the Following overview, exact source-owned stop actions, and reference-game web and command surfaces.
+
+
 ## 0.1.4 — 2026-12-11
 
 - Add private character topic follows, durable topic delivery, and Plot overlap arbitration.

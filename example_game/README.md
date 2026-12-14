@@ -2153,6 +2153,13 @@ Read/clear and account-wide immediate/summary/off preferences are explained in
 the packaged Personal notices guide. Read alerts do not read their underlying
 source or resolve outstanding decisions.
 
+`+following` and **My Notices → Following** show account Board subscriptions and
+the explicit subscriptions for the selected playable character. Use the listed
+reference with `+following/stop <reference>` or the matching website button to
+stop one enrollment. Plot ownership appears as an automatic row for as long as
+the character remains an owner. Stopping a Topics follow is separate from its
+account-wide delivery setting and does not change source history or read state.
+
 Boards activity uses account-owned Inbox alerts. Try it by subscribing to a
 sandbox board with `+bb/subscribe <board>` and adding a new post. The Inbox
 shows one alert for that board, with the same read and clear state at character

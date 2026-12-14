@@ -54,3 +54,23 @@ private list and `+follow/stop <name>` to remove a subscription. New events
 qualify after subscribing. Manage the Topics delivery mode in `+notices/settings`.
 A matching visible theme in `+finger/themes` offers a shortcut to the same
 subscription command.
+
+## Following overview
+
+Use `+following` or **My Notices → Following** to see account-wide Board
+subscriptions and subscriptions for the one playable character selected on the
+website or controlled by the command session. With no selected playable
+character, the overview still shows account subscriptions. It never switches to
+another puppet to fill in character rows.
+
+Each saved row has its own stop action. In game, copy its reference into
+`+following/stop <reference>`; on the website, use the matching **Stop
+following** button. Plot ownership also appears as an automatic row and ends
+when the owner role ends. It does not add an explicit follow and cannot be
+stopped from the overview.
+
+Stopping a saved topic removes only that character's Topic subscription. It is
+separate from the account-wide delivery setting in `+notices/settings`, and
+does not remove source history or change read state. Add Board subscriptions
+with `+bb/subscribe`, Plot subscriptions with `+plot/follow`, and Topics with
+`+follow`.

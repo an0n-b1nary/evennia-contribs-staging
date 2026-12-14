@@ -18,7 +18,18 @@ class PlotsConfig(AppConfig):
 
         topics.register()
 
+        from importlib.util import find_spec
+
         from django.apps import apps
+
+        try:
+            if apps.is_installed("evennia_notices") and find_spec("evennia_notices.following"):
+                from evennia_plots.integrations import following
+
+                following.register()
+        except ImportError:
+            pass
+
         from django.conf import settings
 
         from evennia_links import connect_on_ready, connect_soft_ref_cleanup

@@ -1,0 +1,26 @@
+{% extends "evennia_notices/base.html" %}
+{% block notice_content %}
+<h2>Following overview</h2>
+{% if following.partial %}<p role="status">Some Following sources are temporarily unavailable. Results may be incomplete. Please try again shortly.</p>{% endif %}
+{% if not selected_character %}<p>Select a playable character on the website to see character subscriptions. Account subscriptions remain available here.</p>{% endif %}
+<section aria-labelledby="following-account-heading">
+<h3 id="following-account-heading">Account subscriptions</h3>
+<ul>
+{% for row in following.account %}
+<li><strong>{{ row.kind }}:</strong> {{ row.title }}
+{% if row.reference %}<form method="post" action="{% url 'evennia_notices:stop_following' %}">{% csrf_token %}<input type="hidden" name="reference" value="{{ row.reference }}"><button class="btn btn-secondary" type="submit" aria-label="Stop following {{ row.kind }}: {{ row.title }}">Stop following {{ row.kind }}: {{ row.title }}</button></form>{% endif %}</li>
+{% empty %}{% if not following.partial %}<li>No account subscriptions. Use +bb/subscribe in game to add a Board subscription.</li>{% endif %}
+{% endfor %}
+</ul>
+</section>
+{% if selected_character %}<section aria-labelledby="following-character-heading">
+<h3 id="following-character-heading">{{ selected_character.key }} subscriptions</h3>
+<ul>
+{% for row in following.character %}
+<li><strong>{{ row.kind }}:</strong> {{ row.title }}
+{% if row.reference %}<form method="post" action="{% url 'evennia_notices:stop_following' %}">{% csrf_token %}<input type="hidden" name="reference" value="{{ row.reference }}"><button class="btn btn-secondary" type="submit" aria-label="Stop following {{ row.kind }}: {{ row.title }}">Stop following {{ row.kind }}: {{ row.title }}</button></form>{% else %}<span>Automatic while you own this plot.</span>{% endif %}</li>
+{% empty %}{% if not following.partial %}<li>No character subscriptions. Use +plot/follow and +follow in game to add subscriptions.</li>{% endif %}
+{% endfor %}
+</ul>
+</section>{% endif %}
+{% endblock %}

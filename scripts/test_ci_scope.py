@@ -573,5 +573,24 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(run.call_args.args[0][-2:], ["HEAD^1", "HEAD"])
 
 
+class TopicsUpgradeManifestVersionTests(unittest.TestCase):
+    def test_restored_versions_come_from_checkout_manifests(self):
+        import tomllib
+
+        import ci_run_topics_upgrade as topics_upgrade
+
+        for distribution, package in (
+            ("evennia-notices", "evennia_notices"),
+            ("evennia-plots", "evennia_plots"),
+        ):
+            manifest = scope.REPO_ROOT / "contribs" / "game_systems" / package / "pyproject.toml"
+            with manifest.open("rb") as stream:
+                expected = tomllib.load(stream)["project"]["version"]
+            with patch.object(topics_upgrade, "version", side_effect=AssertionError):
+                self.assertEqual(
+                    topics_upgrade.checkout_distribution_version(distribution), expected
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

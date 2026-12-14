@@ -2,6 +2,8 @@
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
 """Character scope, canonical addresses, and independent enrollment generations."""
 
+from unittest.mock import patch
+
 from django.apps import apps
 from django.test import override_settings
 from evennia.utils.test_resources import EvenniaCommandTest
@@ -76,3 +78,51 @@ class TopicFollowTests(EvenniaCommandTest):
         self.assertFalse(catalog())
         self.assertEqual(self.call(CmdFollow(), "/list"), "No topic follows.")
         self.assertEqual(self.call(CmdFollow(), "Summer"), "No available topic has that name.")
+
+    def test_following_saved_generation_stops_without_catalog(self):
+        from evennia_notices.following import list_following, stop_following
+        from evennia_notices.models import TopicFollow
+
+        key = make_topic("tag", "Summer").key
+        self.assertTrue(change_follow(self.context, key))
+        [saved] = TopicFollow.objects.filter(character=self.char1)
+        [row] = [
+            row
+            for row in list_following(self.context)["character"]
+            if row["title"].casefold() == "summer"
+        ]
+        with (
+            patch("evennia_notices.following_topics.catalog", side_effect=RuntimeError),
+            patch("evennia_notices.following_topics.topic_address", side_effect=RuntimeError),
+        ):
+            self.assertTrue(stop_following(self.context, row["reference"]))
+        self.assertFalse(TopicFollow.objects.filter(pk=saved.pk).exists())
+
+        self.assertTrue(change_follow(self.context, key))
+        [replacement] = TopicFollow.objects.filter(character=self.char1)
+        self.assertNotEqual(saved.generation, replacement.generation)
+        self.assertFalse(stop_following(self.context, row["reference"]))
+        self.assertTrue(TopicFollow.objects.filter(pk=replacement.pk).exists())
+
+    def test_following_roster_database_error_is_retryable(self):
+        from django.db import DatabaseError
+
+        from evennia_notices.following import list_following, stop_following
+
+        key = make_topic("tag", "Summer").key
+        self.assertTrue(change_follow(self.context, key))
+        [saved] = TopicFollow.objects.filter(character=self.char1)
+        [row] = [
+            row
+            for row in list_following(self.context)["character"]
+            if row["title"].casefold() == "summer"
+        ]
+        roster = [self.char1]
+        with patch(
+            "evennia_notices.following._persisted_roster",
+            side_effect=[roster, roster, DatabaseError("roster read failed")],
+        ):
+            self.assertIsNone(stop_following(self.context, row["reference"]))
+        self.assertTrue(TopicFollow.objects.filter(pk=saved.pk).exists())
+        self.assertTrue(stop_following(self.context, row["reference"]))
+        self.assertFalse(TopicFollow.objects.filter(pk=saved.pk).exists())
