@@ -77,6 +77,69 @@ class PlotFollowUpgradeTests(EvenniaTestMixin, TransactionTestCase):
             if plot_id is not None:
                 PlotThread.objects.filter(pk=plot_id).delete()
 
+    def test_skipped_mute_migration_allows_legacy_thread_deletion(self):
+        from django.db import router
+        from django.db.migrations.recorder import MigrationRecorder
+
+        from evennia_plots import threads
+        from evennia_plots.models import StoryThread, _story_thread_mute_schema_ready
+
+        old_target = [("evennia_plots", "0008_alter_plotnoticereceipt_state_topiclinkwitness")]
+        executor = MigrationExecutor(connection)
+        target = executor.loader.graph.leaf_nodes()
+        connection._plots_mute_schema_checked = {}
+        executor.migrate(old_target)
+        plot_id = None
+
+        def exclude_mute_storage(using, model):
+            if model._meta.label_lower == "evennia_plots.storythreadmute":
+                return False
+            return original_allow_migrate(using, model)
+
+        original_allow_migrate = router.allow_migrate_model
+        try:
+            plot = PlotThread.create_thread(
+                "Router-skipped mute storage",
+                self.char1,
+                thread_policy=PlotThread.ThreadPolicy.REQUEST,
+            )
+            plot.activate()
+            plot_id = plot.pk
+            with patch("evennia_plots.notices._safe_route"):
+                pending = threads.add_thread(plot, self.char2, "Legacy request")
+            pending_id = pending.pk
+            pending_ref = pending.ref
+
+            with patch.object(router, "allow_migrate_model", side_effect=exclude_mute_storage):
+                MigrationExecutor(connection).migrate(target)
+                connection._plots_mute_schema_checked = {}
+                self.assertIn(
+                    ("evennia_plots", "0009_storythreadmute"),
+                    MigrationRecorder(connection).applied_migrations(),
+                )
+                self.assertNotIn(
+                    StoryThreadMute._meta.db_table,
+                    connection.introspection.table_names(),
+                )
+                self.assertFalse(router.allow_migrate_model("default", StoryThreadMute))
+                self.assertEqual(threads.withdraw(pending, self.char2), pending_ref)
+                self.assertFalse(StoryThread.objects.filter(pk=pending_id).exists())
+
+                with (
+                    patch.object(router, "allow_migrate_model", return_value=True),
+                    self.assertRaisesRegex(
+                        RuntimeError, "mute migration is applied but mute storage is missing"
+                    ),
+                ):
+                    _story_thread_mute_schema_ready("default")
+        finally:
+            with patch.object(router, "allow_migrate_model", side_effect=exclude_mute_storage):
+                MigrationExecutor(connection).migrate(old_target)
+            MigrationExecutor(connection).migrate(target)
+            connection._plots_mute_schema_checked = {}
+            if plot_id is not None:
+                PlotThread.objects.filter(pk=plot_id).delete()
+
     @override_settings(PLOTS_STAFF_LOCK="cmd:attr(plot_auditor) AND dbref(1) OR perm(Builder)")
     def test_follow_legacy_attribute_migration_and_live_command(self):
         old_target = [("evennia_plots", "0004_plotnoticereceipt")]
@@ -220,17 +283,23 @@ class PlotFollowUpgradeTests(EvenniaTestMixin, TransactionTestCase):
         from unittest.mock import patch
 
         from django.db import connections, router
+        from evennia.accounts.models import AccountDB
         from evennia.objects.models import ObjectDB
 
+        from evennia_links.notices import NoticeContext
+        from evennia_notices import following as notice_following
         from evennia_plots import follows, threads
         from evennia_plots.models import StoryThread
 
         if connection.vendor != "sqlite":
             self.skipTest("file-backed SQLite is required for the cloned alias fixture")
+        default_account_state = copy_state(self.account2._state)
         default_character_state = copy_state(self.char2._state)
+        self.account2.characters.add(self.char2)
         plot = PlotThread.create_thread("Mute alias source", self.char1)
         plot.activate()
         story = threads.add_thread(plot, self.char1, "Alias mute target")
+        second_story = threads.add_thread(plot, self.char1, "Second parent-route mute")
         follows.change_follow(plot, self.char2)
         self.assertEqual(follows.change_mute(plot, self.char2, story.number), "muted")
         PlotThread.objects.filter(pk=plot.pk).update(privacy=PlotThread.Privacy.PRIVATE)
@@ -253,6 +322,7 @@ class PlotFollowUpgradeTests(EvenniaTestMixin, TransactionTestCase):
                 )
                 alias_plot = PlotThread.objects.using(alias).get(pk=plot.pk)
                 alias_story = StoryThread.objects.using(alias).get(pk=story.pk)
+                alias_second_story = StoryThread.objects.using(alias).get(pk=second_story.pk)
                 # ObjectDB's shared cache is keyed by PK, not database alias.
                 # Remove the default instance so this query creates a real alias row.
                 ObjectDB.flush_cached_instance(self.char2, force=True)
@@ -300,6 +370,73 @@ class PlotFollowUpgradeTests(EvenniaTestMixin, TransactionTestCase):
                     with patch.object(alias_character, "msg") as message:
                         command._do_mute(alias_story.ref, mute=True)
                     self.assertIn("Saved a mute", message.call_args.args[0])
+
+                    from evennia_plots.models import PlotFollow
+
+                    follow_row = PlotFollow.objects.using("default").get(
+                        character_id=self.char2.pk, plot_id=plot.pk, story_thread__isnull=True
+                    )
+                    identity = (
+                        follow_row.pk,
+                        follow_row.created_at.isoformat(),
+                        plot.pk,
+                        None,
+                    )
+                    ObjectDB.flush_cached_instance(alias_character, force=True)
+                    ObjectDB.flush_cached_instance(self.char2, force=True)
+                    ObjectDB.cache_instance(self.char2)
+                    AccountDB.flush_cached_instance(self.account2, force=True)
+                    self.account2._state = copy_state(default_account_state)
+                    AccountDB.cache_instance(self.account2)
+                    original_roster = notice_following._persisted_roster
+                    warmed_character = None
+                    warm_count = 0
+
+                    default_context = NoticeContext(self.account2, self.char2)
+                    self.assertTrue(
+                        notice_following.character_authorized(default_context, strict=True)
+                    )
+
+                    def warm_alternate_after_strict_roster(account, using, *, strict=False):
+                        nonlocal warmed_character, warm_count
+                        roster = original_roster(account, using, strict=strict)
+                        if strict and warmed_character is None:
+                            warm_count += 1
+                            ObjectDB.flush_cached_instance(self.char2, force=True)
+                            ObjectDB.flush_cached_instance(alias_character, force=True)
+                            warmed_character = ObjectDB.objects.using(alias).get(pk=self.char2.pk)
+                            self.assertIsNot(warmed_character, self.char2)
+                            self.assertEqual(warmed_character._state.db, alias)
+                            self.assertEqual(warmed_character.key, "Alternate Builder")
+                        return roster
+
+                    with patch.object(
+                        notice_following,
+                        "_persisted_roster",
+                        side_effect=warm_alternate_after_strict_roster,
+                    ):
+                        self.assertFalse(follows.stop_exact(default_context, identity))
+                    self.assertEqual(warm_count, 1)
+                    self.assertTrue(
+                        PlotFollow.objects.using("default").filter(pk=follow_row.pk).exists()
+                    )
+                    self.assertTrue(
+                        StoryThreadMute.objects.using("default")
+                        .filter(character_id=self.char2.pk, thread_id=story.pk)
+                        .exists()
+                    )
+                    self.assertEqual(warmed_character._state.db, alias)
+                    self.assertEqual(warmed_character.key, "Alternate Builder")
+                    ObjectDB.flush_cached_instance(warmed_character, force=True)
+                    self.char2._state = copy_state(default_character_state)
+                    ObjectDB.cache_instance(self.char2)
+
+                    self.assertEqual(
+                        follows.change_mute(
+                            alias_plot, alias_character, alias_second_story.number, mute=True
+                        ),
+                        "muted",
+                    )
                     self.assertEqual(follows.reconcile_mutes(plot, using="default"), 1)
                     self.assertEqual(
                         follows.change_mute(plot, self.char2, story.number), "not_found"
@@ -331,6 +468,11 @@ class PlotFollowUpgradeTests(EvenniaTestMixin, TransactionTestCase):
                     self.assertFalse(
                         StoryThreadMute.objects.using(alias)
                         .filter(thread_id=alias_story.pk)
+                        .exists()
+                    )
+                    self.assertTrue(
+                        StoryThreadMute.objects.using(alias)
+                        .filter(thread_id=alias_second_story.pk)
                         .exists()
                     )
                     self.assertEqual(
@@ -387,6 +529,9 @@ class PlotFollowUpgradeTests(EvenniaTestMixin, TransactionTestCase):
                     ObjectDB.flush_cached_instance(alias_character, force=True)
                 self.char2._state = copy_state(default_character_state)
                 ObjectDB.cache_instance(self.char2)
+                AccountDB.flush_cached_instance(self.account2, force=True)
+                self.account2._state = copy_state(default_account_state)
+                AccountDB.cache_instance(self.account2)
                 alternate.close()
                 del connections[alias]
                 del connections.databases[alias]

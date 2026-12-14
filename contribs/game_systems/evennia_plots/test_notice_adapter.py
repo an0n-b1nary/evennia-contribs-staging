@@ -1096,30 +1096,55 @@ class PlotFollowInboxTests(PlotNoticeFixture):
 
         with self.captureOnCommitCallbacks(execute=True):
             old = threads.add_thread(self.plot, self.char1, "Public loose end")
+            sibling = threads.add_thread(self.plot, self.char1, "Unmuted sibling")
         self.assertEqual(change_mute(self.plot, self.char2, old.number), "muted")
         with self.captureOnCommitCallbacks(execute=True):
             self.plot.conclude(self.char1)
+        closed_muted = PlotActivity.objects.get(plot=self.plot, thread=old, kind="closed")
+        closed_sibling = PlotActivity.objects.get(plot=self.plot, thread=sibling, kind="closed")
+        self.assertFalse(
+            PlotNoticeReceipt.objects.filter(activity=closed_muted, character=self.char2).exists()
+        )
+        self.assertTrue(
+            PlotNoticeReceipt.objects.filter(activity=closed_sibling, character=self.char2).exists()
+        )
+        self.assertTrue(
+            PlotNoticeReceipt.objects.filter(
+                activity=closed_muted, character=self.requester
+            ).exists()
+        )
+        self.assertTrue(
+            PlotNoticeReceipt.objects.filter(
+                activity=closed_sibling, character=self.requester
+            ).exists()
+        )
         old.refresh_from_db()
         sequel = PlotThread.create_thread("Secret sequel", self.char1)
         sequel.activate()
         with self.captureOnCommitCallbacks(execute=True):
             ThreadLink.create_sequel(sequel, self.plot, self.char1)
-            carried, _ = threads.carry(old, self.char1, sequel)
+            carried_thread, _ = threads.carry(old, self.char1, sequel)
         sequel.edit(self.char1, privacy=PlotThread.Privacy.PRIVATE)
-        self.plot.log_staff_action(self.char1, "carried thread", f"{old.ref} → {carried.ref}")
+        self.plot.log_staff_action(
+            self.char1, "carried thread", f"{old.ref} → {carried_thread.ref}"
+        )
         self.assertIn(f"carried thread: {old.ref}", _display_thread(self.plot, self.char2))
-        self.assertNotIn(carried.ref, _display_thread(self.plot, self.char2))
-        self.assertIn(carried.ref, _display_thread(self.plot, self.char1))
+        self.assertNotIn(carried_thread.ref, _display_thread(self.plot, self.char2))
+        self.assertIn(carried_thread.ref, _display_thread(self.plot, self.char1))
 
         context = NoticeContext(self.account2, self.char2)
         active = [event for item in project(context) for event in item.events]
         sequel_row = PlotNoticeReceipt.objects.get(character=self.char2, activity__kind="sequel")
-        carried = PlotActivity.objects.get(plot=self.plot, thread=old, kind="carried")
+        carried_activity = PlotActivity.objects.get(plot=self.plot, thread=old, kind="carried")
         self.assertFalse(
-            PlotNoticeReceipt.objects.filter(activity=carried, character=self.char2).exists()
+            PlotNoticeReceipt.objects.filter(
+                activity=carried_activity, character=self.char2
+            ).exists()
         )
         self.assertTrue(
-            PlotNoticeReceipt.objects.filter(activity=carried, character=self.requester).exists()
+            PlotNoticeReceipt.objects.filter(
+                activity=carried_activity, character=self.requester
+            ).exists()
         )
         plot_close = PlotActivity.objects.get(plot=self.plot, thread__isnull=True, kind="concluded")
         self.assertTrue(
@@ -1130,9 +1155,16 @@ class PlotFollowInboxTests(PlotNoticeFixture):
         )
         self.assertNotIn(sequel_row.event_key, {event.event_id for event in active})
         requester_context = NoticeContext(self.account2, self.requester)
-        requester_events = [event for item in project(requester_context) for event in item.events]
-        requester_carry = PlotNoticeReceipt.objects.get(activity=carried, character=self.requester)
+        requester_projection = project(requester_context)
+        requester_events = [event for item in requester_projection for event in item.events]
+        requester_carry = PlotNoticeReceipt.objects.get(
+            activity=carried_activity, character=self.requester
+        )
         self.assertIn(requester_carry.event_key, {event.event_id for event in requester_events})
+        self.assertNotIn(sequel_row.event_key, {event.event_id for event in requester_events})
+        for item in requester_projection:
+            self.assertNotIn("Secret sequel", item.text)
+            self.assertNotIn(carried_thread.ref, repr(item.actions))
         for item in project(context):
             self.assertNotIn("Secret sequel", item.text)
-            self.assertNotIn(carried.ref, repr(item.actions))
+            self.assertNotIn(carried_thread.ref, repr(item.actions))

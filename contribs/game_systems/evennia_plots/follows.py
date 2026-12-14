@@ -26,21 +26,33 @@ def _on_alias(instance, using):
     return getattr(getattr(instance, "_state", None), "db", None) == using
 
 
-def _character_on_alias(character_id, using):
-    """Load an uncached permission witness from the requested database."""
-    cached = ObjectDB.get_cached_instance(character_id)
-    if cached is not None and _on_alias(cached, using):
-        return cached
+def _characters_on_alias(character_ids, using):
+    """Reuse safe cached characters and batch-load detached alias witnesses."""
+    character_ids = sorted({pk for pk in character_ids if type(pk) is int and pk > 0})
+    if not character_ids:
+        return {}
+    characters = {}
+    for character_id in character_ids:
+        cached = ObjectDB.get_cached_instance(character_id)
+        if cached is not None and _on_alias(cached, using):
+            characters[character_id] = cached
+    missing = [character_id for character_id in character_ids if character_id not in characters]
+    if not missing:
+        return characters
     fields = [field.attname for field in ObjectDB._meta.concrete_fields]
-    values = ObjectDB.objects.using(using).filter(pk=character_id).values(*fields).first()
-    if values is None:
-        return None
-    # Evennia's idmapper cache is PK-only across aliases. Construct a detached
-    # row witness so a background permission check cannot borrow that cache.
-    character = type.__call__(ObjectDB, **values)
-    character._state.adding = False
-    character._state.db = using
-    return character
+    for values in ObjectDB.objects.using(using).filter(pk__in=missing).values(*fields):
+        # Evennia's idmapper cache is PK-only across aliases. Construct detached
+        # row witnesses so background checks cannot borrow or retag that cache.
+        character = type.__call__(ObjectDB, **values)
+        character._state.adding = False
+        character._state.db = using
+        characters[character.pk] = character
+    return characters
+
+
+def _character_on_alias(character_id, using):
+    """Load one detached permission witness from the requested database."""
+    return _characters_on_alias((character_id,), using).get(character_id)
 
 
 def can_view_scope(plot, story_thread, character):
@@ -538,8 +550,14 @@ def stop_exact(context, identity):
             or router.db_for_read(PlotOwner, instance=plot) != using
         ):
             return False
-        char = ObjectDB.objects.using(using).select_for_update().filter(pk=character.pk).first()
-        if char is None:
+        character_id = (
+            ObjectDB.objects.using(using)
+            .select_for_update()
+            .filter(pk=character.pk)
+            .values_list("pk", flat=True)
+            .first()
+        )
+        if character_id is None:
             return False
         if not character_authorized(context, strict=True):
             return False
@@ -549,14 +567,14 @@ def stop_exact(context, identity):
             if thread is None:
                 return False
             thread.plot = plot
-        if not can_view_scope(plot, thread, char):
+        if not can_view_scope(plot, thread, character):
             return False
         row = (
             PlotFollow.objects.using(using)
             .select_for_update()
             .filter(
                 pk=row_id,
-                character_id=char.pk,
+                character_id=character_id,
                 plot_id=plot.pk,
                 story_thread_id=thread_id,
                 created_at=created,
@@ -567,7 +585,7 @@ def stop_exact(context, identity):
             return False
         row.delete(using=using)
         if thread_id is None:
-            reconcile(plot, character=char, using=using)
+            reconcile(plot, character=character, using=using)
         return True
 
     try:

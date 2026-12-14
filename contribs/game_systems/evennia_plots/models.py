@@ -115,7 +115,7 @@ def _story_thread_mute_schema_ready(using):
 
 def _cascade_story_thread_mutes(collector, field, sub_objs, using):
     """Cascade mutes only when their additive migration exists on this DB."""
-    if _story_thread_mute_schema_ready(using):
+    if router.allow_migrate_model(using, field.model) and _story_thread_mute_schema_ready(using):
         models.CASCADE(collector, field, sub_objs, using)
 
 

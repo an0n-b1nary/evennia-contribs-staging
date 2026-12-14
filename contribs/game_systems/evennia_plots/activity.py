@@ -11,7 +11,7 @@ from django.db.models import Q
 
 from evennia_links.topics import backend, native_stage
 
-from .follows import _character_on_alias, can_view_scope, mute_storage_ready
+from .follows import _characters_on_alias, can_view_scope, mute_storage_ready
 from .models import (
     PlotActivity,
     PlotFollow,
@@ -85,24 +85,39 @@ def occurrence(kind, plot, actor, *, thread=None, subject_id=None, subject_app="
 def _audiences(items, subjects, using):
     plots = {item.plot_id: item.plot for item in items}
     scopes = {item.thread_id for item in items if item.thread_id}
-    owners = defaultdict(dict)
-    for plot_id, character_id in (
+    owner_rows = list(
         PlotOwner.objects.using(using)
         .filter(plot_id__in=plots, character__isnull=False)
         .values_list("plot_id", "character_id")
-    ):
-        character = _character_on_alias(character_id, using)
-        if character is not None:
-            owners[plot_id][character_id] = character
-    followers = defaultdict(dict)
-    denied = []
-    for follow in (
+    )
+    follow_rows = list(
         PlotFollow.objects.using(using)
         .filter(plot_id__in=plots)
         .filter(Q(story_thread__isnull=True) | Q(story_thread_id__in=scopes))
         .select_related("story_thread__plot")
-    ):
-        character = _character_on_alias(follow.character_id, using)
+    )
+    mute_rows = []
+    if mute_storage_ready(using, instance=items[0].plot):
+        mute_rows = list(
+            StoryThreadMute.objects.using(using)
+            .filter(thread__plot_id__in=plots)
+            .select_related("thread__plot")
+        )
+    characters = _characters_on_alias(
+        {character_id for _, character_id in owner_rows}
+        | {follow.character_id for follow in follow_rows}
+        | {saved.character_id for saved in mute_rows},
+        using,
+    )
+    owners = defaultdict(dict)
+    for plot_id, character_id in owner_rows:
+        character = characters.get(character_id)
+        if character is not None:
+            owners[plot_id][character_id] = character
+    followers = defaultdict(dict)
+    denied = []
+    for follow in follow_rows:
+        character = characters.get(follow.character_id)
         if character is None:
             continue
         if can_view_scope(plots[follow.plot_id], follow.story_thread, character):
@@ -112,17 +127,13 @@ def _audiences(items, subjects, using):
     if denied:
         PlotFollow.objects.using(using).filter(pk__in=denied).delete()
     mutes = defaultdict(set)
-    if mute_storage_ready(using, instance=items[0].plot):
+    if mute_rows:
         stale_mutes = []
-        for saved in (
-            StoryThreadMute.objects.using(using)
-            .filter(thread__plot_id__in=plots)
-            .select_related("thread__plot")
-        ):
+        for saved in mute_rows:
             plot = plots[saved.thread.plot_id]
             saved.thread.plot = plot
             inherited = owners[saved.thread.plot_id] | followers[(saved.thread.plot_id, None)]
-            character = _character_on_alias(saved.character_id, using)
+            character = characters.get(saved.character_id)
             if character is None:
                 continue
             if can_view_scope(plot, saved.thread, character) and saved.character_id in inherited:

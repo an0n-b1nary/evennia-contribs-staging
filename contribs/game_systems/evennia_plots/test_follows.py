@@ -281,6 +281,54 @@ class PlotFollowTests(EvenniaTest):
         self.assertEqual(statuses, {})
         self.assertFalse(StoryThreadMute.objects.filter(character=self.char2, thread=self.thread))
 
+    def test_activity_batches_cold_character_witnesses_and_reuses_safe_cache(self):
+        from django.db import connection
+        from evennia.objects.models import ObjectDB
+        from evennia.utils.create import create_object
+
+        from evennia_plots.activity import _audiences
+        from evennia_plots.models import PlotActivity
+
+        follower = create_object(
+            "evennia.objects.objects.DefaultCharacter", key="Cold thread follower", nohome=True
+        )
+        follows.change_follow(self.plot, self.char2)
+        follows.change_follow(self.plot, follower, self.thread)
+        self.assertEqual(follows.change_mute(self.plot, self.char2, self.thread.number), "muted")
+        activity = PlotActivity(
+            kind=PlotActivity.Kind.RESOLVED,
+            plot=self.plot,
+            thread=self.thread,
+            actor_ids=[self.char1.pk],
+        )
+        self.assertIs(ObjectDB.get_cached_instance(follower.pk), follower)
+        ObjectDB.flush_cached_instance(self.char1, force=True)
+        ObjectDB.flush_cached_instance(self.char2, force=True)
+        queries = []
+
+        def capture(execute, sql, params, many, context):
+            upper = sql.upper()
+            if ' FROM "OBJECTS_OBJECTDB"' in upper and " JOIN " not in upper:
+                queries.append((sql, tuple(params or ())))
+            return execute(sql, params, many, context)
+
+        try:
+            with connection.execute_wrapper(capture):
+                [(_, recipients)] = list(_audiences([activity], {}, "default"))
+            self.assertEqual(len(queries), 1)
+            self.assertIn('"objects_objectdb"."db_key"', queries[0][0])
+            self.assertEqual(set(queries[0][1]), {self.char1.pk, self.char2.pk})
+            by_id = {character.pk: character for character in recipients}
+            self.assertEqual(set(by_id), {self.char1.pk, follower.pk})
+            self.assertIs(by_id[follower.pk], follower)
+            self.assertIsNone(ObjectDB.get_cached_instance(self.char1.pk))
+            self.assertIsNone(ObjectDB.get_cached_instance(self.char2.pk))
+        finally:
+            for character in (self.char1, self.char2, follower):
+                ObjectDB.flush_cached_instance(character, force=True)
+            for character in (self.char1, self.char2, follower):
+                ObjectDB.cache_instance(character)
+
     def test_mutes_cascade_with_character_thread_and_parent(self):
         from evennia.utils.create import create_object
 
