@@ -2,13 +2,19 @@
 
 A separately installable personal inbox for Evennia 6.0. Requires Links 0.8.17;
 Social and all source contribs are optional. Add `evennia_notices` to
-`INSTALLED_APPS`, register `CmdNotices` in the account cmdset, and include
+`INSTALLED_APPS`, register `CmdNotices` and `CmdFollowing` in the account cmdset, and include
 `evennia_notices.urls` under the `evennia_notices` namespace.
 
 Sources register through `LINKS_NOTICE_SOURCES` and own current visibility,
 rendering and action resolution. Calendar supplies the first production source adapter; register it as described
 in Calendar's README.
 See the packaged [guide](guides/notices.md) for player commands and preferences.
+
+The `+following` command and **My Notices → Following** page show account-wide
+Board subscriptions and subscriptions for only the selected playable character.
+Use `+following/stop <reference>` or the page's Stop button to remove one saved
+subscription. Plot-owner rows end when ownership ends. Board and Plot providers
+register this page integration only when this package is installed.
 
 ## Host and source integration
 

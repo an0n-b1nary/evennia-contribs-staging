@@ -9,6 +9,11 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.5] - 2026-12-13
+
+- Add the optional Following overview integration for exact account or character subscriptions.
+
+
 ## [0.8.4] - 2026-12-11
 
 - Provide major-tagged plots and direct links for topic follows while preserving native plot follow receipts.

@@ -22,6 +22,49 @@ class NoticeRunnerTests(unittest.TestCase):
             ),
         )
 
+    def test_following_absence_labels_stay_inline_in_topics_profiles(self):
+        selections = (
+            (
+                "plots",
+                "evennia_notices.tests.test_following.FollowingPartialTests.test_plots_without_boards",
+            ),
+            (
+                "calendar-boards",
+                "evennia_notices.tests.test_following.FollowingPartialTests.test_boards_without_plots",
+            ),
+        )
+        for profile, partial_label in selections:
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
+                game = Path(temporary)
+                (game / "server/conf").mkdir(parents=True)
+                (game / "server/conf/settings.py").write_text("")
+                providers, test = runner.TOPICS_PROFILES[profile]
+                available = {f"evennia_{name}" for name in providers} | {
+                    "evennia_links",
+                    "evennia_notices",
+                }
+                with (
+                    patch.object(
+                        runner,
+                        "find_spec",
+                        side_effect=lambda name, available=available: (
+                            object() if name in available else None
+                        ),
+                    ),
+                    patch.object(
+                        runner.importlib.metadata,
+                        "distribution",
+                        side_effect=runner.importlib.metadata.PackageNotFoundError,
+                    ),
+                    patch.object(runner, "run_suite", return_value=0) as run,
+                ):
+                    self.assertEqual(runner.main([str(game), "--topics-profile", profile]), 0)
+                self.assertEqual(
+                    run.call_args.args[1],
+                    [f"{runner.TOPICS_TEST}.{test}", partial_label],
+                )
+                self.assertTrue(run.call_args.kwargs["reject_skips"])
+
     def test_topics_row_lock_profile_migrates_before_starting_evennia(self):
         with tempfile.TemporaryDirectory() as temporary:
             game = Path(temporary)

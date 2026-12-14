@@ -8,6 +8,8 @@ from evennia_links.command_syntax import StrictSwitchMixin
 from evennia_links.notices import available_sources
 
 from .context import from_command
+from .following import from_command as following_context
+from .following import list_following, stop_following
 from .services import effective_mode, mutate, project, set_preference
 
 
@@ -89,6 +91,65 @@ class CmdNotices(StrictSwitchMixin, MuxCommand):
                 self.msg("\n".join(lines))
         except ValueError as exc:
             self.msg(str(exc))
+
+
+class CmdFollowing(StrictSwitchMixin, MuxCommand):
+    """List exact account and selected-character subscriptions."""
+
+    key = "+following"
+    locks = "cmd:all()"
+    switch_options = ("stop",)
+
+    def func(self):
+        """Show the current projection or stop one listed enrollment."""
+        try:
+            context, _roster = following_context(self.caller, self.session)
+            switch = self.switches[0] if self.switches else ""
+            if switch == "stop":
+                reference = self.args.strip()
+                if not reference:
+                    self.msg("Usage: +following/stop <reference>")
+                    return
+                result = stop_following(context, reference)
+                if result is True:
+                    self.msg("Follow stopped.")
+                elif result is None:
+                    self.msg("The follow could not be stopped. Please try again.")
+                else:
+                    self.msg("That follow is no longer available.")
+                return
+            if self.args.strip():
+                self.msg("Usage: +following")
+                return
+            sections = list_following(context)
+            lines = ["Following overview"]
+            for label, scope in (
+                ("Account subscriptions", "account"),
+                ("Character subscriptions", "character"),
+            ):
+                if scope == "character" and context.character is None:
+                    continue
+                rows = sections[scope]
+                lines.append(label)
+                lines.extend(
+                    f"{row['kind']}: {row['title']}"
+                    + (
+                        f" — stop with +following/stop {row['reference']}"
+                        if row.get("reference")
+                        else " (automatic while you own this plot)"
+                    )
+                    for row in rows
+                )
+                if not rows:
+                    lines.append("No subscriptions here.")
+            if context.character is None:
+                lines.append(
+                    "Select a playable character on the website to view character subscriptions."
+                )
+            lines.append("Add subscriptions with +bb/subscribe, +plot/follow, and +follow.")
+            self.msg("\n".join(line.replace("|", "||") for line in lines))
+        except ValueError:
+            self.msg("Following is unavailable.")
 
 
 class CmdFollow(StrictSwitchMixin, MuxCommand):

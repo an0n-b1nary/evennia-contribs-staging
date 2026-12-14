@@ -403,6 +403,54 @@ def list_follows(context):
     ]
 
 
+def following_rows(character, using=None):
+    """Read saved topic rows with exact generation identity for the overview."""
+    using = using or character._state.db or DEFAULT_DB_ALIAS
+    if not storage_ready(using) or is_guest(character):
+        return []
+    return list(
+        TopicFollow.objects.using(using)
+        .filter(character_id=character.pk)
+        .order_by("namespace", "name", "pk")
+    )
+
+
+def stop_following_exact(context, identity):
+    """Stop one captured generation without consulting the public catalog."""
+    from evennia_notices.following import character_authorized
+
+    account, character = context.account, context.character
+    using = account._state.db or DEFAULT_DB_ALIAS
+    if (
+        not character_authorized(context)
+        or character._state.db != using
+        or not storage_ready(using)
+    ):
+        return False
+    row_id, generation, namespace, name = identity
+    with TopicBackend.unit(using):
+        _lock_account(account.pk, using=using)
+        if not character_authorized(context):
+            return False
+        _recipient("character", character.pk, using=using)
+        row = (
+            TopicFollow.objects.using(using)
+            .select_for_update()
+            .filter(
+                pk=row_id,
+                character_id=character.pk,
+                generation=generation,
+                namespace=namespace,
+                name=name,
+            )
+            .first()
+        )
+        if row is None:
+            return False
+        row.delete(using=using)
+        return True
+
+
 def change_follow(context, key, *, stop=False):
     character = _character(context)
     using = character._state.db or DEFAULT_DB_ALIAS

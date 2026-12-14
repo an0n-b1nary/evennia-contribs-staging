@@ -11,6 +11,10 @@ boards. IC boards integrate with [evennia-xp](../evennia_xp/) for cutscene XP aw
 
 ## What's included
 
+When `evennia-notices` is installed, Boards contributes account subscriptions
+to its optional `+following` and website overview. Boards remain usable without
+Notices; the existing `+bb/unsubscribe` command is still available.
+
 | Component | Purpose |
 |---|---|
 | `Board`, `Post`, `Subscription` models | Core board storage |

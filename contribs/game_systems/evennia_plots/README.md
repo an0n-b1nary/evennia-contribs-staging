@@ -19,6 +19,11 @@ control a single globally-current arc that gates XP rates across the game.
 
 ## What's included
 
+When `evennia-notices` is installed, Plots contributes explicit plot and story
+thread subscriptions, plus automatic owner roles, to its optional Following
+overview. This integration is optional and does not change native `+plot/mine`
+or `+plot/unfollow` behavior.
+
 | Component | Purpose |
 |---|---|
 | `PlotThread` (a plot), `PlotArc`, `PlotTag` | Core domain models |

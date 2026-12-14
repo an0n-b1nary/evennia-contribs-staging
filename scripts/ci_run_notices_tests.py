@@ -235,7 +235,16 @@ def main(argv=None):
         + f"LINKS_NOTICE_SOURCES = {sources!r}\n"
     )
     if args.topics_profile:
-        return run_suite(game, [f"{TOPICS_TEST}.{test}"], reject_skips=True)
+        labels = [f"{TOPICS_TEST}.{test}"]
+        if args.topics_profile == "plots":
+            labels.append(
+                "evennia_notices.tests.test_following.FollowingPartialTests.test_plots_without_boards"
+            )
+        elif args.topics_profile == "calendar-boards":
+            labels.append(
+                "evennia_notices.tests.test_following.FollowingPartialTests.test_boards_without_plots"
+            )
+        return run_suite(game, labels, reject_skips=True)
     if args.minimal and all(
         find_spec(f"evennia_{name}") is None for name in ("calendar", "lore", "plots")
     ):

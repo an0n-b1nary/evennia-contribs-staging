@@ -46,6 +46,32 @@ class PlotFollowTests(EvenniaTest):
         self.assertEqual(PlotFollow.objects.get(character=self.char2).detail, "retain")
         self.assertFalse(self.plot.is_owner(self.char2))
 
+    def test_locked_following_stop_rechecks_scope_and_exact_enrollment(self):
+        from evennia_links.notices import NoticeContext
+
+        self.account.characters.add(self.char2)
+        context = NoticeContext(self.account, self.char2)
+        follows.change_follow(self.plot, self.char2)
+        row = PlotFollow.objects.get(character=self.char2, plot=self.plot)
+        identity = (row.pk, row.created_at.isoformat(), self.plot.pk, None)
+        self.assertTrue(follows.stop_exact(context, identity))
+        self.assertFalse(PlotFollow.objects.filter(pk=row.pk).exists())
+
+        follows.change_follow(self.plot, self.char2)
+        rebound = PlotFollow.objects.get(character=self.char2, plot=self.plot)
+        identity = (rebound.pk, rebound.created_at.isoformat(), self.plot.pk, None)
+        PlotFollow.objects.filter(pk=rebound.pk).update(character_id=self.char1.pk)
+        self.assertFalse(follows.stop_exact(context, identity))
+        self.assertTrue(PlotFollow.objects.filter(pk=rebound.pk, character=self.char1).exists())
+
+        PlotFollow.objects.filter(pk=rebound.pk).delete()
+        follows.change_follow(self.plot, self.char2)
+        stale = PlotFollow.objects.get(character=self.char2, plot=self.plot)
+        identity = (stale.pk, stale.created_at.isoformat(), self.plot.pk, None)
+        PlotThread.objects.filter(pk=self.plot.pk).update(privacy=PlotThread.Privacy.PRIVATE)
+        self.assertFalse(follows.stop_exact(context, identity))
+        self.assertTrue(PlotFollow.objects.filter(pk=stale.pk).exists())
+
     def test_loss_is_pruned_before_privacy_is_restored(self):
         follows.change_follow(self.plot, self.char2)
         self.plot.edit(self.char1, privacy=PlotThread.Privacy.INVITE_ONLY)

@@ -315,6 +315,10 @@ class AccountCmdSet(default_cmds.AccountCmdSet):
         # per evennia_boards' README — expose +bb without a puppet too.
         for command in _optional_commands("evennia_notices", "CmdNotices"):
             self.add(command)
+        if apps.is_installed("evennia_notices"):
+            command = getattr(import_module("evennia_notices.commands"), "CmdFollowing", None)
+            if command is not None:
+                self.add(command)
 
         self.add(CmdBoard)
 
