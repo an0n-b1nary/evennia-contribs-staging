@@ -8,8 +8,8 @@ from evennia_links.command_syntax import StrictSwitchMixin
 from evennia_links.notices import available_sources
 
 from .context import from_command
+from .following import PARTIAL_RESULTS_MESSAGE, list_following, stop_following
 from .following import from_command as following_context
-from .following import list_following, stop_following
 from .services import effective_mode, mutate, project, set_preference
 
 
@@ -123,6 +123,8 @@ class CmdFollowing(StrictSwitchMixin, MuxCommand):
                 return
             sections = list_following(context)
             lines = ["Following overview"]
+            if sections["partial"]:
+                lines.append(PARTIAL_RESULTS_MESSAGE)
             for label, scope in (
                 ("Account subscriptions", "account"),
                 ("Character subscriptions", "character"),

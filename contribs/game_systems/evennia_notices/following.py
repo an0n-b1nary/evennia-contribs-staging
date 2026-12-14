@@ -6,6 +6,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import re
 from dataclasses import dataclass
 
@@ -26,6 +27,12 @@ _SALT = b"evennia_notices.following.v1"
 _PROVIDERS = set()
 _ACCOUNT_ONLY_PROVIDERS = set()
 _MAX_DB_ID = (1 << 63) - 1
+_PROVIDER_FAILED = object()
+PARTIAL_RESULTS_MESSAGE = (
+    "Some Following sources are temporarily unavailable; results may be incomplete. "
+    "Please try again shortly."
+)
+logger = logging.getLogger("evennia")
 
 
 @dataclass(frozen=True)
@@ -52,7 +59,26 @@ def register_provider(provider, receiver, dispatch_uid, *, account_only=False):
         _ACCOUNT_ONLY_PROVIDERS.add(provider)
     else:
         _ACCOUNT_ONLY_PROVIDERS.discard(provider)
-    collect_following.connect(receiver, dispatch_uid=dispatch_uid, weak=False)
+
+    def collect(sender, **kwargs):
+        requested = kwargs.get("provider")
+        if requested and requested != provider:
+            return {}
+        try:
+            response = receiver(sender=sender, **kwargs)
+        except Exception:
+            logger.exception("Following provider %s failed; preserving other source rows", provider)
+            return {provider: _PROVIDER_FAILED}
+        if response is not None and not isinstance(response, dict):
+            logger.error(
+                "Following provider %s returned %s instead of a mapping",
+                provider,
+                type(response).__name__,
+            )
+            return {provider: _PROVIDER_FAILED}
+        return response
+
+    collect_following.connect(collect, dispatch_uid=dispatch_uid, weak=False)
 
 
 def _alias(obj):
@@ -257,7 +283,14 @@ def _valid_candidate(candidate, provider, context, character_ok):
     return True
 
 
-def _candidates(context, provider=None, *, strict_scope=False, authorize_character=True):
+def _candidates(
+    context,
+    provider=None,
+    *,
+    strict_scope=False,
+    authorize_character=True,
+    failures=None,
+):
     character_ok = (
         authorize_character
         and context.character is not None
@@ -270,6 +303,10 @@ def _candidates(context, provider=None, *, strict_scope=False, authorize_charact
         if not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,15}", key):
             continue
         if provider and key != provider:
+            continue
+        if value is _PROVIDER_FAILED:
+            if failures is not None:
+                failures.add(key)
             continue
         if not isinstance(value, (list, tuple)):
             continue
@@ -286,13 +323,14 @@ def _candidates(context, provider=None, *, strict_scope=False, authorize_charact
 def list_following(context):
     """Return account rows and selected-character rows with safe references."""
     if not account_authorized(context):
-        return {"account": [], "character": []}
-    candidates = _candidates(context)
+        return {"account": [], "character": [], "partial": False}
+    failures = set()
+    candidates = _candidates(context, failures=failures)
     ordered = sorted(
         candidates,
         key=lambda row: (row.scope, row.kind.casefold(), row.title.casefold(), repr(row.identity)),
     )
-    rows = {"account": [], "character": []}
+    rows = {"account": [], "character": [], "partial": bool(failures)}
     for item in ordered:
         row = {"kind": _safe_text(item.kind), "title": _safe_text(item.title)}
         if item.remove:
@@ -314,14 +352,18 @@ def stop_following(context, token):
     if provider not in _PROVIDERS:
         return False
     account_only = provider in _ACCOUNT_ONLY_PROVIDERS
+    failures = set()
     try:
         candidates = _candidates(
             context,
             provider,
             strict_scope=not account_only,
             authorize_character=not account_only,
+            failures=failures,
         )
     except Exception:
+        return None
+    if provider in failures:
         return None
     found = [
         item

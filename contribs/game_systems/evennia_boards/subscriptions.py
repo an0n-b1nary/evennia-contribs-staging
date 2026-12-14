@@ -7,6 +7,8 @@ from evennia_boards.models import Subscription
 
 def unsubscribe(account, board):
     """Remove an account's enrollment for a native +bb/unsubscribe action."""
+    if account is None:
+        return False
     return delete_subscription(account.pk, board.pk)
 
 

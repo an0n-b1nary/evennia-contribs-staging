@@ -90,7 +90,9 @@ class FollowingSeams(EvenniaCommandTest):
             ("character", "Plot owner role", f"Plot #{plot.plot_number}: {plot.name}"),
         }
         actual = {
-            (scope, row["kind"], row["title"]) for scope, section in rows.items() for row in section
+            (scope, row["kind"], row["title"])
+            for scope in ("account", "character")
+            for row in rows[scope]
         }
         self.assertEqual(actual, expected)
         self.assertEqual(len([row for row in rows["character"] if row.get("reference")]), 4)

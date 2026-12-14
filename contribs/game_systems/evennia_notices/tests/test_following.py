@@ -79,6 +79,129 @@ class FollowingTests(EvenniaTest):
         with patch("evennia_notices.following._candidates", return_value=[candidate]):
             self.assertIsNone(stop_following(context, reference(candidate, context)))
 
+    def test_provider_failure_is_partial_and_stop_retries(self):
+        from unittest.mock import patch
+
+        from django.db import connections, transaction
+        from django.middleware.csrf import CsrfViewMiddleware
+
+        from evennia_notices.commands import CmdFollowing
+        from evennia_notices.following import (
+            _ACCOUNT_ONLY_PROVIDERS,
+            _PROVIDERS,
+            PARTIAL_RESULTS_MESSAGE,
+            FollowingCandidate,
+            collect_following,
+            register_provider,
+        )
+
+        state = {"failed": False, "removed": False}
+        flaky_slug = "test-flaky"
+        healthy_slug = "test-healthy"
+
+        def remove_flaky(_context):
+            state["removed"] = True
+            return True
+
+        flaky_row = FollowingCandidate(
+            flaky_slug,
+            "account",
+            "Test source",
+            "Flaky provider row",
+            self.account.pk,
+            (71,),
+            remove_flaky,
+        )
+        healthy_row = FollowingCandidate(
+            healthy_slug,
+            "account",
+            "Test source",
+            "Healthy provider row",
+            self.account.pk,
+            (72,),
+            lambda _context: True,
+        )
+
+        def flaky_provider(sender, provider=None, **kwargs):
+            if provider not in (None, flaky_slug):
+                return {}
+            if state["failed"]:
+                with transaction.atomic(using=using), connections[using].cursor() as cursor:
+                    cursor.execute("SELECT * FROM missing_following_provider_table")
+            return {flaky_slug: [] if state["removed"] else [flaky_row]}
+
+        def healthy_provider(sender, provider=None, **kwargs):
+            if provider not in (None, healthy_slug):
+                return {}
+            return {healthy_slug: [healthy_row]}
+
+        flaky_uid = "evennia_notices.tests.following_flaky"
+        healthy_uid = "evennia_notices.tests.following_healthy"
+        using = self.account._state.db
+        register_provider(flaky_slug, flaky_provider, flaky_uid)
+        register_provider(healthy_slug, healthy_provider, healthy_uid)
+        self.addCleanup(collect_following.disconnect, dispatch_uid=flaky_uid)
+        self.addCleanup(collect_following.disconnect, dispatch_uid=healthy_uid)
+        self.addCleanup(_PROVIDERS.discard, flaky_slug)
+        self.addCleanup(_PROVIDERS.discard, healthy_slug)
+        self.addCleanup(_ACCOUNT_ONLY_PROVIDERS.discard, flaky_slug)
+        self.addCleanup(_ACCOUNT_ONLY_PROVIDERS.discard, healthy_slug)
+
+        context = NoticeContext(self.account, self.char1)
+        initial = list_following(context)
+        flaky_token = next(
+            row["reference"] for row in initial["account"] if row["title"] == "Flaky provider row"
+        )
+        state["failed"] = True
+        partial = list_following(context)
+        self.assertTrue(partial["partial"])
+        self.assertIn("Healthy provider row", [row["title"] for row in partial["account"]])
+
+        factory = RequestFactory()
+        get = factory.get("/notices/following/")
+        get.user = self.account
+        get.session = import_module(settings.SESSION_ENGINE).SessionStore()
+        get.session["puppet"] = self.char1.pk
+        page = views.following(get).render()
+        self.assertContains(page, PARTIAL_RESULTS_MESSAGE)
+        self.assertContains(page, "Healthy provider row")
+        self.assertNotContains(page, "No character subscriptions.")
+
+        command = CmdFollowing()
+        command.caller = self.account
+        command.session = None
+        command.args = ""
+        command.switches = []
+        with patch.object(command, "msg") as output:
+            command.func()
+        self.assertIn(PARTIAL_RESULTS_MESSAGE, output.call_args.args[0])
+        self.assertIn("Healthy provider row", output.call_args.args[0])
+
+        response = CsrfViewMiddleware(lambda _request: page).process_response(get, page)
+        csrf = re.search(r'name="csrfmiddlewaretoken" value="([^"]+)"', response.content.decode())
+        self.assertIsNotNone(csrf)
+        post = factory.post(
+            "/notices/following/stop/",
+            {"reference": flaky_token, "csrfmiddlewaretoken": csrf.group(1)},
+        )
+        post.user = self.account
+        post.session = get.session
+        post.COOKIES[settings.CSRF_COOKIE_NAME] = response.cookies[settings.CSRF_COOKIE_NAME].value
+        self.assertEqual(views.stop_following(post).status_code, 503)
+
+        command = CmdFollowing()
+        command.caller = self.account
+        command.session = None
+        command.args = flaky_token
+        command.switches = ["stop"]
+        with patch.object(command, "msg") as output:
+            command.func()
+        self.assertIn("could not be stopped", output.call_args.args[0])
+
+        state["failed"] = False
+        self.assertEqual(views.stop_following(post).status_code, 302)
+        self.assertEqual(views.stop_following(post).status_code, 404)
+
     def test_session_account_alias_mismatch_rejects_listing_and_action(self):
 
         if not apps.is_installed("evennia_boards"):
@@ -103,7 +226,9 @@ class FollowingTests(EvenniaTest):
         rebound = NoticeContext(self.account, self.char1, session)
         self.assertFalse(account_authorized(rebound))
         self.assertFalse(character_authorized(rebound))
-        self.assertEqual(list_following(rebound), {"account": [], "character": []})
+        self.assertEqual(
+            list_following(rebound), {"account": [], "character": [], "partial": False}
+        )
         self.assertFalse(stop_following(rebound, token))
 
     def test_roster_discards_truthy_non_object_with_matching_pk(self):
@@ -349,6 +474,8 @@ class FollowingTests(EvenniaTest):
 
         board = Board.objects.create(name="Native router board")
         subscription = Subscription.objects.create(account=self.account, board=board)
+        self.assertFalse(unsubscribe(None, board))
+        self.assertTrue(Subscription.objects.filter(pk=subscription.pk).exists())
         read_account = copy.copy(self.account)
         read_account._state = copy.copy(self.account._state)
         read_account._state.db = "replica"

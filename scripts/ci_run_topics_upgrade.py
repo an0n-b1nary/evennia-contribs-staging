@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 from importlib.metadata import version
 from importlib.util import find_spec
 from pathlib import Path
@@ -19,6 +20,17 @@ from unittest.mock import patch
 from ci_install_contribs import pip_install_command
 from ci_run_notices_upgrade import ROOT, install
 from ci_run_plots_notices_upgrade import SESSIONS, _session, prior_history
+
+
+def checkout_distribution_version(distribution):
+    """Read a current contrib version from its checkout manifest, not site-packages."""
+    package = distribution.replace("-", "_")
+    manifest = ROOT / "contribs" / "game_systems" / package / "pyproject.toml"
+    with manifest.open("rb") as stream:
+        project = tomllib.load(stream)["project"]
+    if project.get("name") != distribution:
+        raise ValueError(f"{manifest} declares an unexpected distribution name")
+    return project["version"]
 
 
 def worker(game, phase):
@@ -129,8 +141,8 @@ def worker(game, phase):
         elif phase == "old-plots":
             assert version("evennia-plots") == "0.8.3"
         else:
-            assert version("evennia-notices") == "0.1.4"
-            assert version("evennia-plots") == "0.8.4"
+            assert version("evennia-notices") == checkout_distribution_version("evennia-notices")
+            assert version("evennia-plots") == checkout_distribution_version("evennia-plots")
         assert not any(
             occurrence in {event.event_id for event in item.events}
             for item in project(context, source="plots")
