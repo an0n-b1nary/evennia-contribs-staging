@@ -16,6 +16,10 @@ to acknowledge an alert, `+notices/clear <notice>` to dismiss it, and
 `+notices/history` for retained history. The website's **My Notices** has the
 same state. Opening a page does not mark it read; use **Mark read**.
 
+At login and when you start playing a character, a short digest counts unread
+notices by source and lists outstanding decisions separately, including offers
+you have already marked read. Use `+notices` for the notice details and actions.
+
 Reading an alert does not read a board post or conversation, accept an invitation,
 or resolve a decision. Only a currently outstanding sought lottery selection or
 waitlist offer prevents clearing. Follow its source instructions to confirm or

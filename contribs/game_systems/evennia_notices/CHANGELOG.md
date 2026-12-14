@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.6 — 2026-12-13
+
+- Summarize login and puppet activity with unread counts by source and a separate outstanding-decision count.
+
 ## 0.1.5 — 2026-12-13
 
 - Add the Following overview, exact source-owned stop actions, and reference-game web and command surfaces.

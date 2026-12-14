@@ -211,7 +211,10 @@ class BoardsActivityTests(EvenniaTest):
             session.get_puppet.return_value = self.char1
             SIGNAL_OBJECT_POST_PUPPET.send(sender=self.char1, session=session)
             self.assertEqual(session.msg.call_count, 1)
-            self.assertIn("Notices: 1 unread alerts", session.msg.call_args.args[0])
+            self.assertEqual(
+                session.msg.call_args.args[0],
+                "Notices: Boards 1 unread.\nUse +notices for details.",
+            )
             set_preference(self.context, "boards", "immediate")
             with self.captureOnCommitCallbacks(execute=True), transaction.atomic():
                 Post.create_post(self.board, None, "Private title", "Private prose")

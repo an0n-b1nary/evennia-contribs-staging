@@ -21,6 +21,7 @@ from evennia_links.notices import (
     ActorRef,
     Evaluation,
     NoticeContext,
+    RenderedNotice,
     RouteResult,
     StoredEvent,
     SubjectRef,
@@ -844,15 +845,36 @@ def summarize(context):
         )
     session = context.session
     seen = getattr(session, "_notice_summaries", {}) if session else {}
-    new = {k: tuple(sorted(v)) for k, v in portions.items() if tuple(sorted(v)) != seen.get(k)}
+    changed = {k for k, rows in portions.items() if tuple(sorted(rows)) != seen.get(k)}
     if session:
         session._notice_summaries = {k: tuple(sorted(v)) for k, v in portions.items()}
-    unread = len({r[4] for rows in new.values() for r in rows if not r[2]})
-    pending = sum(r[3] for rows in new.values() for r in rows)
+    unread_by_source = {}
+    labels = {}
+    pending = 0
+    for item in items:
+        if item.notice.recipient.identity not in changed:
+            continue
+        if item.unread:
+            source = item.notice.source
+            unread_by_source[source] = unread_by_source.get(source, 0) + 1
+            if source not in labels:
+                label = normalize_rendered(RenderedNotice(item.label)).text
+                label = " ".join(label.replace("|", " ").split())
+                labels[source] = label or source
+        pending += sum(bool(evaluation.outstanding) for evaluation in item.evaluations)
+    unread = sum(unread_by_source.values())
     if (unread or pending) and session:
-        session.msg(
-            f"Notices: {unread} unread alerts; {pending} outstanding decisions. Use +notices."
-        )
+        lines = []
+        if unread:
+            sources = ", ".join(
+                f"{labels[source]} {unread_by_source[source]} unread"
+                for source in sorted(unread_by_source)
+            )
+            lines.append(f"Notices: {sources}.")
+        if pending:
+            lines.append(f"Outstanding decisions: {pending}.")
+        lines.append("Use +notices for details.")
+        session.msg("\n".join(lines))
     return unread, pending
 
 
