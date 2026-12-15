@@ -288,7 +288,7 @@ class PlotDetailView(DetailView):
             list(reversed(visible_staff_log(thread, character, limit=10))) if manages else []
         )
 
-        from evennia_plots.follows import subscriptions
+        from evennia_plots.follows import can_view_scope, mute_page_state, subscriptions
 
         if viewer is not None:
             own_follows = subscriptions(viewer, plot=thread)
@@ -300,8 +300,15 @@ class PlotDetailView(DetailView):
             detail_by_thread = {
                 row.story_thread_id: row for row in own_follows if row.story_thread_id
             }
+            eligible_mutes, mute_states = mute_page_state(viewer, thread, story_threads)
             for story_thread in story_threads:
-                story_thread.my_follow = detail_by_thread.get(story_thread.pk)
+                visible_to_viewer = can_view_scope(thread, story_thread, viewer)
+                story_thread.follow_status_visible = visible_to_viewer
+                story_thread.my_follow = (
+                    detail_by_thread.get(story_thread.pk) if visible_to_viewer else None
+                )
+                story_thread.thread_mute_eligible = story_thread.pk in eligible_mutes
+                story_thread.thread_mute_status = mute_states.get(story_thread.pk)
 
         context["is_staff"] = staff
         context["character_id"] = character_id

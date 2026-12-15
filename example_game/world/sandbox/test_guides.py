@@ -60,6 +60,7 @@ class TestGuidesInTheSandbox(EvenniaTest):
             ("/guide/", "Start here"),
             ("/guide/start-here/", "One game, every contrib"),
             ("/guide/economy/", "Both sides or neither"),
+            ("/guide/plots/", "+plot/mute #12.3"),
             ("/guide/principles/", "Penalize, don&#x27;t forbid"),
             ("/guide/glossary/", "The unit of money"),
         ):

@@ -48,6 +48,7 @@ from time import sleep
 from django.core.exceptions import PermissionDenied
 from django.core.validators import MinValueValidator
 from django.db import DEFAULT_DB_ALIAS, OperationalError, connections, models, router, transaction
+from django.db.migrations.recorder import MigrationRecorder
 from django.db.models import F, Max, Q
 from django.utils import timezone
 
@@ -94,6 +95,31 @@ def with_plot_writers(plot_ids, write, *, using=None):
             ):
                 raise
             sleep(0.025 * (attempt + 1))
+
+
+def _story_thread_mute_schema_ready(using):
+    """Check mute storage on an explicit alias without relying on model routing."""
+    connection = connections[using]
+    key = ("evennia_plots", "0009_storythreadmute")
+    cache = getattr(connection, "_plots_mute_schema_checked", {})
+    connection.ensure_connection()
+    if cache.get(key) is connection.connection:
+        return True
+    if key not in MigrationRecorder(connection).applied_migrations():
+        return False
+    if StoryThreadMute._meta.db_table not in connection.introspection.table_names():
+        raise RuntimeError("evennia_plots mute migration is applied but mute storage is missing")
+    connection._plots_mute_schema_checked = {**cache, key: connection.connection}
+    return True
+
+
+def _cascade_story_thread_mutes(collector, field, sub_objs, using):
+    """Cascade mutes only when their additive migration exists on this DB."""
+    if router.allow_migrate_model(using, field.model) and _story_thread_mute_schema_ready(using):
+        models.CASCADE(collector, field, sub_objs, using)
+
+
+_cascade_story_thread_mutes.lazy_sub_objs = True
 
 
 # ---------------------------------------------------------------------------
@@ -845,7 +871,7 @@ class PlotThread(models.Model):
             privacy: New privacy value, or None to leave unchanged.
             thread_policy: New thread policy, or None to leave unchanged.
         """
-        from evennia_plots.follows import reconcile
+        from evennia_plots.follows import reconcile, reconcile_mutes
 
         changes = {
             field: value
@@ -862,12 +888,14 @@ class PlotThread(models.Model):
             if authorize is not None:
                 authorize(current)
             old_privacy = current.privacy
+            if "privacy" in changes:
+                reconcile_mutes(current, using=current._state.db)
             for field, value in changes.items():
                 setattr(current, field, value)
             if changes:
                 current.save(update_fields=list(changes))
             if old_privacy != current.privacy:
-                reconcile(current)
+                reconcile(current, using=current._state.db)
             for field in changes:
                 setattr(self, field, getattr(current, field))
             plot_signals.plot_thread_edited.send(sender=type(self), thread=self, editor=editor)
@@ -1796,6 +1824,24 @@ class PlotFollow(models.Model):
                 condition=Q(story_thread__isnull=False),
                 name="plots_unique_story_follow",
             ),
+        ]
+
+
+class StoryThreadMute(models.Model):
+    """A private, per-character mute for inherited activity on one story thread."""
+
+    character = models.ForeignKey(
+        "objects.ObjectDB", on_delete=_cascade_story_thread_mutes, related_name="+"
+    )
+    thread = models.ForeignKey(
+        StoryThread, on_delete=_cascade_story_thread_mutes, related_name="thread_mutes"
+    )
+
+    class Meta:
+        constraints = [  # noqa: RUF012
+            models.UniqueConstraint(
+                fields=("character", "thread"), name="plots_unique_story_thread_mute"
+            )
         ]
 
 

@@ -106,13 +106,7 @@
     <strong>{{ st.ref }}</strong> {{ st.title }}
     {% if st.is_held %}<span class="badge badge-warning text-dark">Held</span>{% endif %}
     {% if st.status == "requested" %}<span class="badge badge-info">Requested by {{ st.created_by_name|default:"Unattributed" }}</span>{% endif %}
-    {% if follow_viewer %}
-      {% if st.my_follow %}
-        <div class="small">You follow this thread.{% if st.my_follow.detail %} {{ st.my_follow.detail }}{% endif %} Use <code>+plot/unfollow {{ st.ref }}</code> in game to stop.</div>
-      {% else %}
-        <div class="small">In game, use <code>+plot/follow {{ st.ref }}</code> to follow this thread privately.</div>
-      {% endif %}
-    {% endif %}
+    {% include "evennia_plots/_thread_personal_status.html" %}
     {% if st.detail %}<div class="small text-muted">{{ st.detail }}</div>{% endif %}
     {% if st.leads %}<div class="small">Led by {{ st.leads|join:", " }}</div>{% endif %}
     {% if st.interested_count %}<div class="small text-muted">{{ st.interested_count }} interested</div>{% endif %}
@@ -132,6 +126,7 @@
     <strong>{{ st.ref }}</strong> {{ st.title }}
     <span class="badge badge-secondary">{{ st.get_status_display }}</span>
     {% if st.is_held %}<span class="badge badge-warning text-dark">Held</span>{% endif %}
+    {% include "evennia_plots/_thread_personal_status.html" %}
     {% if st.status == "resolved" and st.resolution %}<div class="small evennia-plots-pre-wrap">{{ st.resolution }}</div>{% endif %}
     {% if st.status == "declined" and st.decline_reason %}<div class="small text-muted">{{ st.decline_reason }}</div>{% endif %}
     {% if st.carry_destination %}<div class="small">Carried to {% if st.carry_destination.plot.privacy != "private" %}<a href="{% url 'evennia_plots:plot-detail' st.carry_destination.plot.pk %}#threads">{{ st.carry_destination.ref }}</a>{% else %}{{ st.carry_destination.ref }}{% endif %}</div>{% endif %}

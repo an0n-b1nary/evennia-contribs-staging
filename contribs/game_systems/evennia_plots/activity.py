@@ -11,8 +11,15 @@ from django.db.models import Q
 
 from evennia_links.topics import backend, native_stage
 
-from .follows import can_view_scope
-from .models import PlotActivity, PlotFollow, PlotNoticeReceipt, PlotOwner, PlotUpdate
+from .follows import _characters_on_alias, can_view_scope, mute_storage_ready
+from .models import (
+    PlotActivity,
+    PlotFollow,
+    PlotNoticeReceipt,
+    PlotOwner,
+    PlotUpdate,
+    StoryThreadMute,
+)
 
 Kind = PlotActivity.Kind
 _suppressed = ContextVar("plots_follow_activity_fixture_suppression", default=False)
@@ -78,38 +85,74 @@ def occurrence(kind, plot, actor, *, thread=None, subject_id=None, subject_app="
 def _audiences(items, subjects, using):
     plots = {item.plot_id: item.plot for item in items}
     scopes = {item.thread_id for item in items if item.thread_id}
-    owners = defaultdict(dict)
-    for owner in (
+    owner_rows = list(
         PlotOwner.objects.using(using)
         .filter(plot_id__in=plots, character__isnull=False)
-        .select_related("character")
-    ):
-        owners[owner.plot_id][owner.character_id] = owner.character
-    followers = defaultdict(dict)
-    denied = []
-    for follow in (
+        .values_list("plot_id", "character_id")
+    )
+    follow_rows = list(
         PlotFollow.objects.using(using)
         .filter(plot_id__in=plots)
         .filter(Q(story_thread__isnull=True) | Q(story_thread_id__in=scopes))
-        .select_related("character", "story_thread__plot")
-    ):
-        if can_view_scope(plots[follow.plot_id], follow.story_thread, follow.character):
-            followers[(follow.plot_id, follow.story_thread_id)][follow.character_id] = (
-                follow.character
-            )
+        .select_related("story_thread__plot")
+    )
+    mute_rows = []
+    if mute_storage_ready(using, instance=items[0].plot):
+        mute_rows = list(
+            StoryThreadMute.objects.using(using)
+            .filter(thread__plot_id__in=plots)
+            .select_related("thread__plot")
+        )
+    characters = _characters_on_alias(
+        {character_id for _, character_id in owner_rows}
+        | {follow.character_id for follow in follow_rows}
+        | {saved.character_id for saved in mute_rows},
+        using,
+    )
+    owners = defaultdict(dict)
+    for plot_id, character_id in owner_rows:
+        character = characters.get(character_id)
+        if character is not None:
+            owners[plot_id][character_id] = character
+    followers = defaultdict(dict)
+    denied = []
+    for follow in follow_rows:
+        character = characters.get(follow.character_id)
+        if character is None:
+            continue
+        if can_view_scope(plots[follow.plot_id], follow.story_thread, character):
+            followers[(follow.plot_id, follow.story_thread_id)][follow.character_id] = character
         else:
             denied.append(follow.pk)
     if denied:
         PlotFollow.objects.using(using).filter(pk__in=denied).delete()
+    mutes = defaultdict(set)
+    if mute_rows:
+        stale_mutes = []
+        for saved in mute_rows:
+            plot = plots[saved.thread.plot_id]
+            saved.thread.plot = plot
+            inherited = owners[saved.thread.plot_id] | followers[(saved.thread.plot_id, None)]
+            character = characters.get(saved.character_id)
+            if character is None:
+                continue
+            if can_view_scope(plot, saved.thread, character) and saved.character_id in inherited:
+                mutes[(saved.thread.plot_id, saved.thread_id)].add(saved.character_id)
+            else:
+                stale_mutes.append(saved.pk)
+        if stale_mutes:
+            StoryThreadMute.objects.using(using).filter(pk__in=stale_mutes).delete()
     for item in items:
-        candidates = owners[item.plot_id] | followers[(item.plot_id, None)]
+        inherited = owners[item.plot_id] | followers[(item.plot_id, None)]
         if item.thread_id:
-            candidates.update(followers[(item.plot_id, item.thread_id)])
+            for character_id in mutes[(item.plot_id, item.thread_id)]:
+                inherited.pop(character_id, None)
+            inherited.update(followers[(item.plot_id, item.thread_id)])
         yield (
             item,
             [
                 character
-                for character in candidates.values()
+                for character in inherited.values()
                 if is_visible(item, character, subjects=subjects)
             ],
         )

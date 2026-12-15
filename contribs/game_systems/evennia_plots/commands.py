@@ -29,6 +29,7 @@ absolute URLs for MXP telnet clients.
 """
 
 import difflib
+import re
 from decimal import Decimal, InvalidOperation
 
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
@@ -383,6 +384,38 @@ def _resolve_plot_scope(arg, caller):
     return plot, None, error
 
 
+def _exact_story_thread_numbers(reference):
+    """Parse one entire positive ``#N.M`` address without unbounded integers."""
+    if len(reference) > 64:
+        return None
+    match = re.fullmatch(r"#([0-9]+)\.([0-9]+)", reference)
+    if match is None:
+        return None
+    plot_text, thread_text = (part.lstrip("0") for part in match.groups())
+    if not plot_text or not thread_text:
+        return None
+    if len(plot_text) > 10 or len(thread_text) > 5:
+        return None
+    plot_number, thread_number = int(plot_text), int(thread_text)
+    if plot_number > 2_147_483_647 or thread_number > 32_767:
+        return None
+    return plot_number, thread_number
+
+
+def _same_db_identity(left, right):
+    """Compare model identity without treating same-PK objects on other DBs as equal."""
+    if left is None or right is None or not getattr(left, "pk", None):
+        return False
+    left_meta, right_meta = getattr(left, "_meta", None), getattr(right, "_meta", None)
+    if left_meta is None or right_meta is None:
+        return False
+    return (
+        left_meta.concrete_model is right_meta.concrete_model
+        and left.pk == right.pk
+        and left._state.db == right._state.db
+    )
+
+
 def _thread_line(thread, screenreader=False, *, viewer=None):
     """One line describing a thread for +plot <#N>."""
     from evennia_plots.models import StoryThread
@@ -617,7 +650,9 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         +plot/threads <#N>=<policy>        Set owners, request or open thread policy
         +plot/follow <#N|#N.M>[=<detail>]  Follow privately for updates
         +plot/unfollow <#N|#N.M>          Stop following
-        +plot/mine                       Show your follows, ownership, leads and interests
+        +plot/mute #N.M                   Mute inherited activity for one story thread
+        +plot/unmute #N.M                 Restore inherited activity for one story thread
+        +plot/mine                        Show your follows, mutes, ownership and interests
         +plot/scene <#N|#N.M>=<scene#>     Link a scene to this plot
         +plot/post <#N|#N.M>=<board>/<post>  Link a board post
         +plot/event <#N|#N.M>=<event#>     Link a calendar event
@@ -634,7 +669,8 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
     Concluding a plot awards up to 5 bonus XP to all participants. Threads are
     a tool for running a plot together; they never affect XP. A held thread is
     one whose answer the owners already know; its sealed answer stays sealed
-    until an owner reveals it.
+    until an owner reveals it. Mutes apply to future inherited routine activity.
+    An explicit thread follow overrides its saved mute.
     """
 
     key = "+plot"
@@ -662,6 +698,8 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         "unowner",
         "follow",
         "unfollow",
+        "mute",
+        "unmute",
         "mine",
         "scene",
         "post",
@@ -804,6 +842,9 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
                 caller.msg("Usage: |w+plot/unfollow <#N|#N.M>|n")
                 return
             return self._do_unfollow(lhs or args)
+
+        if "mute" in sw or "unmute" in sw:
+            return self._do_mute(args, mute="mute" in sw)
 
         if "mine" in sw:
             return self._do_mine()
@@ -1123,7 +1164,7 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             if not _can_edit_thread(thread, caller):
                 caller.msg("Only the plot's owners (or staff) can change privacy.")
                 return
-            from evennia_plots.follows import reconcile
+            from evennia_plots.follows import reconcile, reconcile_mutes
             from evennia_plots.models import with_topic_plot_writer
 
             mapping = {
@@ -1140,9 +1181,10 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             def write(current):
                 if not current.can_manage(caller):
                     raise PermissionDenied
+                reconcile_mutes(current, using=current._state.db)
                 current.privacy = choice
                 current.save(update_fields=["privacy"])
-                reconcile(current)
+                reconcile(current, using=current._state.db)
                 return current.get_privacy_display()
 
             try:
@@ -1199,28 +1241,148 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         }
         self.caller.msg(messages[result])
 
+    def _origin_authorized(self):
+        """Authorize this character and, when present, its exact originating session."""
+        from evennia.objects.models import ObjectDB
+
+        caller = self.caller
+        if not isinstance(caller, ObjectDB) or not caller.pk:
+            return False
+        session = getattr(self, "session", None)
+        if session is None:
+            return True
+        try:
+            puppet = session.get_puppet()
+            account = session.get_account()
+        except Exception:
+            return False
+        return _same_db_identity(caller, puppet) and _same_db_identity(
+            getattr(caller, "account", None), account
+        )
+
+    def _private_reply(self, text):
+        """Send private preference output only to the exact command session."""
+        session = getattr(self, "session", None)
+        if session is None:
+            self.caller.msg(text)
+        elif not self._origin_authorized():
+            self.msg(
+                "Use this command from the character controlled by this session.",
+                session=session,
+            )
+        else:
+            self.msg(text, session=session)
+
+    def _do_mute(self, reference, *, mute):
+        from django.db import router
+        from evennia.objects.models import ObjectDB
+
+        from evennia_plots.follows import change_mute, mute_storage_ready
+        from evennia_plots.models import PlotThread
+
+        usage = "Usage: +plot/mute #N.M" if mute else "Usage: +plot/unmute #N.M"
+        if getattr(self, "rhs", None) is not None:
+            self._private_reply(f"{usage} (do not use = with this command).")
+            return
+        parsed = _exact_story_thread_numbers(reference)
+        if parsed is None:
+            self._private_reply(usage)
+            return
+        if not self._origin_authorized():
+            self._private_reply("Use this command from the character controlled by this session.")
+            return
+        plot_number, thread_number = parsed
+        using = router.db_for_read(PlotThread, instance=self.caller)
+        if (
+            router.db_for_write(PlotThread, instance=self.caller) != using
+            or router.db_for_read(ObjectDB, instance=self.caller) != using
+            or router.db_for_write(ObjectDB, instance=self.caller) != using
+            or not mute_storage_ready(using, instance=self.caller)
+        ):
+            result = "unavailable"
+        else:
+            plot = PlotThread.objects.using(using).filter(plot_number=plot_number).first()
+            if plot is None:
+                result = "not_found"
+            else:
+                authorize = (
+                    self._origin_authorized if getattr(self, "session", None) is not None else None
+                )
+                result = change_mute(
+                    plot,
+                    self.caller,
+                    thread_number,
+                    mute=mute,
+                    authorize=authorize,
+                )
+        if result == "not_found":
+            message = "No such thread, or you cannot view it."
+        elif result == "unavailable":
+            message = "Thread mutes are unavailable on this database until Plots migration 0009 is applied."
+        elif result == "unauthorized":
+            message = "Use this command from the character controlled by this session."
+        elif result == "follow_parent":
+            if mute:
+                message = f"Follow the parent plot with +plot/follow #{plot_number} before muting this thread."
+            else:
+                message = "Follow the parent plot to manage this thread mute."
+        elif result == "muted":
+            message = f"Saved a mute for inherited activity on #{plot_number}.{thread_number}."
+        elif result == "already_muted":
+            message = (
+                f"The inherited activity mute for #{plot_number}.{thread_number} is already saved."
+            )
+        elif result == "unmuted":
+            message = (
+                f"Removed the saved mute for #{plot_number}.{thread_number}. "
+                "New activity can reach you. Missed activity is not replayed."
+            )
+        else:
+            message = f"No saved mute for #{plot_number}.{thread_number}."
+        self._private_reply(message)
+
     def _do_mine(self):
+        from django.db import router
+        from evennia.objects.models import ObjectDB
+
         from evennia_plots.follows import interests, subscriptions
         from evennia_plots.models import PlotThread
 
         character = self.caller
+        if not self._origin_authorized():
+            self._private_reply("Use +plot/mine from the character controlled by this session.")
+            return
+        using = character._state.db or router.db_for_read(ObjectDB, instance=character)
         groups = {
             "Explicit follows": [],
             "Owned plots": [],
             "Thread leads": [],
             "Thread interests": [],
         }
-        for row in subscriptions(character):
+        for row in subscriptions(character, using=using):
             scope = row.story_thread
             label = f"{scope.ref}: {scope.title}" if scope else str(row.plot)
             groups["Explicit follows"].append(f"{label} — {row.detail}" if row.detail else label)
+        from evennia_plots.follows import mute_listing
+
+        mute_rows = mute_listing(character, using=using)
+        if mute_rows is not None:
+            groups["Thread mutes"] = [
+                f"{reference}: {title} — "
+                + (
+                    "saved, overridden by an explicit thread follow"
+                    if state == "overridden"
+                    else "active"
+                )
+                for reference, title, state in mute_rows
+            ]
         groups["Owned plots"] = [
             str(plot)
-            for plot in PlotThread.objects.filter(owners__character=character).order_by(
-                "plot_number"
-            )
+            for plot in PlotThread.objects.using(using)
+            .filter(owners__character_id=character.pk)
+            .order_by("plot_number")
         ]
-        for role in interests(character):
+        for role in interests(character, using=using):
             title = "Thread leads" if role.is_lead else "Thread interests"
             groups[title].append(f"{role.thread.ref}: {role.thread.title}")
         lines = ["Your plots and threads"]
@@ -1228,7 +1390,9 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             lines.extend((title, *(items or ["None."])))
         lines.append("Use +plot/unfollow #N or +plot/unfollow #N.M to remove an explicit follow.")
         lines.append("You follow owned plots automatically while you own them.")
-        character.msg("\n".join(lines))
+        if mute_rows is not None:
+            lines.append("Use +plot/mute #N.M or +plot/unmute #N.M to manage a thread mute.")
+        self._private_reply("\n".join(lines))
 
     def _do_link_scene(self, thread_arg, scene_arg):
         caller = self.caller

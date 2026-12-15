@@ -1,0 +1,21 @@
+{% if follow_viewer and st.follow_status_visible %}
+<div class="small">
+  {% if st.my_follow %}
+    You follow this thread.{% if st.my_follow.detail %} {{ st.my_follow.detail }}{% endif %}
+    Use <code>+plot/unfollow {{ st.ref }}</code> in game to stop.
+  {% else %}
+    In game, use <code>+plot/follow {{ st.ref }}</code> to follow this thread privately.
+  {% endif %}
+  {% if st.thread_mute_eligible %}
+    {% if st.thread_mute_status == "active" %}
+    The mute is active for inherited routine activity. Use <code>+plot/unmute {{ st.ref }}</code> to remove it. Skipped activity is not replayed.
+    {% elif st.thread_mute_status == "overridden" %}
+    Your saved mute is overridden by this explicit thread follow, which remains effective. Use <code>+plot/unmute {{ st.ref }}</code> to remove the saved mute.
+    {% elif st.my_follow %}
+    An explicit thread follow overrides a mute. Use <code>+plot/mute {{ st.ref }}</code> to save one, then <code>+plot/unfollow {{ st.ref }}</code> if you want it to take effect.
+    {% else %}
+    Use <code>+plot/mute {{ st.ref }}</code> to mute future inherited routine activity.
+    {% endif %}
+  {% endif %}
+</div>
+{% endif %}

@@ -124,8 +124,17 @@ class TopicRoutingTests(EvenniaCommandTestMixin, EvenniaTest):
 
     def test_preference_matrix_selects_one_native_group(self):
         self.require("plots", "scenes")
+        from evennia_plots import threads
         from evennia_plots.follows import change_follow as follow_plot
-        from evennia_plots.models import PlotTag, PlotThread, ScenePlotLink
+        from evennia_plots.follows import change_mute
+        from evennia_plots.models import (
+            PlotActivity,
+            PlotNoticeReceipt,
+            PlotTag,
+            PlotThread,
+            ScenePlotLink,
+            StorySceneLink,
+        )
         from evennia_scenes.models import Scene
 
         tag = PlotTag.objects.create(name="Summer", is_major=True)
@@ -156,6 +165,41 @@ class TopicRoutingTests(EvenniaCommandTestMixin, EvenniaTest):
                     sum(bool(side) for side in (receipt.plots_id, receipt.topics_id)),
                     int(expected is not None),
                 )
+
+        story = threads.add_thread(plot, self.char2, "Muted scoped link")
+        self.assertEqual(change_mute(plot, self.char1, story.number), "muted")
+        set_preference(self.context, "plots", "summary")
+        set_preference(self.context, "topics", "immediate")
+        scene = Scene.objects.create(title="Muted overlap scene", creator=self.char2)
+
+        ScenePlotLink.create_link(scene, plot, linked_by=self.char2, story_thread=story)
+        scoped = StorySceneLink.objects.get(scene_id=scene.pk, story_thread=story)
+        scoped_activity = PlotActivity.objects.get(subject_id=scoped.pk, thread=story)
+        self.assertFalse(
+            PlotNoticeReceipt.objects.filter(
+                character=self.char1,
+                thread=story,
+                activity__kind=PlotActivity.Kind.SCENE,
+            ).exists()
+        )
+        drain(self.char1)
+        self.assertFalse(
+            TopicOccurrenceReceipt.objects.filter(
+                occurrence=f"plot-follow-{scoped_activity.pk}"
+            ).exists()
+        )
+
+        whole, _ = ScenePlotLink.create_link(scene, plot, linked_by=self.char2)
+        whole_activity = PlotActivity.objects.get(subject_id=whole.pk, thread__isnull=True)
+        drain(self.char1)
+        occurrence = TopicOccurrenceReceipt.objects.get(
+            occurrence=f"plot-follow-{whole_activity.pk}"
+        )
+        self.assertEqual(occurrence.grants.get(str(self.account.pk)), "topics")
+        self.assertEqual(sum(bool(side) for side in (occurrence.plots_id, occurrence.topics_id)), 1)
+        self.assertTrue(
+            PlotNoticeReceipt.objects.filter(activity=whole_activity, character=self.char1).exists()
+        )
 
     def test_stage_rollback_removes_outbox(self):
         self.require("calendar")

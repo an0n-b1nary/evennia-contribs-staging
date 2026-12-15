@@ -2,9 +2,10 @@
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
 from django.contrib import admin
 from django.contrib.admin.utils import unquote
+from django.db import router
 
 from evennia_links.topic_writers import TopicWriterAdmin
-from evennia_plots.follows import reconcile
+from evennia_plots.follows import reconcile, reconcile_mutes
 from evennia_plots.models import (
     PlotArc,
     PlotBoardLink,
@@ -105,13 +106,30 @@ class PlotWriterAdmin(admin.ModelAdmin):
         if obj is None:
             return render(request, object_id, form_url, extra_context)
         plot_id = obj.pk if isinstance(obj, PlotThread) else obj.plot_id
+        using = router.db_for_write(PlotThread, instance=obj)
 
         def write(plot):
+            request._plots_locked_plot_id = plot.pk
             response = render(request, object_id, form_url, extra_context)
-            reconcile(plot if isinstance(obj, StoryThread) else PlotThread.objects.get(pk=plot.pk))
+            final_plot = PlotThread.objects.using(using).get(pk=plot.pk)
+            reconcile(
+                final_plot,
+                using=using,
+                include_mutes=getattr(request, "_plots_mute_save_validated", False),
+            )
             return response
 
-        return with_plot_writer(plot_id, write)
+        return with_plot_writer(plot_id, write, using=using)
+
+    def save_model(self, request, obj, form, change):
+        """Prune stale mutes only after all admin forms validated, before a grant."""
+        plot_id = getattr(request, "_plots_locked_plot_id", None)
+        if plot_id is not None:
+            using = router.db_for_write(PlotThread, instance=obj)
+            plot = PlotThread.objects.using(using).get(pk=plot_id)
+            reconcile_mutes(plot, using=using)
+            request._plots_mute_save_validated = True
+        super().save_model(request, obj, form, change)
 
 
 @admin.register(PlotThread)

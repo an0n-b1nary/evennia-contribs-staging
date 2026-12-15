@@ -12,8 +12,8 @@ from evennia.utils.create import create_object
 from evennia.utils.test_resources import EvenniaTest
 
 from . import threads
-from .follows import change_follow
-from .models import PlotActivity, PlotFollow, PlotThread, StoryThread
+from .follows import change_follow, change_mute
+from .models import PlotActivity, PlotFollow, PlotThread, StoryThread, StoryThreadMute
 
 urlpatterns = [path("admin/", admin.site.urls)]
 
@@ -45,6 +45,16 @@ class FollowAdminTests(EvenniaTest):
         self.factory = RequestFactory()
 
     def _change(self, obj, changes):
+        result = self._post(obj, changes)
+        if result.status_code != 302:
+            self.fail(
+                str(result.context_data["adminform"].form.errors)
+                + str(
+                    [item.formset.errors for item in result.context_data["inline_admin_formsets"]]
+                )
+            )
+
+    def _post(self, obj, changes):
         model = obj._meta.model
         view = admin.site._registry[model]
         uri = f"/admin/{model._meta.app_label}/{model._meta.model_name}/{obj.pk}/change/"
@@ -63,14 +73,7 @@ class FollowAdminTests(EvenniaTest):
         request.user = self.account
         request._dont_enforce_csrf_checks = True
         with patch.object(view, "message_user"):
-            result = view.changeform_view(request, str(obj.pk))
-        if result.status_code != 302:
-            self.fail(
-                str(result.context_data["adminform"].form.errors)
-                + str(
-                    [item.formset.errors for item in result.context_data["inline_admin_formsets"]]
-                )
-            )
+            return view.changeform_view(request, str(obj.pk))
 
     def test_admin_story_visibility_round_trip_prunes_lost_follows(self):
         plot = PlotThread.create_thread("Story administration", self.char1)
@@ -110,3 +113,31 @@ class FollowAdminTests(EvenniaTest):
         self.assertTrue(plot.is_owner(replacement))
         self.assertFalse(PlotFollow.objects.filter(plot=plot).exists())
         self.assertEqual(PlotActivity.objects.count(), before)
+
+    def test_admin_privacy_restore_prunes_a_stale_mute_before_access_returns(self):
+        plot = PlotThread.create_thread("Mute administration", self.char1)
+        plot.activate()
+        story = threads.add_thread(plot, self.char1, "Muted story")
+        change_follow(plot, self.char2)
+        self.assertEqual(change_mute(plot, self.char2, story.number), "muted")
+        PlotThread.objects.filter(pk=plot.pk).update(privacy=PlotThread.Privacy.PRIVATE)
+        plot.refresh_from_db()
+
+        self._change(plot, {"privacy": PlotThread.Privacy.PUBLIC})
+        self.assertTrue(PlotFollow.objects.filter(plot=plot, character=self.char2).exists())
+        self.assertFalse(
+            StoryThreadMute.objects.filter(thread=story, character=self.char2).exists()
+        )
+
+    def test_invalid_admin_form_does_not_add_mute_cleanup_side_effects(self):
+        plot = PlotThread.create_thread("Invalid mute administration", self.char1)
+        plot.activate()
+        story = threads.add_thread(plot, self.char1, "Muted story")
+        change_follow(plot, self.char2)
+        change_mute(plot, self.char2, story.number)
+        PlotThread.objects.filter(pk=plot.pk).update(privacy=PlotThread.Privacy.PRIVATE)
+        plot.refresh_from_db()
+
+        response = self._post(plot, {"privacy": "invalid"})
+        self.assertNotEqual(response.status_code, 302)
+        self.assertTrue(StoryThreadMute.objects.filter(thread=story, character=self.char2).exists())
