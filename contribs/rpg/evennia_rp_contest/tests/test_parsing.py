@@ -5,7 +5,14 @@
 from django.test import SimpleTestCase, override_settings
 
 from evennia_rp_contest.difficulty import resolve_difficulty
-from evennia_rp_contest.parsing import ContestError, find_tag, parse_challenge, parse_test
+from evennia_rp_contest.parsing import (
+    ContestError,
+    find_tag,
+    parse_challenge,
+    parse_contest,
+    parse_contest_answer,
+    parse_test,
+)
 from evennia_rp_rules.testing import RulesetTestMixin, fresh_test_ruleset
 
 
@@ -14,6 +21,19 @@ class ParsingTests(RulesetTestMixin, SimpleTestCase):
         req = parse_test(" #2=str/clim # a {brace} $You() |r~more=still ")
         self.assertEqual((req.stat, req.tag, req.challenge_number), ("brawn", "climbing", 2))
         self.assertEqual(req.comment, "a {brace} $You() |r~more=still")
+
+    def test_opposed_invite_and_answer_parse_distinct_approaches(self):
+        invitation = parse_contest("Char Two=brawn/clim # steady # pull")
+        answer = parse_contest_answer("#12=brains/fire # careful = counter")
+        self.assertEqual(
+            (invitation.target, invitation.stat, invitation.tag), ("Char Two", "brawn", "climbing")
+        )
+        self.assertEqual(invitation.comment, "steady # pull")
+        self.assertEqual((answer.number, answer.stat, answer.tag), (12, "brains", "fire"))
+        self.assertEqual(answer.comment, "careful = counter")
+        for text in ("=brawn", "Char=brawn=brains", "Char=", "Char=brawn~old"):
+            with self.subTest(text=text), self.assertRaises(ContestError):
+                parse_contest(text)
 
     def test_optional_tag_and_suggestion(self):
         self.assertIsNone(parse_test("brains").tag)

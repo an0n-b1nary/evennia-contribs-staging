@@ -1,6 +1,7 @@
 """Fixed projections of fixture state; no query or mutation interface."""
 
 from django.conf import settings
+from django.db.models import Q
 from evennia.accounts.models import AccountDB
 
 from evennia_building.models import BuildProject, BuildSubmission, Property
@@ -39,6 +40,40 @@ from evennia_xp.models import CharacterXP, XPLog, XPSpend
 
 def rows(query, *fields):
     return list(query.order_by("pk").values(*fields))
+
+
+def check_rows(ids):
+    """Project checks involving a fixture actor on either side, once each."""
+    return rows(
+        CheckRecord.objects.filter(Q(character_id__in=ids) | Q(opponent_id__in=ids)).distinct(),
+        "id",
+        "record_type",
+        "character_id",
+        "actor_name",
+        "actor_controller_id",
+        "actor_controller_name",
+        "opponent_id",
+        "opponent_name",
+        "opponent_stat",
+        "opponent_tag",
+        "opponent_rating_display",
+        "opponent_comment",
+        "opponent_controller_id",
+        "opponent_controller_name",
+        "challenge_id",
+        "scene_id",
+        "stat",
+        "tag",
+        "rating_display",
+        "difficulty",
+        "outcome_key",
+        "alternative",
+        "attempt_no",
+        "voided_at",
+        "opposed_invitation_id",
+        "detail",
+        "comment",
+    )
 
 
 def snapshot():
@@ -314,23 +349,7 @@ def snapshot():
             "difficulty",
             "once",
         ),
-        "checks": rows(
-            CheckRecord.objects.filter(character_id__in=ids),
-            "id",
-            "character_id",
-            "challenge_id",
-            "scene_id",
-            "stat",
-            "tag",
-            "rating_display",
-            "difficulty",
-            "outcome_key",
-            "alternative",
-            "attempt_no",
-            "voided_at",
-            "detail",
-            "comment",
-        ),
+        "checks": check_rows(ids),
         "scenes": rows(Scene.objects.filter(room_id__in=room_ids), "id", "status"),
         "logs": rows(
             LogEntry.objects.filter(scene__room_id__in=room_ids),

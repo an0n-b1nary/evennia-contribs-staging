@@ -490,7 +490,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: >-
           python scripts/ci_profile.py --
-          python scripts/ci_run_rp_contest_tests.py {game}
+          python scripts/ci_run_rp_contest_tests.py {game} --serial-races
       - name: no-scenes
         if: ${{ !cancelled() }}
         run: >-
@@ -506,11 +506,21 @@ jobs:
         run: >-
           python scripts/ci_profile.py --exclude evennia-rp-chargen --exclude evennia-rp-equipment --
           python scripts/ci_run_rp_contest_tests.py {game} --absent evennia_rp_chargen
+      - name: no-npcs
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py --exclude evennia-npcs --
+          python scripts/ci_run_rp_contest_tests.py {game} --absent evennia_npcs
+      - name: no-social
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py --exclude evennia-social --
+          python scripts/ci_run_rp_contest_tests.py {game} --absent evennia_social
       - name: kernel-only
         if: ${{ !cancelled() }}
         run: >-
-          python scripts/ci_profile.py --exclude evennia-scenes --exclude evennia-rptracker --exclude evennia-rp-chargen --exclude evennia-rp-equipment --
-          python scripts/ci_run_rp_contest_tests.py {game} --absent evennia_scenes --absent evennia_rptracker --absent evennia_rp_chargen
+          python scripts/ci_profile.py --exclude evennia-scenes --exclude evennia-rptracker --exclude evennia-rp-chargen --exclude evennia-rp-equipment --exclude evennia-npcs --exclude evennia-social --
+          python scripts/ci_run_rp_contest_tests.py {game} --absent evennia_scenes --absent evennia_rptracker --absent evennia_rp_chargen --absent evennia_npcs --absent evennia_social
 
   sandbox:
     needs: scope

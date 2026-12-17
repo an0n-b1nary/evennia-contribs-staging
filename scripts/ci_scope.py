@@ -207,6 +207,8 @@ JOBS = {
             "evennia_scenes",
             "evennia_rptracker",
             "evennia_rp_chargen",
+            "evennia_npcs",
+            "evennia_social",
             "evennia_rp_equipment",
         },
         ("scripts/ci_run_rp_contest_tests.py",),

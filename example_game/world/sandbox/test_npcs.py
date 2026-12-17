@@ -40,6 +40,184 @@ class NPCSeams(EvenniaTest):
             self.npc.at_post_puppet()
         pc_login.assert_not_called()
 
+    @override_settings(NPCS_ALLOW_FULL_PUPPET=True)
+    @skipUnless(apps.is_installed("evennia_rp_contest"), "contest absent")
+    def test_full_puppet_opposed_contest_uses_live_controller_and_keeps_private_feedback(self):
+        from django.utils import timezone
+
+        from evennia_rp_chargen import services as chargen
+        from evennia_rp_contest import opposed
+        from evennia_rp_contest.models import CheckRecord, OpposedInvitation
+        from evennia_rp_rules.ruleset import get_ruleset
+        from evennia_rp_rules.subjects import get_subject
+
+        self.account.characters.add(self.char1)
+        self.account.puppet_object(self.session, self.char1)
+        npc = svc.full_puppet(self.char1, self.spawn, self.session)
+        for stat in get_ruleset().stats:
+            chargen.set_stat(self.char2, stat, "B")
+        chargen.finalize(self.char2)
+
+        with (
+            patch.object(self.session, "msg") as private,
+            patch.object(self.room1, "msg_contents") as room_message,
+        ):
+            with self.captureOnCommitCallbacks(execute=True):
+                invitation = opposed.issue(self.char2, npc, "presence")
+                self.assertEqual(invitation.status, OpposedInvitation.Status.PENDING)
+            # A controller's own room RP session does not stand in for the
+            # NPC subject's session and must not expire the NPC invitation.
+            from evennia_rptracker.models import RPSession
+
+            RPSession.objects.create(
+                character=self.char1,
+                room=self.room1,
+                source_type=RPSession.Source.ROOM,
+                status=RPSession.Status.COMPLETED,
+                ended_at=timezone.now(),
+            )
+            with self.captureOnCommitCallbacks(execute=True):
+                record = opposed.answer(npc, invitation.pk, "presence", session=self.session)
+
+        invitation.refresh_from_db()
+        self.assertEqual(invitation.status, OpposedInvitation.Status.RESOLVED)
+        self.assertEqual(record.character_id, self.char2.pk)
+        self.assertEqual(record.opponent_id, npc.pk)
+        self.assertEqual(record.opponent_controller_id, self.char1.pk)
+        self.assertEqual(record.opponent_controller_account_id, self.account.pk)
+        self.assertEqual(CheckRecord.objects.filter(opposed_invitation=invitation).count(), 1)
+        self.assertEqual(get_subject(self.char2).get_rating("presence").display(), "B")
+        self.assertEqual(room_message.call_count, 1)
+        public = room_message.call_args.args[0]
+        public_line = public[0].format_map(room_message.call_args.kwargs["mapping"])
+        self.assertIn(self.char2.key, public_line)
+        self.assertIn(npc.key, public_line)
+        self.assertNotIn(" vs ", public_line)
+        private_lines = [
+            call.args[0][0] if isinstance(call.args[0], tuple) else str(call.args[0])
+            for call in private.call_args_list
+        ]
+        self.assertTrue(any("invites you" in line for line in private_lines), private_lines)
+        self.assertTrue(any("Your opposed contest as" in line for line in private_lines))
+        svc.return_from_full(npc, self.session)
+        self.assertEqual(self.session.puppet, self.char1)
+
+    @override_settings(NPCS_ALLOW_FULL_PUPPET=True)
+    @skipUnless(
+        apps.is_installed("evennia_rp_contest") and apps.is_installed("evennia_social"),
+        "contest or social is absent",
+    )
+    def test_full_puppet_switch_keeps_original_account_ignore_boundary(self):
+        import evennia
+        from evennia.server.serversession import ServerSession
+
+        from evennia_rp_chargen import services as chargen
+        from evennia_rp_contest import opposed
+        from evennia_rp_contest.models import CheckRecord, OpposedInvitation
+        from evennia_rp_contest.parsing import ContestError
+        from evennia_rp_rules.ruleset import get_ruleset
+        from evennia_social import ignore
+
+        self.account.characters.add(self.char1)
+        self.account2.characters.add(self.char2)
+        self.char2.locks.add(f"puppet:pid({self.account2.pk});view:all()")
+        second = ServerSession()
+        second.init_session("telnet", ("localhost", "opposed-ignore"), evennia.SESSION_HANDLER)
+        second.sessid = 2
+        evennia.SESSION_HANDLER[second.sessid] = second
+
+        try:
+            evennia.SESSION_HANDLER.login(second, self.account2, testmode=True)
+            self.account2.puppet_object(second, self.char2)
+            self.assertEqual(second.get_account(), self.account2)
+            self.assertIs(second.puppet, self.char2)
+            self.assertIn(second, self.account2.sessions.all())
+            self.assertEqual(opposed._account_id(self.char2), self.account2.pk)
+            self.assertTrue(opposed._has_live_session(self.char2))
+
+            self.account.puppet_object(self.session, self.char1)
+            for stat in get_ruleset().stats:
+                chargen.set_stat(self.char2, stat, "B")
+            chargen.finalize(self.char2)
+            npc = svc.full_puppet(self.char1, self.spawn, self.session)
+            invitation = opposed.issue(npc, self.char2, "presence", session=self.session)
+
+            # The issuing NPC is released, and the original controller uses a
+            # different NPC. Its consent and Ignore checks still belong to the
+            # account verified by the full-puppet session at invitation time.
+            svc.return_from_full(npc, self.session)
+            other_blueprint = svc.create_blueprint(
+                self.char1, "Second contest NPC", "template", stat_block={"presence": "B"}
+            )
+            other = svc.full_puppet(
+                self.char1, svc.spawn(self.char1, other_blueprint), self.session
+            )
+            # The default sandbox fixture gives its first account staff rights;
+            # remove that fixture privilege so social's staff bypass does not
+            # mask the real account-level Ignore boundary under test.
+            self.account.permissions.clear()
+            self.char1.permissions.clear()
+
+            ignore.set_entry(self.account, self.char2)
+            with self.assertRaisesRegex(ContestError, "cannot answer"):
+                opposed.answer(self.char2, invitation.pk, "presence", session=second)
+            ignore.remove_entry(self.account, self.char2)
+
+            ignore.set_entry(self.account2, self.char1)
+            with self.assertRaisesRegex(ContestError, "cannot answer"):
+                opposed.answer(self.char2, invitation.pk, "presence", session=second)
+            ignore.remove_entry(self.account2, self.char1)
+
+            record = opposed.answer(self.char2, invitation.pk, "presence", session=second)
+            invitation.refresh_from_db()
+            self.assertEqual(invitation.status, OpposedInvitation.Status.RESOLVED)
+            self.assertEqual(record.character_id, npc.pk)
+            self.assertEqual(record.actor_controller_account_id, self.account.pk)
+            self.assertEqual(CheckRecord.objects.filter(opposed_invitation=invitation).count(), 1)
+            self.assertEqual(self.session.puppet, other)
+        finally:
+            try:
+                puppet = self.session.puppet
+                if (
+                    puppet
+                    and getattr(puppet, "tags", None)
+                    and puppet.tags.has("npc", category="npc_system")
+                    and getattr(puppet, "account", None)
+                ):
+                    svc.return_from_full(puppet, self.session)
+            finally:
+                if second.puppet:
+                    self.account2.unpuppet_object(second)
+                evennia.SESSION_HANDLER.pop(second.sessid, None)
+
+    @override_settings(NPCS_ALLOW_FULL_PUPPET=True)
+    @skipUnless(
+        apps.is_installed("evennia_rp_contest") and apps.is_installed("evennia_rptracker"),
+        "contest or tracker absent",
+    )
+    def test_full_puppet_contest_expires_on_a_real_participant_session_end(self):
+        from django.utils import timezone
+
+        from evennia_rp_contest import opposed
+        from evennia_rp_contest.models import OpposedInvitation
+        from evennia_rptracker.models import RPSession
+        from evennia_rptracker.signals import rp_session_ended
+
+        self.account.characters.add(self.char1)
+        self.account.puppet_object(self.session, self.char1)
+        npc = svc.full_puppet(self.char1, self.spawn, self.session)
+        invitation = opposed.issue(self.char2, npc, "presence")
+        session = RPSession.objects.create(
+            character=self.char2,
+            room=self.room1,
+            source_type=RPSession.Source.ROOM,
+            status=RPSession.Status.COMPLETED,
+            ended_at=timezone.now(),
+        )
+        rp_session_ended.send(sender=RPSession, session=session)
+        invitation.refresh_from_db()
+        self.assertEqual(invitation.status, OpposedInvitation.Status.EXPIRED)
+
     @skipUnless(apps.is_installed("evennia_rptracker"), "tracker absent")
     def test_real_tracker_excludes_npc_as_owner_and_partner(self):
         import time

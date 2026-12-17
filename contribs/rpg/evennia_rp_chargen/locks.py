@@ -30,12 +30,16 @@ Hooks for the game:
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import datetime
 
+from django.db import transaction
 from django.utils import timezone
 
 from evennia_rp_chargen import conf
+
+logger = logging.getLogger("evennia")
 
 ATTR_KEY = "rp_build_locks"
 ATTR_CATEGORY = "rp_chargen"
@@ -98,14 +102,14 @@ def _expired(state: LockState, now: datetime) -> bool:
     return last is not None and now - last >= ttl
 
 
-def state(character) -> LockState:
+def state(character, *, notify=True) -> LockState:
     """The character's lock, releasing it first if the idle TTL has passed."""
     combat = character.attributes.get("build_lock", category="rp_combat")
     if combat:
         return LockState(locked=not combat.get("correction", False), reason="combat")
     current = _load(character)
     if _expired(current, timezone.now()):
-        release(character, IDLE)
+        release(character, IDLE, notify=notify)
         return _load(character)
     return current
 
@@ -158,7 +162,7 @@ def _announce(character, room_text: str, self_text: str) -> None:
         )
 
 
-def lock(character, *, reason: str = MANUAL, announce: bool | None = None) -> bool:
+def lock(character, *, reason: str = MANUAL, announce: bool | None = None, notify=True) -> bool:
     """Lock the build. Returns False if it was already locked (the TTL clock still restarts).
 
     `announce` defaults to True for manual locks and False for automatic ones.
@@ -173,7 +177,7 @@ def lock(character, *, reason: str = MANUAL, announce: bool | None = None) -> bo
             )
         return False
     now = timezone.now()
-    current = state(character)
+    current = state(character, notify=notify)
     if current.locked:
         _save(character, LockState(True, current.since, now, current.reason))
         return False
@@ -182,7 +186,7 @@ def lock(character, *, reason: str = MANUAL, announce: bool | None = None) -> bo
     should_announce = reason == MANUAL if announce is None else announce
     if should_announce:
         _announce(character, f"{{actor}} locks their {things}.", f"You lock your {things}.")
-    else:
+    elif notify:
         verb = "are" if " and " in things else "is"
         character.msg(
             f"Your {things} {verb} now locked for the scene. "
@@ -211,7 +215,7 @@ def unlock(character) -> bool:
     return True
 
 
-def release(character, reason: str) -> bool:
+def release(character, reason: str, *, notify=True) -> bool:
     """Release without an announcement (session end, idle TTL). Tells the character."""
     if character.attributes.get("build_lock", category="rp_combat"):
         # Retire the underlying scene lock quietly; the combat marker still owns
@@ -221,12 +225,23 @@ def release(character, reason: str) -> bool:
     if not _load(character).locked:
         return False
     _save(character, LockState())
+    if notify:
+        _notify_released(character, reason)
+    return True
+
+
+def _notify_released(character, reason):
     things = conf.locked_things()
     why = {SESSION_END: "your RP session ended", IDLE: "no IC activity for a while"}.get(
         reason, reason
     )
     character.msg(f"Your {things} unlocked: {why}.")
-    return True
+
+
+def _notify_locked(character):
+    things = conf.locked_things()
+    verb = "are" if " and " in things else "is"
+    character.msg(f"Your {things} {verb} now locked for the scene. (+unlock to change them.)")
 
 
 def note_ic_action(character) -> None:
@@ -240,8 +255,37 @@ def note_ic_action(character) -> None:
 
 
 def on_check_resolved(sender, check=None, result=None, **kwargs) -> None:
-    """`check_resolved` receiver: a resolved check is IC action for its actor."""
+    """A check locks its actor; opted-in opposed contests lock both sides."""
     actor = getattr(check, "actor", None)
+    if check and getattr(check, "opposed", False) and check.context.get("opposed_contest"):
+        objects = {}
+        for character in (actor, getattr(check, "opponent", None)):
+            if (
+                hasattr(character, "attributes")
+                and getattr(character, "id", None) is not None
+                and _has_lockable_build(character)
+            ):
+                objects[character.pk] = character
+        for character in objects.values():
+            combat_locked = bool(character.attributes.get("build_lock", category="rp_combat"))
+            expired = not combat_locked and _expired(_load(character), timezone.now())
+            changed = lock(character, reason=CHECK, notify=False)
+            if expired or changed:
+
+                def notify(character=character, expired=expired, changed=changed):
+                    if expired:
+                        try:
+                            _notify_released(character, IDLE)
+                        except Exception:
+                            logger.exception("Opposed contest lock release notification failed")
+                    if changed:
+                        try:
+                            _notify_locked(character)
+                        except Exception:
+                            logger.exception("Opposed contest lock notification failed")
+
+                transaction.on_commit(notify)
+        return
     is_object = hasattr(actor, "attributes") and getattr(actor, "id", None) is not None
     if is_object and _has_lockable_build(actor):
         lock(actor, reason=CHECK)

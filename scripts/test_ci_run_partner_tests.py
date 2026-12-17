@@ -44,6 +44,51 @@ class TestPartnerRunner(unittest.TestCase):
             with self.subTest(output=output):
                 self.assertEqual(self.result_code(0, output), 0)
 
+    def test_required_partner_method_must_pass_and_must_not_skip(self):
+        import ci_run_rp_contest_tests as contest_runner
+
+        required = (
+            "ProfileContractTests.test_expected_optional_partners_match_registration_and_installation",
+        )
+        passed = (
+            "test_expected_optional_partners_match_registration_and_installation "
+            "(evennia_rp_contest.tests.test_integrations.ProfileContractTests) ... ok\n"
+            "Ran 1 test in 0.1s\nOK\n"
+        )
+        skipped = passed.replace("... ok", "... skipped 'profile was absent'")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(
+                contest_runner.required_method_exit_code(
+                    subprocess.CompletedProcess([], 0, stdout=passed), required
+                ),
+                0,
+            )
+            self.assertEqual(
+                contest_runner.required_method_exit_code(
+                    subprocess.CompletedProcess([], 0, stdout=skipped), required
+                ),
+                1,
+            )
+
+    def test_contest_runner_rejects_wrong_physical_partner_presence(self):
+        import ci_run_rp_contest_tests as contest_runner
+
+        with tempfile.TemporaryDirectory() as directory:
+            game = Path(directory)
+            (game / "server/conf").mkdir(parents=True)
+            (game / "server/conf/settings.py").write_text("", encoding="utf-8")
+            with (
+                patch.object(
+                    contest_runner,
+                    "find_spec",
+                    side_effect=lambda partner: object() if partner == "evennia_scenes" else None,
+                ),
+                patch.object(contest_runner.shutil, "which", return_value="evennia"),
+                self.assertRaises(SystemExit),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                contest_runner.main([str(game), "--absent", "evennia_scenes"])
+
     def race_code(self, code, output):
         """Apply the race-run check while keeping the unittest output concise."""
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -225,6 +270,139 @@ class TestRunnerHosts(unittest.TestCase):
                 self.assertTrue(commands)
                 for command in commands:
                     self.assertIn(runner.LINKS_TEST_RUNNER, self.settings_text(game, command))
+
+    def test_contest_runner_checks_all_present_methods_and_serial_gates(self):
+        import ci_run_rp_contest_tests as contest_runner
+
+        with tempfile.TemporaryDirectory() as directory:
+            game = self.initialized_game(directory)
+            commands = []
+
+            def result_for(command, **_kwargs):
+                commands.append(command)
+                racing = "test_concurrency" in command[-1]
+                upgrading = "test_upgrade" in command[-1]
+                if racing:
+                    required = contest_runner.REQUIRED_RACES
+                    module = "evennia_rp_contest.tests.test_concurrency"
+                elif upgrading:
+                    required = contest_runner.REQUIRED_UPGRADE
+                    module = "evennia_rp_contest.tests.test_upgrade"
+                else:
+                    required = (
+                        contest_runner.PROFILE_TEST,
+                        *contest_runner.REQUIRED_CORE,
+                        *contest_runner.REQUIRED_ALL_PRESENT,
+                        *(
+                            method
+                            for methods in contest_runner.REQUIRED_BY_PARTNER.values()
+                            for method in methods
+                        ),
+                    )
+                    module = "evennia_rp_contest.tests.test_integrations"
+                rows = []
+                for item in required:
+                    class_name, method = item.split(".", 1)
+                    rows.append(f"{method} ({module}.{class_name}) ... ok")
+                return subprocess.CompletedProcess(
+                    command, 0, stdout="\n".join(rows) + f"\nRan {len(rows)} tests\nOK\n"
+                )
+
+            with (
+                patch.object(contest_runner, "find_spec", return_value=object()),
+                patch.object(contest_runner.shutil, "which", return_value="evennia"),
+                patch.object(contest_runner.subprocess, "run", side_effect=result_for),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(contest_runner.main([str(game), "--serial-races"]), 0)
+
+            self.assertEqual(len(commands), 3)
+            self.assertIn("contest_test_settings.py", commands[0])
+            self.assertIn("contest_race_settings.py", commands[1])
+            self.assertIn("contest_upgrade_settings.py", commands[2])
+            profile_settings = (game / "server/conf/contest_test_settings.py").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("'evennia_social': True", profile_settings)
+            race_settings = (game / "server/conf/contest_race_settings.py").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("contest_races.sqlite3", race_settings)
+            upgrade_settings = (game / "server/conf/contest_upgrade_settings.py").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("contest_upgrade.sqlite3", upgrade_settings)
+            self.assertIn("RP_CONTEST_UPGRADE_TESTS = True", upgrade_settings)
+
+    def test_npc_runner_requires_the_registered_contest_case_for_each_profile(self):
+        import ci_run_npc_tests as npc_runner
+
+        for present, method, args in (
+            (
+                True,
+                "test_real_contest_command_uses_npc_identity_and_stats",
+                [],
+            ),
+            (
+                False,
+                "test_contest_absence_does_not_import_or_register_command",
+                ["--absent", "evennia_rp_contest"],
+            ),
+        ):
+            with self.subTest(present=present), tempfile.TemporaryDirectory() as directory:
+                game = self.initialized_game(directory)
+                row = f"{method} (ci_npc_partner_tests.NPCPartnerSeams) ... ok"
+                result = subprocess.CompletedProcess(
+                    [], 0, stdout=f"{row}\nRan 1 test in 0.1s\nOK\n"
+                )
+                with (
+                    patch.object(
+                        npc_runner, "find_spec", return_value=object() if present else None
+                    ),
+                    patch.object(npc_runner.shutil, "which", return_value="evennia"),
+                    patch.object(npc_runner.subprocess, "run", return_value=result) as launch,
+                    contextlib.redirect_stdout(io.StringIO()),
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    self.assertEqual(npc_runner.main([str(game), *args]), 0)
+                self.assertIn("--verbosity=2", launch.call_args.args[0])
+                self.assertIn("ci_npc_partner_tests", launch.call_args.args[0])
+
+    def test_contest_runner_records_absent_partner_expectations(self):
+        import ci_run_rp_contest_tests as contest_runner
+
+        absent = list(contest_runner.PARTNERS)
+        with tempfile.TemporaryDirectory() as directory:
+            game = self.initialized_game(directory)
+            command_output = [contest_runner.PROFILE_TEST, *contest_runner.REQUIRED_CORE]
+            rows = [
+                f"{item.split('.', 1)[1]} "
+                f"(evennia_rp_contest.tests.test_integrations.{item.split('.', 1)[0]}) ... ok"
+                for item in command_output
+            ]
+            output = "\n".join(rows) + f"\nRan {len(rows)} tests\nOK\n"
+            with (
+                patch.object(contest_runner, "find_spec", return_value=None),
+                patch.object(contest_runner.shutil, "which", return_value="evennia"),
+                patch.object(
+                    contest_runner.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess([], 0, stdout=output),
+                ),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                argv = [str(game)]
+                for name in absent:
+                    argv.extend(("--absent", name))
+                self.assertEqual(
+                    contest_runner.main(argv),
+                    0,
+                )
+            text = (game / "server/conf/contest_test_settings.py").read_text(encoding="utf-8")
+            self.assertIn("'evennia_scenes': False", text)
+            self.assertIn("'evennia_npcs': False", text)
 
     def test_long_suites_run_in_parallel_and_file_backed_races_serially(self):
         import ci_run_crafting_tests

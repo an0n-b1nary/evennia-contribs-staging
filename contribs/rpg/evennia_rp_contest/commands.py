@@ -6,9 +6,10 @@ import json
 
 from evennia import CmdSet
 from evennia.commands.default.muxcommand import MuxCommand
+from evennia.objects.objects import DefaultCharacter
 
 from evennia_links.command_syntax import StrictSwitchMixin
-from evennia_rp_contest import narration, permissions, services
+from evennia_rp_contest import narration, opposed, permissions, services
 from evennia_rp_contest.command_syntax import split_comment
 from evennia_rp_contest.expiry import sweep_idle
 from evennia_rp_contest.models import Challenge, CheckRecord
@@ -18,6 +19,8 @@ from evennia_rp_contest.parsing import (
     limited,
     number,
     parse_challenge,
+    parse_contest,
+    parse_contest_answer,
     parse_test,
 )
 
@@ -167,9 +170,87 @@ class CmdChallenge(StrictSwitchMixin, MuxCommand):
             )
 
 
+class CmdContest(StrictSwitchMixin, MuxCommand):
+    """Invite another character to one private-consent opposed test.
+
+    Usage:
+      +contest <character>=<stat>[/<tag>] [# comment]
+      +contest
+      +contest/answer #n=<stat>[/<tag>] [# comment]
+      +contest/refuse #n
+      +contest/cancel #n
+    """
+
+    key = "+contest"
+    help_category = "Roleplay"
+    locks = "cmd:all()"
+    switch_options = ("answer", "refuse", "cancel")
+
+    def func(self):
+        try:
+            self.execute()
+        except ContestError as exc:
+            self.msg(str(exc))
+
+    def execute(self):
+        switches = set(self.switches)
+        args = self.args.strip()
+        if len(switches) > 1 or switches - set(self.switch_options):
+            raise ContestError("Use one switch from help +contest.")
+        if "answer" in switches:
+            request = parse_contest_answer(args)
+            opposed.answer(
+                self.caller,
+                request.number,
+                request.stat,
+                request.tag,
+                request.comment,
+                session=self.session,
+            )
+        elif switches & {"refuse", "cancel"}:
+            invitation_id = number(args)
+            action = opposed.refuse if "refuse" in switches else opposed.cancel
+            action(self.caller, invitation_id, session=self.session)
+        elif args:
+            request = parse_contest(args)
+            target = self._find_target(request.target)
+            opposed.issue(
+                self.caller,
+                target,
+                request.stat,
+                request.tag,
+                request.comment,
+                session=self.session,
+            )
+        else:
+            lines = opposed.list_pending(self.caller, session=self.session)
+            self.msg("Pending contests:\n" + "\n".join(lines) if lines else "No pending contests.")
+
+    def _find_target(self, ref):
+        room = self.caller.location
+        if room is None:
+            raise ContestError("You need to be in a room to contest another character.")
+        contents = [obj for obj in room.contents if obj.is_typeclass(DefaultCharacter, exact=False)]
+        value = ref.strip()
+        if value.startswith("#") and value[1:].isdecimal():
+            matches = [obj for obj in contents if obj.pk == int(value[1:])]
+        else:
+            matches = []
+            for obj in contents:
+                names = [obj.key, *obj.aliases.all()]
+                if any(str(name).casefold() == value.casefold() for name in names):
+                    matches.append(obj)
+        if not matches:
+            raise ContestError("No character by that name is in this room.")
+        if len(matches) > 1:
+            raise ContestError("That name matches more than one character here; use #id.")
+        return matches[0]
+
+
 class ContestCmdSet(CmdSet):
     key = "RPContestCmdSet"
 
     def at_cmdset_creation(self):
         self.add(CmdTest())
         self.add(CmdChallenge())
+        self.add(CmdContest())

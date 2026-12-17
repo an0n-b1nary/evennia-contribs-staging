@@ -4,13 +4,32 @@
 
 from importlib import import_module
 
-from evennia_rp_contest.expiry import close_for_setter
+from django.utils import timezone
+
+from evennia_rp_contest.expiry import close_for_setter, expire_for_participant
 
 
 def on_session_ended(sender, session=None, **kwargs):
     character = getattr(session, "character", None)
     if character is not None:
         close_for_setter(character)
+        from evennia_rptracker.models import RPSession
+
+        persisted = (
+            RPSession.objects.filter(pk=session.pk).values("source_type", "ended_at").first()
+            if getattr(session, "pk", None)
+            else None
+        )
+        source_type = (
+            persisted["source_type"] if persisted else getattr(session, "source_type", None)
+        )
+        if source_type == RPSession.Source.ROOM:
+            ended_at = (
+                (persisted and persisted["ended_at"])
+                or getattr(session, "ended_at", None)
+                or timezone.now()
+            )
+            expire_for_participant(character, ended_at=ended_at)
 
 
 def connect(app_config):

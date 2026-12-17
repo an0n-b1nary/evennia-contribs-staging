@@ -9,7 +9,7 @@ create normal private audit records with a binding, without room-challenge
 matching or award signals. Public history renders them without ratings even
 when ordinary room tests reveal ratings. Staff review retains the breakdown.
 
-> **Preview (0.2.0, Pre-Alpha).** Authored directly as a contrib-native pilot.
+> **Preview (0.3.0, Pre-Alpha).** Authored directly as a contrib-native pilot.
 > APIs and migrations may change; pin an exact commit.
 
 Non-combat stat checks and room challenges, with no game-specific stat names,
@@ -40,6 +40,11 @@ ruleset vocabulary. Character typeclass changes are unnecessary.
 +challenge/close #n
 +challenge/history [#n]
 +challenge/review [#n]   (staff)
++contest <character>=<stat>[/<tag>] [# comment]
++contest
++contest/answer #n=<stat>[/<tag>] [# comment]
++contest/refuse #n
++contest/cancel #n
 ```
 
 Suggestions are optional guidance. Players may choose any approach, including
@@ -65,6 +70,19 @@ Player text is passed as mapping values to real `msg_contents`; braces and
 FuncParser calls in that text cannot become executable templates. Messages
 carry `{"type": "rp_test"}`. No XP or other awards are given.
 
+An opposed contest starts with a private invitation. The recipient chooses
+their approach and answers it; neither side rolls until that answer. The room
+then sees one shared result and its public history entry. Both comments and
+approaches are shown, and ratings appear only when
+`RP_CONTEST_SHOW_RATINGS_TO_ROOM` is enabled. Each participant privately gets
+their own base rating. An exact tie is a draw. Pending invitations expire after
+three hours by default, and also expire when their scene or either participant's
+room RP session ends. Ignore is checked in both directions before issue and
+answer. NPC subjects follow current control and permission, and one controller
+may deliberately portray both sides by switching subjects before answering.
+Contests are not room challenges, do not award XP, and do not create inbox
+notices.
+
 Settings (defaults):
 
 | Setting | Default |
@@ -78,6 +96,7 @@ Settings (defaults):
 | `RP_CONTEST_SHOW_RATINGS_TO_ROOM` | `False` |
 | `RP_CONTEST_COMMENT_MAX` | `500` (comments, prompts and void reasons) |
 | `RP_CONTEST_CHALLENGE_IDLE_TTL` | `10800` seconds; `timedelta` or `None` also accepted |
+| `RP_CONTEST_OPPOSED_TTL` | `10800` seconds; `timedelta` or `None` also accepted |
 | `RP_CONTEST_SCENE_ID_RESOLVER` | `None`; callable path taking the caller |
 | `RP_CONTEST_SCENES_APP_LABEL` | `evennia_scenes` |
 | `RP_CONTEST_RPTRACKER_APP_LABEL` | `evennia_rptracker` |

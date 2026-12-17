@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-16
+
+- Allow the optional Contest dependency through version 0.3; bound boss-check behavior is unchanged.
+
 ## 0.3.0
 
 ### Breaking

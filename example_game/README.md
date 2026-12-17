@@ -445,7 +445,7 @@ carries one command family and one brass plaque naming its commands:
 | Lore Archive | `-lore` | `+lore`, `+investigate`, `+hint`, `+share`, `+forget` |
 | Help Desk | `-jobs`, `-boards`, `-xp` | `+bb`, `+jobs`, `+request`, `+bug`, `+issue`, `+discuss`, `+xp` |
 | Drafting Room | `-maps`, `-regions` | `+map`, `+region`, `@dig`, `@tunnel` |
-| Proving Grounds | `-rp-rules`, `-rp-chargen`, `-rp-equipment`, `-rp-contest` | `+sheet`, `+stats`, `+pips`, `+abilities`, `+spend`, `+upgrade`, `+lock`, `+unlock`, `+test`, `+challenge`, `+chargen`, `+gear`, `+wear`, `+remove`, `+worn`, `+outfit` |
+| Proving Grounds | `-rp-rules`, `-rp-chargen`, `-rp-equipment`, `-rp-contest` | `+sheet`, `+stats`, `+pips`, `+abilities`, `+spend`, `+upgrade`, `+lock`, `+unlock`, `+test`, `+contest`, `+challenge`, `+chargen`, `+gear`, `+wear`, `+remove`, `+worn`, `+outfit` |
 
 ### RP checks in the Proving Grounds
 
@@ -486,6 +486,17 @@ set a challenge, including `+challenge/new B=Cross the chasm` then `+challenge/o
 staff can edit, void attempts, and close it. Room messages and public scene
 logs show outcomes; grades stay private and only staff `+challenge/review` sees
 dice and the resolution ledger.
+
+The two demo characters can also use the opposed contest commands. One player
+invites the other with `+contest Sandbox Visitor=Presence/Performance # I try
+to hold their attention.` The recipient chooses a different or matching
+approach with `+contest/answer #1=Resolve/Performance # I look away.` Use the
+number shown by `+contest`; it depends on the database's invitation history.
+No roll occurs until the recipient answers. Both approaches and comments are
+announced once, an exact tie is a draw, and the room sees both base ratings only
+when `RP_CONTEST_SHOW_RATINGS_TO_ROOM` is enabled. Each side receives its own
+rating privately. Invites expire after three hours and never create rewards or
+inbox notices.
 
 IC poses and checks lock pips and the ability loadout. `+unlock` announces
 your change; the next IC pose locks again. An OOC message does not lock the
@@ -1468,7 +1479,8 @@ Three mechanisms, for three different needs:
    `evennia migrate --noinput` and `evennia seed_sandbox`. Reseeding refreshes
    dated fixtures so the demo challenges don't expire from time spent in Git.
    The Proving Grounds should contain both
-   demo sheets, the dummy and two open challenges. A deployed full wipe
+   demo sheets, the dummy and two open challenges. No pending invitation is
+   seeded; the plaque shows the issue and answer syntax. A deployed full wipe
    uses `scripts/reset_to_golden.sh`; keep the generated admin credential
    from step 6 in your password manager.
 10. **The map renders, in a browser** — `/map/` lists five planes for a

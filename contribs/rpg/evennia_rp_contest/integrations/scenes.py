@@ -5,11 +5,11 @@
 from importlib import import_module
 
 from django.apps import apps
-from django.db.models.signals import post_delete
+from django.db.models.signals import post_delete, post_save
 
 from evennia_rp_contest import conf, narration
-from evennia_rp_contest.expiry import close_for_scene
-from evennia_rp_contest.models import Challenge, CheckRecord
+from evennia_rp_contest.expiry import close_for_scene, expire_for_scene
+from evennia_rp_contest.models import Challenge, CheckRecord, OpposedInvitation
 from evennia_rp_contest.signals import check_recorded, check_voided
 
 
@@ -50,15 +50,34 @@ def on_voided(sender, record, actor=None, **kwargs):
 
 def on_scene_closed(sender, scene=None, **kwargs):
     if scene is not None:
-        close_for_scene(scene.pk)
+        # A delayed/replayed close signal can arrive after a scene resumed.
+        # Its persisted post_save already expired the old invitations; do not
+        # let the replay close a fresh invitation on the resumed scene.
+        is_closed = scene.status == "closed" or scene.is_archived
+        close_for_scene(scene.pk, include_opposed=is_closed, ended_at=scene.ended_at)
+
+
+def on_scene_saved(sender, instance, raw=False, update_fields=None, **kwargs):
+    if raw or not instance.pk:
+        return
+    if update_fields is not None and not {"status", "is_archived"}.intersection(update_fields):
+        return
+    persisted = (
+        sender.all_objects.filter(pk=instance.pk)
+        .values("status", "is_archived", "ended_at")
+        .first()
+    )
+    if persisted and (persisted["status"] == "closed" or persisted["is_archived"]):
+        expire_for_scene(instance.pk, ended_at=persisted["ended_at"])
 
 
 def on_scene_deleted(sender, instance, **kwargs):
-    close_for_scene(instance.pk)
+    close_for_scene(instance.pk, ended_at=instance.ended_at)
     # links.connect_soft_ref_cleanup cascades bridge rows. These are audit
     # records, so detach the soft reference instead of deleting the history.
     Challenge.all_objects.filter(scene_id=instance.pk).update(scene_id=None)
     CheckRecord.objects.filter(scene_id=instance.pk).update(scene_id=None)
+    OpposedInvitation.objects.filter(scene_id=instance.pk).update(scene_id=None)
 
 
 def connect(app_config):
@@ -69,3 +88,4 @@ def connect(app_config):
     post_delete.connect(
         on_scene_deleted, sender=scene_model(), dispatch_uid="rp_contest.scene_deleted"
     )
+    post_save.connect(on_scene_saved, sender=scene_model(), dispatch_uid="rp_contest.scene_saved")

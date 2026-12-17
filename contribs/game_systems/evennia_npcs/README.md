@@ -1,6 +1,6 @@
 # evennia-npcs
 
-Player-authored NPCs for Evennia 6.x. Preview release 0.1.0.
+Player-authored NPCs for Evennia 6.x. Preview release 0.3.1.
 
 Templates are open to play and allow many simultaneous instances. Unique NPCs
 have one active instance, an owner, and explicitly shared players. Both spawn
@@ -96,7 +96,7 @@ expiry across reloads. Archiving despawns active instances and retains history.
 
 ## Optional partners
 
-Use evennia-rp-contest 0.2 or later for attributed checks, and evennia-plots
+Use evennia-rp-contest 0.3 or later for attributed checks and opposed contests, and evennia-plots
 0.3.3 or later for NPC creative-content contributions. The optional extras
 declare these minimum versions.
 
@@ -114,7 +114,15 @@ bonus. Removing plots disables linking; deleting a thread removes its links.
 `+test` uses the NPC's live stat source without creating a chargen sheet. Ability
 identifiers are stored for host providers; they do not silently grant PC catalog
 effects. No combat, party, scene, plot, posing or tracker model is required here.
-There is no NPC web or REST surface in 0.1.
+There is no NPC web or REST surface.
+
+With evennia-rp-contest 0.3+, `+contest <character>=<stat>` can invite another
+character to test against an NPC subject. The NPC's current controller and
+permissions are checked for each step, and a reply must deliberately act as the
+challenged NPC. A controller can switch between two NPC subjects to stage an
+NPC-versus-NPC contest. Invitations stay private and do not roll until answered.
+The public result identifies both NPCs and controllers; each controller gets
+their side's rating privately.
 
 ## Full puppeting and combat profiles
 

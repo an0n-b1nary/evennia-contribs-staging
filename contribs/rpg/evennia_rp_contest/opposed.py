@@ -1,0 +1,1159 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
+"""Private consent and one-roll resolution for two-character contests."""
+
+import logging
+from dataclasses import dataclass, replace
+
+from django.apps import apps
+from django.db import connection, transaction
+from django.db.models import F, Q
+from django.utils import timezone
+from evennia.accounts.models import AccountDB
+from evennia.objects.models import ObjectDB
+
+from evennia_links.guests import is_guest
+from evennia_links.transactions import atomic_objects
+from evennia_rp_contest import conf, narration, services, signals
+from evennia_rp_contest.models import CheckRecord, OpposedInvitation
+from evennia_rp_contest.parsing import ContestError, limited
+from evennia_rp_rules.checks import Check, CheckError, resolve_check
+
+MESSAGE_TYPE = {"type": "rp_test"}
+logger = logging.getLogger("evennia")
+
+
+@dataclass(frozen=True)
+class Participant:
+    subject: object
+    controller: object
+    account_id: int | None
+    spawn_id: int | None = None
+    blueprint_id: int | None = None
+
+    @property
+    def subject_id(self):
+        return getattr(self.subject, "pk", None)
+
+    @property
+    def controller_id(self):
+        return getattr(self.controller, "pk", None)
+
+
+def _tagged_npc(obj):
+    tags = getattr(obj, "tags", None)
+    return bool(tags and tags.has("npc", category="npc_system"))
+
+
+def _npc_services(*, required=False):
+    label = conf.get("RP_CONTEST_NPCS_APP_LABEL")
+    if not apps.is_installed(label) and not any(
+        cfg.label == label for cfg in apps.get_app_configs()
+    ):
+        if required:
+            raise ContestError("That character can no longer be played.")
+        return None
+    from evennia_npcs import services as npc_services
+
+    return npc_services
+
+
+def _account_id(controller, session=None):
+    """Resolve a current account without guessing among shared playable rosters."""
+    account = None
+    if session is not None:
+        try:
+            account = session.get_account()
+        except (AttributeError, RuntimeError):
+            account = None
+    if account is None:
+        account = getattr(controller, "account", None)
+    if account is not None:
+        return account.pk
+    if controller is not None and getattr(controller, "pk", None):
+        try:
+            live = {
+                session.get_account().pk
+                for session in controller.sessions.all()
+                if session.get_account() is not None
+            }
+            if len(live) == 1:
+                return next(iter(live))
+        except (AttributeError, RuntimeError):
+            pass
+        from evennia_links.characters import account_ids
+
+        ids = sorted(set(account_ids(controller)))
+        return ids[0] if len(ids) == 1 else None
+    return None
+
+
+def _require_session(session, *, account, puppet):
+    if (
+        session is None
+        or account is None
+        or session.get_account() != account
+        or session.puppet != puppet
+        or session not in puppet.sessions.all()
+    ):
+        raise ContestError("That NPC portrayal is no longer authorized.")
+
+
+def _npc_record(npc):
+    npc_services = _npc_services(required=True)
+    record = npc_services.record_for(npc)
+    if record is None or record.despawned_at or not record.spawned_object_id:
+        raise ContestError("That NPC is no longer active.")
+    return npc_services, record
+
+
+def _validate_npc(npc, controller, record, *, session=None, require_session=False):
+    npc_services, fresh = _npc_record(npc)
+    if fresh.pk != record.pk or fresh.controller_id not in (None, controller.pk):
+        raise ContestError("That NPC portrayal changed. Try again.")
+    try:
+        npc_services.require(controller, write=True)
+    except npc_services.NPCError as exc:
+        raise ContestError("You may no longer play that NPC.") from exc
+    if not npc_services.can_play(controller, fresh.blueprint):
+        raise ContestError("You may no longer play that NPC.")
+    if getattr(npc, "account", None):
+        if not require_session:
+            raise ContestError("That NPC is fully puppeted by someone else.")
+        _require_session(session, account=npc.account, puppet=npc)
+        if _account_id(controller, session) != npc.account.pk:
+            raise ContestError("That NPC portrayal is no longer authorized.")
+    try:
+        from evennia_npcs.integrations import require_scene_access
+
+        require_scene_access(npc, controller)
+    except npc_services.NPCError as exc:
+        raise ContestError("You may not use that NPC in this scene.") from exc
+    return fresh
+
+
+def _live_virtual_record(controller, room_id):
+    npc_services = _npc_services()
+    if npc_services is None:
+        return None
+    from evennia_npcs.models import NPCSpawnRecord
+
+    records = list(
+        NPCSpawnRecord.objects.filter(
+            controller_id=controller.pk,
+            despawned_at__isnull=True,
+            spawned_object__db_location_id=room_id,
+        )
+        .select_related("blueprint", "spawned_object")
+        .order_by("pk")[:2]
+    )
+    return records[0] if len(records) == 1 else None
+
+
+def _participant_for_caller(caller, *, session=None):
+    """Resolve a command caller's current subject without mutating NPC control."""
+    if caller is None or not getattr(caller, "pk", None):
+        raise ContestError("Choose a character to make the contest.")
+    if _tagged_npc(caller):
+        _, record = _npc_record(caller)
+        controller = record.controller
+        if controller is None:
+            raise ContestError("That NPC is no longer controlled.")
+        full = bool(getattr(caller, "account", None))
+        if full:
+            _require_session(session, account=caller.account, puppet=caller)
+            if _account_id(controller, session) != caller.account.pk:
+                raise ContestError("That NPC portrayal is no longer authorized.")
+        fresh = _validate_npc(caller, controller, record, session=session, require_session=full)
+        return Participant(
+            caller,
+            controller,
+            caller.account.pk if full else _account_id(controller),
+            fresh.pk,
+            fresh.blueprint_id,
+        )
+
+    room_id = getattr(caller, "db_location_id", None)
+    record = _live_virtual_record(caller, room_id)
+    if record is not None:
+        npc = record.spawned_object
+        fresh = _validate_npc(npc, caller, record)
+        return Participant(
+            npc,
+            caller,
+            _account_id(caller, session),
+            fresh.pk,
+            fresh.blueprint_id,
+        )
+    account_id = _account_id(caller, session)
+    if session is not None:
+        account = session.get_account()
+        if account is None or session.puppet != caller:
+            raise ContestError("Use the character currently controlled by this session.")
+    return Participant(caller, caller, account_id)
+
+
+def _participant_for_subject(subject, *, preferred=None):
+    """Resolve the current owner/controller of a target, including released NPCs."""
+    if not _tagged_npc(subject):
+        return Participant(subject, subject, _account_id(subject))
+    _, record = _npc_record(subject)
+    if getattr(subject, "account", None):
+        controller = record.controller
+        if controller is None:
+            raise ContestError("That NPC is no longer controlled.")
+        sessions = list(subject.sessions.all())
+        session = next((s for s in sessions if s.get_account() == subject.account), None)
+        if session is None:
+            raise ContestError("That NPC is not available for a private contest.")
+        _validate_npc(subject, controller, record, session=session, require_session=True)
+        return Participant(subject, controller, subject.account.pk, record.pk, record.blueprint_id)
+    controller = record.controller or _eligible_uncontrolled_controller(subject, record, preferred)
+    if controller is None:
+        raise ContestError("That character is unavailable for a private contest.")
+    fresh = _validate_npc(subject, controller, record)
+    return Participant(
+        subject,
+        controller,
+        _account_id(controller),
+        fresh.pk,
+        fresh.blueprint_id,
+    )
+
+
+def _require_private_recipient(participant):
+    if not participant.account_id:
+        raise ContestError("That character is unavailable for a private contest.")
+    if not _has_live_session(participant.controller):
+        raise ContestError("That character is unavailable for a private contest.")
+
+
+def _eligible_uncontrolled_controller(subject, record, preferred):
+    """Choose one in-room eligible NPC player before checking Ignore."""
+    from evennia_links.guests import is_guest
+    from evennia_npcs.models import NPCPermission
+
+    npc_services = _npc_services(required=True)
+    room_id = getattr(subject, "db_location_id", None)
+
+    def eligible(candidate):
+        return bool(
+            candidate
+            and candidate.pk
+            and not is_guest(candidate)
+            and getattr(candidate, "db_location_id", None) == room_id
+            and npc_services.can_play(candidate, record.blueprint)
+            and _account_id(candidate) is not None
+            and _has_live_session(candidate)
+        )
+
+    if preferred and eligible(preferred.controller):
+        return preferred.controller
+    if record.spawner_id:
+        spawner = ObjectDB.objects.filter(pk=record.spawner_id).first()
+        if eligible(spawner):
+            return spawner
+    candidates = []
+    granted_ids = set(
+        NPCPermission.objects.filter(blueprint_id=record.blueprint_id).values_list(
+            "holder_id", flat=True
+        )
+    )
+    for actor in ObjectDB.objects.filter(db_location_id=room_id).order_by("pk"):
+        if actor.pk not in granted_ids and not npc_services.is_staff(actor):
+            continue
+        if eligible(actor):
+            candidates.append(actor)
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _has_live_session(character):
+    """A routed NPC recipient must be present in a current character session."""
+    account_id = _account_id(character)
+    account = AccountDB.objects.filter(pk=account_id).first() if account_id else None
+    if account is None:
+        return False
+    for session in account.sessions.all():
+        try:
+            puppet = account.get_puppet(session)
+        except Exception:
+            puppet = getattr(session, "puppet", None)
+        if puppet == character:
+            return True
+        if _tagged_npc(puppet):
+            try:
+                _, record = _npc_record(puppet)
+            except ContestError:
+                continue
+            if record.controller_id == character.pk:
+                return True
+    return False
+
+
+def _label(obj):
+    if obj is None:
+        return "Unknown character"
+    get_name = getattr(obj, "get_rp_actor_name", None)
+    value = get_name() if callable(get_name) else getattr(obj, "key", str(obj))
+    from evennia.utils.ansi import strip_ansi
+
+    value = strip_ansi(str(value)).replace("<", "").replace(">", "")
+    value = "".join(char for char in value if char.isprintable())
+    return value[:255]
+
+
+def _guest_check(*participants):
+    if any(is_guest(p.subject) or is_guest(p.controller) for p in participants):
+        raise ContestError("Guests may make practice tests, not shared contests.")
+
+
+def _room_id(*participants):
+    ids = {getattr(p.subject, "db_location_id", None) for p in participants}
+    if len(ids) != 1 or None in ids:
+        raise ContestError("Both characters must be in the same room.")
+    room_id = next(iter(ids))
+    if any(getattr(p.controller, "db_location_id", None) != room_id for p in participants):
+        raise ContestError("Both characters and their controllers must be in the same room.")
+    return room_id
+
+
+def _same_participant(first, second):
+    return (
+        first.subject_id,
+        first.controller_id,
+        first.account_id,
+        first.spawn_id,
+        first.blueprint_id,
+    ) == (
+        second.subject_id,
+        second.controller_id,
+        second.account_id,
+        second.spawn_id,
+        second.blueprint_id,
+    )
+
+
+def _communication_check(room, *participants):
+    from evennia_links.communication import denial
+
+    for participant in participants:
+        if denial(participant.controller, "room", room):
+            raise ContestError("You cannot start or answer a contest here.")
+
+
+def _scene_check(*participants):
+    for participant in participants:
+        if participant.spawn_id:
+            try:
+                from evennia_npcs.integrations import require_scene_access
+
+                require_scene_access(participant.subject, participant.controller)
+            except Exception as exc:
+                if isinstance(exc, ImportError):
+                    continue
+                raise ContestError("You may not use that character in this scene.") from exc
+
+
+def _ignore_crossing(first, second):
+    """Apply private Ignore in both directions to every real account boundary."""
+    if not apps.is_installed("evennia_social"):
+        return False
+    from evennia_social.ignore import ignore_level
+
+    first_accounts = _participant_accounts(first)
+    second_accounts = _participant_accounts(second)
+    first_chars = {obj.pk: obj for obj in (first.subject, first.controller) if obj is not None}
+    second_chars = {obj.pk: obj for obj in (second.subject, second.controller) if obj is not None}
+    for account in first_accounts:
+        account.attributes.reset_cache()
+        for target in second_chars.values():
+            if ignore_level(account, target) != "none":
+                return True
+    for account in second_accounts:
+        account.attributes.reset_cache()
+        for target in first_chars.values():
+            if ignore_level(account, target) != "none":
+                return True
+    return False
+
+
+def _participant_accounts(participant):
+    if participant.account_id:
+        return list(AccountDB.objects.filter(pk=participant.account_id))
+    ids = set()
+    from evennia_links.characters import account_ids
+
+    for character in (participant.subject, participant.controller):
+        if character is not None:
+            ids.update(account_ids(character))
+            account = getattr(character, "account", None)
+            if account is not None:
+                ids.add(account.pk)
+    return list(AccountDB.objects.filter(pk__in=ids).order_by("pk"))
+
+
+def _participant_for_issuer(invitation):
+    subject = invitation.challenger
+    controller = invitation.challenger_controller
+    if subject is None or controller is None:
+        raise ContestError("That contest is no longer available.")
+    if _tagged_npc(subject):
+        _, record = _npc_record(subject)
+        # A competing controller may not inherit a previous player's consent.
+        if record.controller_id not in (None, invitation.challenger_controller_id):
+            raise ContestError("That contest is no longer available.")
+        fresh = _validate_npc(subject, controller, record)
+        if invitation.challenger_controller_account_id:
+            from evennia_links.characters import account_ids
+
+            account_id = invitation.challenger_controller_account_id
+            owned = account_ids(controller)
+            live_account = getattr(subject, "account", None) or getattr(controller, "account", None)
+            if (live_account is not None and live_account.pk != account_id) or (
+                live_account is None and account_id not in owned
+            ):
+                raise ContestError("That contest is no longer available.")
+        else:
+            account_id = _account_id(controller)
+        return Participant(subject, controller, account_id, fresh.pk, fresh.blueprint_id)
+    if subject.pk != controller.pk:
+        raise ContestError("That contest is no longer available.")
+    account_id = invitation.challenger_controller_account_id
+    if account_id:
+        from evennia_links.characters import account_ids
+
+        owned = account_ids(controller)
+        live_account = getattr(controller, "account", None)
+        if (live_account is not None and live_account.pk != account_id) or (
+            live_account is None and account_id not in owned
+        ):
+            raise ContestError("That contest is no longer available.")
+    return Participant(
+        subject,
+        controller,
+        account_id or _account_id(controller),
+    )
+
+
+def _first_write(room_id):
+    """Take SQLite's write lock before transactional reads, or lock rows on SQL DBs."""
+    if connection.vendor == "sqlite":
+        changed = ObjectDB.objects.filter(pk=room_id).update(db_location=F("db_location"))
+        if not changed:
+            raise ContestError("That room is no longer available.")
+
+
+def _lock_resources(participants, *, room_id, scene_ids=(), session_character_ids=()):
+    """Acquire mutable partner resources in their documented global order."""
+    if connection.vendor == "sqlite":
+        _first_write(room_id)
+        return
+    blueprints = sorted({p.blueprint_id for p in participants if p.blueprint_id})
+    if blueprints and apps.is_installed("evennia_npcs"):
+        from evennia_npcs.models import NPCBlueprint
+
+        list(NPCBlueprint.objects.select_for_update().filter(pk__in=blueprints).order_by("pk"))
+    controllers = sorted({p.controller_id for p in participants if p.controller_id})
+    subjects = sorted({p.subject_id for p in participants if p.subject_id} - set(controllers))
+    if controllers:
+        list(ObjectDB.objects.select_for_update().filter(pk__in=controllers).order_by("pk"))
+    spawn_ids = sorted({p.spawn_id for p in participants if p.spawn_id})
+    if spawn_ids and apps.is_installed("evennia_npcs"):
+        from evennia_npcs.models import NPCSpawnRecord
+
+        list(NPCSpawnRecord.objects.select_for_update().filter(pk__in=spawn_ids).order_by("pk"))
+    if subjects:
+        list(ObjectDB.objects.select_for_update().filter(pk__in=subjects).order_by("pk"))
+    accounts = sorted({account.pk for p in participants for account in _participant_accounts(p)})
+    if accounts:
+        list(AccountDB.objects.select_for_update().filter(pk__in=accounts).order_by("pk"))
+    if scene_ids and apps.is_installed(conf.get("RP_CONTEST_SCENES_APP_LABEL")):
+        from evennia_scenes.models import Scene
+
+        list(Scene.objects.select_for_update().filter(pk__in=sorted(set(scene_ids))).order_by("pk"))
+    if session_character_ids and apps.is_installed(conf.get("RP_CONTEST_RPTRACKER_APP_LABEL")):
+        from evennia_rptracker.models import RPSession
+
+        participant_ids = [pk for pk in session_character_ids if pk]
+        list(
+            RPSession.objects.select_for_update()
+            .filter(
+                source_type=RPSession.Source.ROOM,
+                status__in=(
+                    RPSession.Status.ACTIVE,
+                    RPSession.Status.COMPLETED,
+                    RPSession.Status.FLAGGED,
+                ),
+            )
+            .filter(
+                Q(character_id__in=participant_ids) | Q(partners__partner_id__in=participant_ids)
+            )
+            .distinct()
+            .order_by("pk")
+        )
+
+
+def _pending_write(invitation):
+    changed = OpposedInvitation.objects.filter(
+        pk=invitation.pk, status=OpposedInvitation.Status.PENDING
+    ).update(status=F("status"))
+    if not changed:
+        raise ContestError("That contest is no longer pending.")
+    invitation.refresh_from_db()
+
+
+def _delivery_safe(invitation, recipient, other):
+    try:
+        if recipient.subject_id == invitation.challenger_id:
+            current_recipient = _participant_for_issuer(invitation)
+        elif recipient.subject_id == invitation.challenged_id:
+            current_recipient = _participant_for_subject(invitation.challenged, preferred=recipient)
+        else:
+            return False
+        if other.subject_id == invitation.challenger_id:
+            current_other = _participant_for_issuer(invitation)
+        elif other.subject_id == invitation.challenged_id:
+            current_other = _participant_for_subject(invitation.challenged, preferred=other)
+        else:
+            return False
+        if not _same_participant(recipient, current_recipient) or not _same_participant(
+            other, current_other
+        ):
+            return False
+        _require_private_recipient(current_recipient)
+        room = ObjectDB.objects.filter(pk=invitation.room_id).first()
+        if room is None or _room_id(current_recipient, current_other) != invitation.room_id:
+            return False
+        _communication_check(room, current_recipient, current_other)
+        _scene_check(current_recipient, current_other)
+        if _scene_invalid(invitation):
+            return False
+        return not _ignore_crossing(current_recipient, current_other)
+    except (ContestError, AttributeError, TypeError):
+        return False
+
+
+def _send_to_account(account_id, text, *, expected_controller=None, expected_subject=None):
+    if not account_id:
+        return False
+    account = AccountDB.objects.filter(pk=account_id).first()
+    if account is None:
+        return False
+    sessions = list(account.sessions.all())
+    for session in sorted(sessions, key=lambda item: getattr(item, "sessid", 0)):
+        try:
+            puppet = account.get_puppet(session)
+        except Exception:
+            puppet = getattr(session, "puppet", None)
+        if puppet is None:
+            continue
+        if expected_subject is not None and puppet.pk != expected_subject.pk:
+            if puppet.pk != getattr(expected_controller, "pk", None) and not (
+                _tagged_npc(puppet) and expected_controller is not None
+            ):
+                continue
+            if puppet.pk != getattr(expected_controller, "pk", None):
+                try:
+                    _, record = _npc_record(puppet)
+                except ContestError:
+                    continue
+                if record.controller_id != expected_controller.pk:
+                    continue
+        elif expected_controller is not None and puppet.pk != expected_controller.pk:
+            if not _tagged_npc(puppet):
+                continue
+            try:
+                _, record = _npc_record(puppet)
+            except ContestError:
+                continue
+            if record.controller_id != expected_controller.pk:
+                continue
+        try:
+            session.msg((text, MESSAGE_TYPE.copy()))
+        except Exception:
+            logger.exception("Opposed contest private delivery failed")
+        return True
+    return False
+
+
+def _send_participant(participant, text):
+    try:
+        if participant.account_id:
+            return _send_to_account(
+                participant.account_id,
+                text,
+                expected_controller=participant.controller,
+                expected_subject=participant.subject,
+            )
+        participant.controller.msg((text, MESSAGE_TYPE.copy()))
+        return True
+    except Exception:
+        logger.exception("Opposed contest private delivery failed")
+        return False
+
+
+def _after_commit(callback):
+    def safe():
+        try:
+            callback()
+        except Exception:
+            logger.exception("Opposed contest post-commit callback failed")
+
+    transaction.on_commit(safe)
+
+
+def _invitation_label(invitation):
+    return f"#{invitation.pk} {invitation.challenger_name}"
+
+
+def _send_invitation(invitation_id, recipient, issuer):
+    invitation = OpposedInvitation.objects.filter(pk=invitation_id).first()
+    if invitation is None or invitation.status != OpposedInvitation.Status.PENDING:
+        return
+    other = _participant_for_issuer(invitation)
+    if not _delivery_safe(invitation, recipient, other):
+        return
+    from evennia_rp_rules.ruleset import get_ruleset
+
+    stat = get_ruleset().stats.get(invitation.stat)
+    approach = stat.name if stat else invitation.stat
+    tag = narration.tag_name(invitation.tag)
+    detail = f"/{tag}" if tag else ""
+    comment = f" — {invitation.comment}" if invitation.comment else ""
+    _send_participant(
+        recipient,
+        f"{_invitation_label(invitation)} invites you to an opposed contest: "
+        f"{approach}{detail}{comment}. Answer with +contest/answer #{invitation.pk}=<stat>[/<tag>].",
+    )
+
+
+def _safe_public_result(record):
+    try:
+        if record.room_id:
+            from evennia_rp_contest.narration import announce_opposed
+
+            announce_opposed(record)
+    except Exception:
+        logger.exception("Opposed contest room announcement failed after commit")
+
+
+def _private_result(record, actor, target):
+    invitation = OpposedInvitation.objects.filter(pk=record.opposed_invitation_id).first()
+    if invitation is None:
+        return
+    for participant, rating, won in (
+        (actor, record.rating_display, record.outcome_key == "win"),
+        (target, record.opponent_rating_display, record.outcome_key == "loss"),
+    ):
+        try:
+            line = (
+                f"Your opposed contest as {_label(participant.subject)}: "
+                f"{rating}; {'you won' if won else 'you drew' if record.outcome_key == 'draw' else 'you lost'}."
+            )
+            other = target if participant is actor else actor
+            if _delivery_safe(invitation, participant, other):
+                _send_participant(participant, line)
+        except Exception:
+            logger.exception("Opposed contest private result delivery failed")
+
+
+def _opposed_detail(result, verdict, invitation, target, stat, tag, comment):
+    detail = result.as_dict()
+    # Preserve the untouched kernel outcome and result; contest verdict is a
+    # separate durable contract derived only from the signed exact margin.
+    detail["opposed_contest"] = {
+        "verdict": verdict,
+        "margin": str(result.resolution.margin),
+        "kernel_outcome": detail["outcome"],
+        "actor": {
+            "name": invitation.challenger_name,
+            "stat": invitation.stat,
+            "tag": invitation.tag,
+            "comment": invitation.comment,
+            "controller_id": invitation.challenger_controller_id,
+            "controller_name": invitation.challenger_controller_name,
+            "controller_account_id": invitation.challenger_controller_account_id,
+        },
+        "opponent": {
+            "name": invitation.challenged_name,
+            "stat": stat,
+            "tag": tag,
+            "comment": comment,
+            "controller_id": target.controller_id,
+            "controller_name": _label(target.controller),
+            "controller_account_id": target.account_id,
+        },
+    }
+    return detail
+
+
+def _validate_approach(stat, tag):
+    from evennia_rp_rules.ruleset import get_ruleset
+    from evennia_rp_rules.vocabulary import get_vocabulary
+
+    if stat not in get_ruleset().stats:
+        raise ContestError("Choose a valid stat.")
+    if tag and get_vocabulary().get(tag) is None:
+        raise ContestError("Choose a valid tag.")
+
+
+def issue(caller, challenged, stat, tag=None, comment="", *, session=None):
+    """Create a private pending invitation; no check is rolled yet."""
+    issuer = _participant_for_caller(caller, session=session)
+    target = _participant_for_subject(challenged, preferred=issuer)
+    _guest_check(issuer, target)
+    if issuer.subject_id == target.subject_id:
+        raise ContestError("Choose two distinct characters.")
+    _require_private_recipient(target)
+    _validate_approach(stat, tag)
+    comment = limited(comment)
+    room_id = _room_id(issuer, target)
+    room = ObjectDB.objects.filter(pk=room_id).first()
+    if room is None:
+        raise ContestError("That room is no longer available.")
+    _communication_check(room, issuer, target)
+    _scene_check(issuer, target)
+    if _ignore_crossing(issuer, target):
+        raise ContestError("You cannot start a contest with that character.")
+    scene_id = services.scene_id_for(issuer.subject)
+    if scene_id is None:
+        scene_id = services.scene_id_for(target.subject)
+    return _issue_atomic(issuer, target, room_id, scene_id, stat, tag, comment)
+
+
+@atomic_objects
+def _issue_atomic(issuer, target, room_id, scene_id, stat, tag, comment):
+    _lock_resources(
+        [issuer, target],
+        room_id=room_id,
+        scene_ids=[scene_id] if scene_id else (),
+        session_character_ids=[issuer.subject_id, target.subject_id],
+    )
+    # Re-resolve the caller and target after resource acquisition. A stale
+    # portrayal never grants consent for its replacement controller.
+    initial_issuer, initial_target = issuer, target
+    issuer = _participant_for_subject(initial_issuer.subject, preferred=initial_issuer)
+    issuer = replace(issuer, account_id=initial_issuer.account_id)
+    target = _participant_for_subject(initial_target.subject, preferred=initial_issuer)
+    target = replace(target, account_id=initial_target.account_id)
+    if (
+        not _same_participant(initial_issuer, issuer)
+        or not _same_participant(initial_target, target)
+        or issuer.subject_id == target.subject_id
+        or _room_id(issuer, target) != room_id
+    ):
+        raise ContestError("The characters' room or portrayal changed. Try again.")
+    _guest_check(issuer, target)
+    _require_private_recipient(target)
+    room = ObjectDB.objects.filter(pk=room_id).first()
+    _communication_check(room, issuer, target)
+    _scene_check(issuer, target)
+    if _ignore_crossing(issuer, target):
+        raise ContestError("You cannot start a contest with that character.")
+    invitation = OpposedInvitation.objects.create(
+        room_id=room_id,
+        room_name=room.key,
+        scene_id=scene_id,
+        challenger=issuer.subject,
+        challenger_name=_label(issuer.subject),
+        challenged=target.subject,
+        challenged_name=_label(target.subject),
+        challenger_controller=issuer.controller,
+        challenger_controller_name=_label(issuer.controller),
+        challenger_controller_account_id=issuer.account_id,
+        stat=stat,
+        tag=tag,
+        comment=comment,
+    )
+    _after_commit(lambda: _send_invitation(invitation.pk, target, issuer))
+    _after_commit(lambda: _send_participant(issuer, f"Contest #{invitation.pk} sent privately."))
+    return invitation
+
+
+def _terminal(invitation, status):
+    return OpposedInvitation.objects.filter(
+        pk=invitation.pk, status=OpposedInvitation.Status.PENDING
+    ).update(status=status, ended_at=timezone.now())
+
+
+def _ttl_expired(invitation, now):
+    ttl = conf.opposed_ttl()
+    return ttl is not None and now >= invitation.created_at + ttl
+
+
+def _scene_invalid(invitation):
+    label = conf.get("RP_CONTEST_SCENES_APP_LABEL")
+    if not invitation.scene_id or not apps.is_installed(label):
+        return False
+    from evennia_scenes.models import Scene
+
+    scene = Scene.objects.filter(pk=invitation.scene_id).first()
+    return scene is None or scene.status == Scene.Status.CLOSED or scene.is_archived
+
+
+def _session_ended(invitation):
+    label = conf.get("RP_CONTEST_RPTRACKER_APP_LABEL")
+    if not apps.is_installed(label):
+        return False
+    from evennia_rptracker.models import RPSession
+
+    session = (
+        RPSession.objects.filter(
+            source_type=RPSession.Source.ROOM,
+            status__in=(RPSession.Status.COMPLETED, RPSession.Status.FLAGGED),
+            ended_at__gte=invitation.created_at,
+        )
+        .filter(
+            Q(character_id__in=(invitation.challenger_id, invitation.challenged_id))
+            | Q(partners__partner_id__in=(invitation.challenger_id, invitation.challenged_id))
+        )
+        .distinct()
+    )
+    return session.exists()
+
+
+def _answer_error(invitation, now):
+    if _ttl_expired(invitation, now):
+        return "That contest has expired."
+    if (
+        invitation.room_id is None
+        or invitation.challenger_id is None
+        or invitation.challenged_id is None
+    ):
+        return "That contest is no longer available."
+    if _scene_invalid(invitation) or _session_ended(invitation):
+        return "That contest has expired."
+    return None
+
+
+def answer(caller, invitation_id, stat, tag=None, comment="", *, session=None, roller=None):
+    """Resolve a pending invitation once, using both current stat sources."""
+    invitation = OpposedInvitation.objects.filter(pk=invitation_id).first()
+    if invitation is None:
+        raise ContestError("No contest with that number.")
+    if invitation.status != OpposedInvitation.Status.PENDING:
+        raise ContestError("That contest is no longer pending.")
+    if _answer_error(invitation, timezone.now()):
+        _expire_one(invitation.pk)
+        raise ContestError("That contest has expired.")
+    target = _participant_for_caller(caller, session=session)
+    issuer = _participant_for_issuer(invitation)
+    _guest_check(issuer, target)
+    if target.subject_id != invitation.challenged_id:
+        raise ContestError("You are not currently authorized to answer that contest.")
+    _validate_approach(stat, tag)
+    comment = limited(comment)
+    room_id = invitation.room_id
+    _communication_check(ObjectDB.objects.filter(pk=room_id).first(), issuer, target)
+    _scene_check(issuer, target)
+    if _ignore_crossing(issuer, target):
+        raise ContestError("You cannot answer that contest.")
+    return _check_result(
+        _answer_atomic(
+            caller,
+            target,
+            issuer,
+            invitation_id,
+            invitation,
+            room_id,
+            stat,
+            tag,
+            comment,
+            session=session,
+            roller=roller,
+        )
+    )
+
+
+@atomic_objects
+def _answer_atomic(
+    caller,
+    target,
+    issuer,
+    invitation_id,
+    invitation_hint,
+    room_id,
+    stat,
+    tag,
+    comment,
+    *,
+    session,
+    roller,
+):
+    # SQLite's first statement in this transaction is a real room-row write.
+    # Other databases lock partner state in its shared order before the invite.
+    _lock_resources(
+        [issuer, target],
+        room_id=room_id,
+        scene_ids=[invitation_hint.scene_id] if invitation_hint.scene_id else (),
+        session_character_ids=[invitation_hint.challenger_id, invitation_hint.challenged_id],
+    )
+    invitation = OpposedInvitation.objects.filter(pk=invitation_id).first()
+    if invitation is None or invitation.status != OpposedInvitation.Status.PENDING:
+        raise ContestError("That contest is no longer pending.")
+    now = timezone.now()
+    _pending_write(invitation)
+    if _answer_error(invitation, now):
+        _terminal(invitation, OpposedInvitation.Status.EXPIRED)
+        return ContestError("That contest has expired.")
+    if invitation.room_id != room_id or invitation.challenged_id != target.subject_id:
+        raise ContestError("That contest changed. List it again and retry.")
+    # Resolve fresh references, permission and current controller ownership.
+    issuer_hint, target_hint = issuer, target
+    issuer = _participant_for_issuer(invitation)
+    target = _participant_for_caller(caller, session=session)
+    if (
+        not _same_participant(issuer_hint, issuer)
+        or not _same_participant(target_hint, target)
+        or target.subject_id != invitation.challenged_id
+    ):
+        raise ContestError("You are not currently authorized to answer that contest.")
+    _guest_check(issuer, target)
+    room = ObjectDB.objects.filter(pk=invitation.room_id).first()
+    if room is None:
+        _terminal(invitation, OpposedInvitation.Status.EXPIRED)
+        return ContestError("That contest has expired.")
+    if _room_id(issuer, target) != invitation.room_id:
+        raise ContestError("Both characters must still be in the contest room.")
+    _communication_check(room, issuer, target)
+    _scene_check(issuer, target)
+    if _ignore_crossing(issuer, target):
+        raise ContestError("You cannot answer that contest.")
+    try:
+        check = Check(
+            "test",
+            issuer.subject,
+            invitation.stat,
+            tags=[invitation.tag] if invitation.tag else [],
+            opponent=target.subject,
+            opponent_stat=stat,
+            opponent_tags=[tag] if tag else [],
+            context={
+                "room": room.pk,
+                "scene_id": invitation.scene_id,
+                "opposed_contest": invitation.pk,
+            },
+        )
+        result = resolve_check(check, roller=roller, send_signal=False)
+    except (CheckError, ValueError, KeyError) as exc:
+        raise ContestError("One of those approaches is unavailable; no roll was made.") from exc
+
+    margin = result.resolution.margin
+    verdict = "win" if margin > 0 else "loss" if margin < 0 else "draw"
+    degree = 1 if verdict == "win" else -1 if verdict == "loss" else 0
+    actor_rating = result.actor_rating.display()
+    target_rating = result.target_rating.display()
+    detail = _opposed_detail(result, verdict, invitation, target, stat, tag, comment)
+    record = CheckRecord.objects.create(
+        record_type=CheckRecord.RecordType.OPPOSED,
+        character=issuer.subject,
+        actor_name=invitation.challenger_name,
+        opponent=target.subject,
+        opponent_name=invitation.challenged_name,
+        opponent_stat=stat,
+        opponent_tag=tag,
+        opponent_rating_display=target_rating,
+        opponent_comment=comment,
+        actor_controller=issuer.controller,
+        actor_controller_name=invitation.challenger_controller_name,
+        actor_controller_account_id=invitation.challenger_controller_account_id,
+        opponent_controller=target.controller,
+        opponent_controller_name=_label(target.controller),
+        opponent_controller_account_id=target.account_id,
+        opposed_invitation=invitation,
+        room=room,
+        room_name=invitation.room_name,
+        scene_id=invitation.scene_id,
+        stat=invitation.stat,
+        tag=invitation.tag,
+        rating_display=actor_rating,
+        difficulty="Opposed",
+        outcome_key=verdict,
+        outcome_degree=degree,
+        is_success=verdict == "win",
+        comment=invitation.comment,
+        detail=detail,
+    )
+    invitation.status = OpposedInvitation.Status.RESOLVED
+    invitation.ended_at = now
+    invitation.save(update_fields=["status", "ended_at"])
+    if apps.is_installed("evennia_npcs"):
+        from evennia_npcs.services import note_activity
+
+        acted = set()
+        for participant in (issuer, target):
+            if _tagged_npc(participant.subject) and participant.subject_id not in acted:
+                note_activity(participant.subject, participant.controller)
+                acted.add(participant.subject_id)
+    from evennia_rp_rules.signals import check_resolved
+
+    check_resolved.send(sender=Check, check=result.check, result=result)
+    signals.check_recorded.send(sender=CheckRecord, record=record, result=result)
+    _after_commit(lambda: _safe_public_result(record))
+    _after_commit(lambda: _private_result(record, issuer, target))
+    return record
+
+
+def _check_result(value):
+    if isinstance(value, ContestError):
+        raise value
+    return value
+
+
+def refuse(caller, invitation_id, *, session=None):
+    invitation = OpposedInvitation.objects.filter(pk=invitation_id).first()
+    if invitation is None:
+        raise ContestError("No contest with that number.")
+    result, participant, issuer = _terminal_action(
+        caller, invitation, OpposedInvitation.Status.REFUSED, session=session
+    )
+    _after_commit(lambda: _send_participant(participant, f"You refused contest #{invitation.pk}."))
+    _after_commit(
+        lambda: _send_safe_issuer(
+            invitation,
+            issuer,
+            f"{invitation.challenged_name} refused contest #{invitation.pk}.",
+        )
+    )
+    return result
+
+
+def cancel(caller, invitation_id, *, session=None):
+    invitation = OpposedInvitation.objects.filter(pk=invitation_id).first()
+    if invitation is None:
+        raise ContestError("No contest with that number.")
+    result, issuer, target = _terminal_action(
+        caller, invitation, OpposedInvitation.Status.CANCELLED, session=session
+    )
+    _after_commit(lambda: _send_participant(issuer, f"You cancelled contest #{invitation.pk}."))
+    _after_commit(lambda: _send_cancelled(invitation, target))
+    return result
+
+
+def _terminal_action(caller, invitation_hint, status, *, session=None):
+    if _answer_error(invitation_hint, timezone.now()):
+        _expire_one(invitation_hint.pk)
+        raise ContestError("That contest has expired.")
+    issuer_hint = _participant_for_issuer(invitation_hint)
+    target_hint = _participant_for_subject(invitation_hint.challenged, preferred=issuer_hint)
+    room_id = invitation_hint.room_id
+    if room_id is None:
+        raise ContestError("That contest is no longer available.")
+    expired = False
+    with transaction.atomic():
+        _lock_resources(
+            [issuer_hint, target_hint],
+            room_id=room_id,
+            scene_ids=[invitation_hint.scene_id] if invitation_hint.scene_id else (),
+            session_character_ids=[invitation_hint.challenger_id, invitation_hint.challenged_id],
+        )
+        invitation = OpposedInvitation.objects.filter(pk=invitation_hint.pk).first()
+        if invitation is None:
+            raise ContestError("That contest is no longer available.")
+        _pending_write(invitation)
+        if _answer_error(invitation, timezone.now()):
+            _terminal(invitation, OpposedInvitation.Status.EXPIRED)
+            invitation.status = OpposedInvitation.Status.EXPIRED
+            invitation.ended_at = timezone.now()
+            expired = True
+        else:
+            issuer = _participant_for_issuer(invitation)
+            actor = _participant_for_caller(caller, session=session)
+            target = _participant_for_subject(invitation.challenged, preferred=issuer)
+            room = ObjectDB.objects.filter(pk=room_id).first()
+            if room is None:
+                _terminal(invitation, OpposedInvitation.Status.EXPIRED)
+                invitation.status = OpposedInvitation.Status.EXPIRED
+                invitation.ended_at = timezone.now()
+                expired = True
+            else:
+                if status == OpposedInvitation.Status.REFUSED:
+                    if (
+                        actor.subject_id != invitation.challenged_id
+                        or actor.controller_id != target.controller_id
+                    ):
+                        raise ContestError("You cannot refuse that contest.")
+                elif (
+                    actor.subject_id != invitation.challenger_id
+                    or actor.controller_id != invitation.challenger_controller_id
+                    or (
+                        invitation.challenger_controller_account_id
+                        and actor.account_id != invitation.challenger_controller_account_id
+                    )
+                ):
+                    raise ContestError("You cannot cancel that contest.")
+                _guest_check(issuer, target)
+                _communication_check(room, issuer, target)
+                _scene_check(issuer, target)
+                if _ignore_crossing(issuer, target):
+                    raise ContestError("You cannot complete that contest action.")
+                changed = _terminal(invitation, status)
+                if not changed:
+                    raise ContestError("That contest is no longer pending.")
+                invitation.refresh_from_db()
+    if expired:
+        raise ContestError("That contest has expired.")
+    if status == OpposedInvitation.Status.REFUSED:
+        return invitation, actor, issuer
+    return invitation, actor, target
+
+
+def _send_safe_issuer(invitation, issuer, text):
+    current = _participant_for_issuer(invitation)
+    target = _participant_for_subject(invitation.challenged)
+    if _delivery_safe(invitation, current, target):
+        _send_participant(current, text)
+
+
+def _send_cancelled(invitation, target):
+    if invitation.status != OpposedInvitation.Status.CANCELLED:
+        return
+    issuer = _participant_for_issuer(invitation)
+    if _delivery_safe(invitation, target, issuer):
+        _send_participant(target, f"Contest #{invitation.pk} was cancelled.")
+
+
+def list_pending(caller, *, session=None):
+    participant = _participant_for_caller(caller, session=session)
+    issuer = OpposedInvitation.objects.filter(
+        challenger_id=participant.subject_id,
+        challenger_controller_id=participant.controller_id,
+        status=OpposedInvitation.Status.PENDING,
+    )
+    if participant.account_id:
+        issuer = issuer.filter(challenger_controller_account_id=participant.account_id)
+    received = OpposedInvitation.objects.filter(
+        challenged_id=participant.subject_id,
+        status=OpposedInvitation.Status.PENDING,
+    )
+    visible = []
+    for invitation in (*issuer, *received):
+        try:
+            other = _participant_for_issuer(invitation)
+            if invitation.challenged_id == participant.subject_id:
+                if _ignore_crossing(other, participant):
+                    continue
+                other_name = invitation.challenger_name
+                direction = "received"
+            else:
+                target = _participant_for_subject(invitation.challenged, preferred=participant)
+                if _ignore_crossing(participant, target):
+                    continue
+                other_name = invitation.challenged_name
+                direction = "sent"
+            if _answer_error(invitation, timezone.now()):
+                _expire_one(invitation.pk)
+                continue
+            visible.append(
+                f"#{invitation.pk} {direction}: {other_name} — "
+                f"{invitation.stat}{'/' + invitation.tag if invitation.tag else ''}"
+            )
+        except ContestError:
+            continue
+    return visible
+
+
+def _expire_one(invitation_id):
+    OpposedInvitation.objects.filter(
+        pk=invitation_id, status=OpposedInvitation.Status.PENDING
+    ).update(status=OpposedInvitation.Status.EXPIRED, ended_at=timezone.now())

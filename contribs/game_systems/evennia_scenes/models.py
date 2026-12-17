@@ -138,16 +138,27 @@ class Scene(AbstractArchived):
 
     def save(self, *args, **kwargs):
         """Allocate an immutable public number when a scene is first saved."""
-        if self.pk:
-            previous = (
-                type(self)
-                .all_objects.filter(pk=self.pk)
-                .values_list("scene_number", flat=True)
-                .first()
+        update_fields = kwargs.get("update_fields")
+        lifecycle_save = bool(
+            self.pk
+            and (
+                self.status == self.Status.CLOSED
+                or self.is_archived
+                or (
+                    update_fields is not None
+                    and {"status", "is_archived"}.intersection(update_fields)
+                )
             )
-            if previous is not None and self.scene_number != previous:
-                raise ValueError("scene_number is immutable")
+        )
+        if lifecycle_save:
+            # Keep the persisted close/archive and the opposed-consent
+            # post_save invalidation under one row lock. A concurrent resume
+            # cannot reopen the consent window between the two writes.
+            with transaction.atomic():
+                self._check_scene_number()
+                return super().save(*args, **kwargs)
 
+        self._check_scene_number()
         if self.scene_number is not None:
             return super().save(*args, **kwargs)
 
@@ -167,6 +178,17 @@ class Scene(AbstractArchived):
             except IntegrityError:
                 self.scene_number = None
         raise IntegrityError("Could not allocate a unique scene number after 5 attempts.")
+
+    def _check_scene_number(self):
+        if self.pk:
+            previous = (
+                type(self)
+                .all_objects.filter(pk=self.pk)
+                .values_list("scene_number", flat=True)
+                .first()
+            )
+            if previous is not None and self.scene_number != previous:
+                raise ValueError("scene_number is immutable")
 
     def start(self):
         """Transition from OPEN to ACTIVE on first pose."""

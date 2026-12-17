@@ -7,8 +7,8 @@ from datetime import timedelta
 from django.test import override_settings
 from django.utils import timezone
 
-from evennia_rp_contest import expiry, services, signals
-from evennia_rp_contest.models import Challenge, CheckRecord
+from evennia_rp_contest import expiry, opposed, services, signals
+from evennia_rp_contest.models import Challenge, CheckRecord, OpposedInvitation
 from evennia_rp_contest.parsing import ChallengeRequest, ContestError, parse_challenge, parse_test
 
 from .base import ContestTest
@@ -236,6 +236,90 @@ class ServiceTests(ContestTest):
     )
     def test_custom_scene_resolver(self):
         self.assertEqual(services.scene_id_for(self.char2), 4242)
+
+    def test_opposed_consent_resolves_once_and_draw_uses_margin_sign(self):
+        from unittest.mock import patch
+
+        with patch("evennia_rp_contest.opposed._has_live_session", return_value=True):
+            invitation = opposed.issue(
+                self.char2,
+                self.char1,
+                "brawn",
+                "climbing",
+                "steady pull",
+            )
+            self.assertEqual(invitation.status, OpposedInvitation.Status.PENDING)
+            self.assertEqual(opposed.list_pending(self.char2)[0].split()[1], "sent:")
+            self.assertEqual(opposed.list_pending(self.char1)[0].split()[1], "received:")
+            with patch(
+                "evennia_rp_contest.opposed.resolve_check", wraps=opposed.resolve_check
+            ) as roll:
+                record = opposed.answer(
+                    self.char1,
+                    invitation.pk,
+                    "brains",
+                    comment="careful counter",
+                    roller=self.scripted(0),
+                )
+                self.assertEqual(roll.call_count, 1)
+                self.assertTrue(roll.call_args.args[0].opposed)
+                self.assertEqual(roll.call_args.args[0].kind, "test")
+                self.assertEqual(roll.call_args.args[0].context["opposed_contest"], invitation.pk)
+            invitation.refresh_from_db()
+            self.assertEqual(invitation.status, OpposedInvitation.Status.RESOLVED)
+            self.assertEqual(record.record_type, CheckRecord.RecordType.OPPOSED)
+            self.assertEqual(record.outcome_key, "draw")
+            self.assertEqual(record.outcome_degree, 0)
+            self.assertFalse(record.is_success)
+            self.assertEqual(record.detail["outcome"]["key"], "good")
+            self.assertEqual(record.detail["opposed_contest"]["verdict"], "draw")
+            self.assertEqual(record.comment, "steady pull")
+            self.assertEqual(record.opponent_comment, "careful counter")
+            self.assertEqual(CheckRecord.objects.count(), 1)
+            with self.assertRaisesRegex(ContestError, "no longer pending"):
+                opposed.answer(self.char1, invitation.pk, "brains", roller=self.scripted(0))
+            self.assertEqual(CheckRecord.objects.count(), 1)
+
+    def test_opposed_win_uses_signed_margin_even_when_kernel_grade_is_discordant(self):
+        from unittest.mock import patch
+
+        self.char2.attributes.add("contest_test_stats", {"brawn": "High"})
+        self.char1.attributes.add("contest_test_stats", {"brawn": "Low"})
+        with patch("evennia_rp_contest.opposed._has_live_session", return_value=True):
+            invitation = opposed.issue(self.char2, self.char1, "brawn")
+            record = opposed.answer(self.char1, invitation.pk, "brawn", roller=self.scripted(0))
+        self.assertGreater(float(record.detail["resolution"]["margin"]), 0)
+        self.assertEqual(record.outcome_key, "win")
+        self.assertEqual(record.outcome_degree, 1)
+        self.assertTrue(record.is_success)
+        self.assertEqual(record.detail["outcome"]["key"], "great")
+
+    def test_opposed_refusal_and_cancellation_do_not_roll_or_record(self):
+        from unittest.mock import patch
+
+        with patch("evennia_rp_contest.opposed._has_live_session", return_value=True):
+            refused = opposed.issue(self.char2, self.char1, "brawn")
+            opposed.refuse(self.char1, refused.pk)
+            refused.refresh_from_db()
+            self.assertEqual(refused.status, OpposedInvitation.Status.REFUSED)
+
+            cancelled = opposed.issue(self.char2, self.char1, "brains")
+            opposed.cancel(self.char2, cancelled.pk)
+            cancelled.refresh_from_db()
+            self.assertEqual(cancelled.status, OpposedInvitation.Status.CANCELLED)
+        self.assertFalse(CheckRecord.objects.exists())
+
+    @override_settings(RP_CONTEST_OPPOSED_TTL=None)
+    def test_disabling_opposed_ttl_does_not_expire_pending_invites(self):
+        from unittest.mock import patch
+
+        with patch("evennia_rp_contest.opposed._has_live_session", return_value=True):
+            invitation = opposed.issue(self.char2, self.char1, "brawn")
+        old_time = timezone.now() - timedelta(days=1)
+        OpposedInvitation.objects.filter(pk=invitation.pk).update(created_at=old_time)
+        self.assertEqual(expiry.sweep_idle(now=timezone.now()), 0)
+        invitation.refresh_from_db()
+        self.assertEqual(invitation.status, OpposedInvitation.Status.PENDING)
 
 
 def custom_scene_id(caller):
