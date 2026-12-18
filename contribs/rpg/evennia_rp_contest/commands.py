@@ -230,7 +230,13 @@ class CmdContest(StrictSwitchMixin, MuxCommand):
         room = self.caller.location
         if room is None:
             raise ContestError("You need to be in a room to contest another character.")
-        contents = [obj for obj in room.contents if obj.is_typeclass(DefaultCharacter, exact=False)]
+        contents = [
+            obj
+            for obj in room.contents
+            if obj.is_typeclass(DefaultCharacter, exact=False)
+            and obj.access(self.caller, "search", default=True)
+            and obj.access(self.caller, "view")
+        ]
         value = ref.strip()
         if value.startswith("#") and value[1:].isdecimal():
             matches = [obj for obj in contents if obj.pk == int(value[1:])]

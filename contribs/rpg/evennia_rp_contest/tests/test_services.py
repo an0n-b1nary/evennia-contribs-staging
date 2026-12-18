@@ -407,6 +407,27 @@ class ServiceTests(ContestTest):
             )
         self.assertFalse(CheckRecord.objects.exists())
 
+    def test_one_pending_invitation_per_direction_until_it_ends(self):
+        from unittest.mock import patch
+
+        with patch("evennia_rp_contest.opposed._has_live_session", return_value=True):
+            first = opposed.issue(self.char2, self.char1, "brawn")
+            with self.assertRaisesRegex(ContestError, f"Contest #{first.pk} .* still pending"):
+                opposed.issue(self.char2, self.char1, "brains")
+            reverse = opposed.issue(self.char1, self.char2, "brawn")
+
+            OpposedInvitation.objects.filter(pk=first.pk).update(
+                created_at=timezone.now() - timedelta(hours=4)
+            )
+            second = opposed.issue(self.char2, self.char1, "brains")
+
+        first.refresh_from_db()
+        reverse.refresh_from_db()
+        self.assertEqual(first.status, OpposedInvitation.Status.EXPIRED)
+        self.assertEqual(reverse.status, OpposedInvitation.Status.PENDING)
+        self.assertEqual(second.status, OpposedInvitation.Status.PENDING)
+        self.assertEqual(OpposedInvitation.objects.count(), 3)
+
     def test_guests_cannot_start_shared_contests(self):
         from unittest.mock import patch
 

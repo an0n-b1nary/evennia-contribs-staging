@@ -172,7 +172,7 @@ class ContestRaceTests(ContestMixin, EvenniaTestMixin, TransactionTestCase):
         self.assertFalse(CheckRecord.objects.filter(opposed_invitation=invitation).exists())
 
         ignore.remove_entry(self.account, self.char2)
-        invitation = self._invite()
+        # The refused answer left the invitation pending; one pair has one at a time.
         record_id, changed = committed_race(
             lambda: self._answer(invitation.pk).pk,
             set_ignore,

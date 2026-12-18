@@ -63,6 +63,12 @@ class CommandTests(ContestCommandTest):
         )
         self.assertFalse(OpposedInvitation.objects.exists())
 
+    def test_contest_lookup_skips_characters_the_caller_cannot_see(self):
+        self.char2.locks.add("view:false()")
+        for ref in (f"#{self.char2.pk}", self.char2.key):
+            self.call(CmdContest(), f"{ref}=brawn", "No character by that name", caller=self.char1)
+        self.assertFalse(OpposedInvitation.objects.exists())
+
     def test_opposed_public_history_hides_ratings_and_review_keeps_detail(self):
         from unittest.mock import patch
 

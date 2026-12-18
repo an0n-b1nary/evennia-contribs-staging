@@ -732,6 +732,7 @@ class TrackerTests(ContestTest):
             self.assertEqual(before_end.status, OpposedInvitation.Status.EXPIRED)
             self.assertEqual(after_end.status, OpposedInvitation.Status.PENDING)
 
+            opposed.cancel(self.char2, after_end.pk)
             channel_invite = opposed.issue(self.char2, self.char1, "brawn")
             channel_session = RPSession.objects.create(
                 character=self.char2,

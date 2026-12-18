@@ -76,7 +76,9 @@ their approach and answers it; neither side rolls until that answer. The room
 then sees one shared result and its public history entry. Both comments and
 approaches are shown, and ratings appear only when
 `RP_CONTEST_SHOW_RATINGS_TO_ROOM` is enabled. Each participant privately gets
-their own base rating. An exact tie is a draw. Pending invitations expire after
+their own base rating. An exact tie is a draw. A subject may have one pending
+invitation to the same character at a time, and `+contest` finds only
+characters in the room the sender can see. Pending invitations expire after
 three hours by default. Setting `RP_CONTEST_OPPOSED_TTL = None` disables only
 age-based expiry; invitations still expire when their scene closes, is
 archived or is deleted, or when either subject's room RP session ends. Ignore

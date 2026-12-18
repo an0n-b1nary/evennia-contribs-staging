@@ -26,8 +26,9 @@ When two characters test against each other, send a private invitation with
 other character chooses their own approach with
 `+contest/answer #1=Resolve # I do not blink.` The invitation shows no rating,
 and there is no roll until the other player answers. You can refuse an
-invitation or cancel one you sent. `+contest` lists invitations still waiting
-for an answer.
+invitation or cancel one you sent. You can have one invitation waiting for the
+same character at a time; cancel it to send a different approach. `+contest`
+lists invitations still waiting for an answer.
 
 Both characters must still be in the same room when the answer is made. Ignore
 is checked in either direction before the invitation and again before rolling.

@@ -8,6 +8,7 @@
 ## [0.3.0] - 2026-12-17
 
 - Add private `+contest` invitations and one-roll opposed resolution, including a neutral draw, no rewards or inbox delivery, a three-hour expiry, privacy/Ignore checks, and optional NPC, scene, tracker and chargen integration.
+- Allow one pending invitation from a subject to the same character at a time, and find `+contest` targets only among characters the sender can see.
 - Add the opposed invitation migration and typed shared-ledger snapshots while preserving ordinary and bound test records.
 
 ## 0.2.0

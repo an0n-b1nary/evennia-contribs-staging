@@ -46,8 +46,10 @@ REQUIRED_CORE = (
     "ServiceTests.test_opposed_refusal_and_cancellation_do_not_roll_or_record",
     "ServiceTests.test_guests_cannot_start_shared_contests",
     "ServiceTests.test_opposed_ttl_expires_old_pending_invites",
+    "ServiceTests.test_one_pending_invitation_per_direction_until_it_ends",
     "CommandTests.test_contest_command_lists_answers_and_refuses_room_characters",
     "CommandTests.test_contest_lookup_is_room_scoped_and_cmdset_registers_it",
+    "CommandTests.test_contest_lookup_skips_characters_the_caller_cannot_see",
     "CommandTests.test_opposed_public_history_hides_ratings_and_review_keeps_detail",
     "ParsingTests.test_opposed_invite_and_answer_parse_distinct_approaches",
 )

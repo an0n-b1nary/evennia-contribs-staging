@@ -925,6 +925,7 @@ def _issue_atomic(
     if _scene_id_invalid(fresh_scene_id):
         raise ContestError("The scene changed before that contest could be sent.")
     _validate_approach(stat, tag)
+    _reject_duplicate(issuer, target)
     invitation = OpposedInvitation.objects.create(
         room_id=room_id,
         room_name=room.key,
@@ -943,6 +944,24 @@ def _issue_atomic(
     _after_commit(lambda: _send_invitation(invitation.pk, target, issuer))
     _after_commit(lambda: _send_participant(issuer, f"Contest #{invitation.pk} sent privately."))
     return invitation
+
+
+def _reject_duplicate(issuer, target):
+    """Allow one pending invitation from one subject to another at a time."""
+    now = timezone.now()
+    pending = OpposedInvitation.objects.filter(
+        challenger_id=issuer.subject_id,
+        challenged_id=target.subject_id,
+        status=OpposedInvitation.Status.PENDING,
+    )
+    for invitation in pending:
+        if _answer_error(invitation, now):
+            _expire_one(invitation.pk)
+        else:
+            raise ContestError(
+                f"Contest #{invitation.pk} to that character is still pending; "
+                f"withdraw it with +contest/cancel #{invitation.pk} first."
+            )
 
 
 def _terminal(invitation, status):
