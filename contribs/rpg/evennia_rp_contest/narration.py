@@ -44,11 +44,50 @@ TEST_TEMPLATE = (
 
 def public_text(record):
     """Plain public line for a scene log; never includes the hidden breakdown."""
+    if record.record_type == record.RecordType.OPPOSED:
+        return OPPOSED_TEMPLATE.format_map(opposed_values(record))
     return TEST_TEMPLATE.format_map(test_values(record))
 
 
 def announce_test(record, *, result=None):
     emit(record.room, TEST_TEMPLATE, test_values(record), actor=record.character)
+
+
+def opposed_values(record):
+    ruleset = get_ruleset()
+    actor_stat = ruleset.stats.get(record.stat)
+    target_stat = ruleset.stats.get(record.opponent_stat)
+    result = {
+        "actor": record.actor_name,
+        "actor_stat": actor_stat.name if actor_stat else record.stat,
+        "actor_tag": f" ({tag_name(record.tag)})" if record.tag else "",
+        "actor_comment": f" — {record.comment}" if record.comment else "",
+        "opponent": record.opponent_name,
+        "opponent_stat": target_stat.name if target_stat else record.opponent_stat,
+        "opponent_tag": f" ({tag_name(record.opponent_tag)})" if record.opponent_tag else "",
+        "opponent_comment": f" — {record.opponent_comment}" if record.opponent_comment else "",
+        "verdict": {
+            "win": "wins",
+            "loss": "loses to",
+            "draw": "draws with",
+        }.get(record.outcome_key, "contests"),
+        "ratings": "",
+    }
+    if conf.get("RP_CONTEST_SHOW_RATINGS_TO_ROOM"):
+        result["ratings"] = f" [{record.rating_display} vs {record.opponent_rating_display}]"
+    return result
+
+
+OPPOSED_TEMPLATE = (
+    "{actor} ({actor_stat}{actor_tag}) {verdict} {opponent} "
+    "({opponent_stat}{opponent_tag}){ratings}."
+    "{actor_comment}{opponent_comment}"
+)
+
+
+def announce_opposed(record):
+    """Emit the one shared, safe room line for an accepted opposed contest."""
+    emit(record.room, OPPOSED_TEMPLATE, opposed_values(record), actor=record.character)
 
 
 def announce_challenge(challenge, *, verb, actor=None):

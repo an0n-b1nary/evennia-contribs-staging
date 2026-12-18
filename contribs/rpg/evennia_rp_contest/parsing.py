@@ -23,6 +23,22 @@ class TestRequest:
 
 
 @dataclass(frozen=True)
+class ContestRequest:
+    target: str
+    stat: str
+    tag: str | None = None
+    comment: str = ""
+
+
+@dataclass(frozen=True)
+class ContestAnswerRequest:
+    number: int
+    stat: str
+    tag: str | None = None
+    comment: str = ""
+
+
+@dataclass(frozen=True)
 class ChallengeRequest:
     difficulty: str
     description: str
@@ -72,6 +88,28 @@ def parse_test(text):
         challenge = number(ref)
     stat, tag = approach(body)
     return TestRequest(stat, tag, challenge, limited(comment))
+
+
+def parse_contest(text):
+    body, comment = split_comment(text)
+    if body.count("=") != 1:
+        raise ContestError("Usage: +contest <character>=<stat>[/<tag>] [# comment]")
+    target, value = (part.strip() for part in body.split("=", 1))
+    if not target or not value:
+        raise ContestError("Name a character and an approach.")
+    stat, tag = approach(value)
+    return ContestRequest(target, stat, tag, limited(comment))
+
+
+def parse_contest_answer(text):
+    body, comment = split_comment(text)
+    if body.count("=") != 1:
+        raise ContestError("Usage: +contest/answer #n=<stat>[/<tag>] [# comment]")
+    ref, value = (part.strip() for part in body.split("=", 1))
+    if not value:
+        raise ContestError("Give your approach.")
+    stat, tag = approach(value)
+    return ContestAnswerRequest(number(ref), stat, tag, limited(comment))
 
 
 def parse_challenge(text, *, once=False):

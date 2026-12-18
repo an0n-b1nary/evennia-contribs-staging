@@ -350,6 +350,11 @@ class NPCCmdSet(CmdSet):
         if apps.is_installed("evennia_rp_contest"):
             self.add(contest_command())
             self.add(challenge_command())
+            from evennia_rp_contest import commands as contest_commands
+
+            opposed_command = getattr(contest_commands, "CmdContest", None)
+            if opposed_command is not None:
+                self.add(opposed_command())
 
 
 class CmdNPCIC(StrictSwitchMixin, CmdIC):

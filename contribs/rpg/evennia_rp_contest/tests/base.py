@@ -26,6 +26,8 @@ class ContestMixin(RulesetTestMixin):
         self.addCleanup(override.disable)
         for character in (self.char1, self.char2):
             character.attributes.add("contest_test_stats", {k: "Mid" for k in self.ruleset.stats})
+        self.account.characters.add(self.char1)
+        self.account2.characters.add(self.char2)
 
 
 class ContestTest(ContestMixin, EvenniaTest):

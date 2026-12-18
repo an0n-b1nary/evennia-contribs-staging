@@ -9,7 +9,7 @@ from django.test import override_settings
 from evennia.utils.test_resources import BaseEvenniaCommandTest
 
 from evennia_npcs import services as svc
-from evennia_npcs.commands import CmdNPCPose, NPCCmdSet
+from evennia_npcs.commands import CmdNPCPose, NPCCmdSet, NPCFullCmdSet
 from evennia_npcs.models import NPCSceneAppearance, PlotNPCLink
 from evennia_rp_rules.ruleset import get_ruleset
 
@@ -78,6 +78,8 @@ class NPCPartnerSeams(BaseEvenniaCommandTest):
         from evennia_npcs.commands import contest_command
         from evennia_rp_contest.models import CheckRecord
 
+        self.assertIsNotNone(NPCCmdSet().get("+contest"))
+        self.assertIsNotNone(NPCFullCmdSet().get("+contest"))
         self.call(
             contest_command()(), self.stat.key, f"Guest (NPC, played by {self.char1.key}) tests"
         )
@@ -85,4 +87,7 @@ class NPCPartnerSeams(BaseEvenniaCommandTest):
 
     @skipUnless(not apps.is_installed("evennia_rp_contest"), "contest present")
     def test_contest_absence_does_not_import_or_register_command(self):
+        self.assertFalse(apps.is_installed("evennia_rp_contest"))
+        self.assertIsNone(NPCCmdSet().get("+contest"))
+        self.assertIsNone(NPCFullCmdSet().get("+contest"))
         self.assertIsNone(NPCCmdSet().get("+test"))

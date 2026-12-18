@@ -15,6 +15,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   refuse a tag whose key, name or alias another tag already uses, as the
   ruleset already does for its own tags.
 
+## [0.6.1] - 2026-12-16
+
+- Lock both distinct finalized subjects after a successful opposed contest, with rollback-safe cache handling and commit-time lock messages.
+
 ## 0.6.0
 
 ### Breaking

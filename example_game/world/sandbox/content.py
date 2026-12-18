@@ -197,12 +197,15 @@ OOC_ROOMS = (
     OocRoom(
         slug="proving",
         name="Proving Grounds",
-        desc="[Placeholder] A workshop for character sheets, abilities and shared RP challenges.",
+        desc="[Placeholder] A workshop for character sheets, abilities, shared RP challenges and opposed contests.",
         plaque=(
             "[Placeholder] Start a sheet with +stats, choose a grade for every stat, "
             "then +stats/finalize. +pips sets + and weakness pips; +spend/ability "
             "buys a specialization from your starting allowance. Anyone may set "
             "a challenge with +challenge/new. Choose an approach; suggestions are optional. "
+            "Invite the other demo character with +contest <name>=<stat>/<tag>; "
+            "they answer with +contest/answer #<invite>=<stat>/<tag>. Neither side rolls "
+            "until the answer. The room sees one shared result; a tie is a draw. "
             "IC poses and tests lock pips and loadout. +unlock announces a change. "
             "The two demonstration characters have finalized sheets; Builder mode "
             "lets you inspect them with +sheet <name> or puppet the stat-block dummy. "
@@ -225,6 +228,10 @@ OOC_ROOMS = (
             "+lock",
             "+unlock",
             "+test",
+            "+contest",
+            "+contest/answer",
+            "+contest/refuse",
+            "+contest/cancel",
             "+challenge/new",
             "+challenge/edit",
             "+challenge/void",

@@ -6,9 +6,9 @@ from unittest.mock import patch
 
 from django.test import override_settings
 
-from evennia_rp_contest import services
-from evennia_rp_contest.commands import CmdChallenge, CmdTest, ContestCmdSet
-from evennia_rp_contest.models import Challenge, CheckRecord
+from evennia_rp_contest import narration, opposed, services
+from evennia_rp_contest.commands import CmdChallenge, CmdContest, CmdTest, ContestCmdSet
+from evennia_rp_contest.models import Challenge, CheckRecord, OpposedInvitation
 from evennia_rp_contest.parsing import ChallengeRequest, parse_challenge, parse_test
 from evennia_rp_rules.dice import ScriptedRoller
 from evennia_rp_rules.modifiers import ScoreBonus
@@ -25,6 +25,100 @@ def hidden_adapter(obj):
 
 
 class CommandTests(ContestCommandTest):
+    def test_contest_command_lists_answers_and_refuses_room_characters(self):
+        with patch("evennia_rp_contest.opposed._has_live_session", return_value=True):
+            output = self.call(
+                CmdContest(), f"#{self.char2.pk}=brawn/climbing # steady", caller=self.char1
+            )
+            self.assertTrue(OpposedInvitation.objects.exists(), output)
+            invitation = OpposedInvitation.objects.get()
+            self.assertEqual(invitation.comment, "steady")
+            self.assertIn("sent", self.call(CmdContest(), "", caller=self.char1))
+            with patch("evennia.SESSION_HANDLER.session_from_sessid", return_value=None):
+                self.call(
+                    CmdContest(),
+                    f"/answer #{invitation.pk}=brains # careful",
+                    caller=self.char2,
+                )
+            invitation.refresh_from_db()
+            self.assertEqual(invitation.status, OpposedInvitation.Status.RESOLVED)
+            record = CheckRecord.objects.get()
+            self.assertEqual(record.opponent_comment, "careful")
+
+            self.call(CmdContest(), f"#{self.char2.pk}=brains", caller=self.char1)
+            invite2 = OpposedInvitation.objects.exclude(pk=invitation.pk).get()
+            with patch("evennia.SESSION_HANDLER.session_from_sessid", return_value=None):
+                self.call(CmdContest(), f"/refuse #{invite2.pk}", caller=self.char2)
+            invite2.refresh_from_db()
+            self.assertEqual(invite2.status, OpposedInvitation.Status.REFUSED)
+
+    def test_contest_lookup_is_room_scoped_and_cmdset_registers_it(self):
+        self.assertIn("+contest", {cmd.key for cmd in ContestCmdSet().commands})
+        self.char1.location = self.room2
+        self.call(
+            CmdContest(),
+            f"#{self.char2.pk}=brawn",
+            "No character by that name",
+            caller=self.char1,
+        )
+        self.assertFalse(OpposedInvitation.objects.exists())
+
+    def test_contest_lookup_skips_characters_the_caller_cannot_see(self):
+        self.char2.locks.add("view:false()")
+        for ref in (f"#{self.char2.pk}", self.char2.key):
+            self.call(CmdContest(), f"{ref}=brawn", "No character by that name", caller=self.char1)
+        self.assertFalse(OpposedInvitation.objects.exists())
+
+    def test_opposed_public_history_hides_ratings_and_review_keeps_detail(self):
+        from unittest.mock import patch
+
+        with (
+            patch("evennia_rp_contest.opposed._has_live_session", return_value=True),
+            patch("evennia_rp_contest.opposed._send_participant") as private,
+            patch.object(self.room1, "msg_contents") as room_output,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            self.char1.attributes.add("contest_test_stats", {"brawn": "High"})
+            self.char2.attributes.add("contest_test_stats", {"brains": "Low"})
+            invitation = opposed.issue(self.char1, self.char2, "brawn")
+            record = opposed.answer(self.char2, invitation.pk, "brains", roller=self.scripted(0))
+
+        public = narration.public_text(record)
+        self.assertEqual(room_output.call_count, 1)
+        template, message_type = room_output.call_args.args[0]
+        self.assertEqual(message_type, {"type": "rp_test"})
+        room_line = template.format_map(room_output.call_args.kwargs["mapping"])
+        self.assertEqual(room_line, public)
+        self.assertNotIn(record.rating_display, public)
+        self.assertNotIn(record.opponent_rating_display, public)
+        self.assertNotEqual(record.rating_display, record.opponent_rating_display)
+        with override_settings(RP_CONTEST_SHOW_RATINGS_TO_ROOM=True):
+            revealed = narration.public_text(record)
+        self.assertIn(record.rating_display, revealed)
+        self.assertIn(record.opponent_rating_display, revealed)
+        history = self.call(CmdChallenge(), "/history", caller=self.char1)
+        self.assertIn(public, history)
+        self.assertNotIn(record.rating_display, history)
+        self.call(
+            CmdChallenge(),
+            f"/review #{record.pk}",
+            "Only staff",
+            caller=self.char2,
+        )
+        review = self.call(CmdChallenge(), "/review", caller=self.char1)
+        self.assertIn('"opposed_contest"', review)
+        self.assertIn(record.rating_display, review)
+        private_results = [
+            call.args[1]
+            for call in private.call_args_list
+            if "Your opposed contest as " in call.args[1]
+        ]
+        self.assertEqual(len(private_results), 2)
+        self.assertTrue(any(f": {record.rating_display};" in line for line in private_results))
+        self.assertTrue(
+            any(f": {record.opponent_rating_display};" in line for line in private_results)
+        )
+
     def test_player_sets_plain_and_suggested_challenges(self):
         self.call(
             CmdChallenge(),
