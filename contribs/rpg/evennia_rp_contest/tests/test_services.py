@@ -391,9 +391,20 @@ class ServiceTests(ContestTest):
             send_participant.reset_mock()
 
             cancelled = opposed.issue(self.char2, self.char1, "brains")
-            opposed.cancel(self.char2, cancelled.pk)
+            with self.captureOnCommitCallbacks(execute=True):
+                opposed.cancel(self.char2, cancelled.pk)
             cancelled.refresh_from_db()
             self.assertEqual(cancelled.status, OpposedInvitation.Status.CANCELLED)
+            self.assertEqual(
+                [
+                    (call.args[0].subject_id, call.args[1])
+                    for call in send_participant.call_args_list
+                ],
+                [
+                    (self.char2.pk, f"You cancelled contest #{cancelled.pk}."),
+                    (self.char1.pk, f"Contest #{cancelled.pk} was cancelled."),
+                ],
+            )
         self.assertFalse(CheckRecord.objects.exists())
 
     def test_guests_cannot_start_shared_contests(self):

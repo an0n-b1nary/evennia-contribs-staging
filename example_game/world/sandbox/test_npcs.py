@@ -191,6 +191,31 @@ class NPCSeams(EvenniaTest):
                 opposed._participant_for_subject(self.char1).account_id, self.account.pk
             )
 
+            with (
+                patch.object(self.session, "msg") as npc_messages,
+                self.captureOnCommitCallbacks(execute=True),
+            ):
+                npc_invitation = opposed.issue(self.char2, self.npc, "presence", session=second)
+            self.assertEqual(npc_invitation.challenged_id, self.npc.pk)
+            self.assertEqual(opposed._participant_for_subject(self.npc).account_id, self.account.pk)
+            self.assertTrue(
+                any("invites you" in str(call.args) for call in npc_messages.call_args_list)
+            )
+
+            released = svc.spawn(self.char1, self.blueprint).spawned_object
+            with (
+                patch.object(self.session, "msg") as released_messages,
+                self.captureOnCommitCallbacks(execute=True),
+            ):
+                released_invitation = opposed.issue(
+                    self.char1, released, "presence", session=self.session
+                )
+            self.assertEqual(released_invitation.challenger_id, self.npc.pk)
+            self.assertEqual(released_invitation.challenged_id, released.pk)
+            self.assertTrue(
+                any("invites you" in str(call.args) for call in released_messages.call_args_list)
+            )
+
             # This account also lists the virtual NPC's controller PC, but its
             # supplied session is actually puppeting the other roster entry.
             with self.assertRaisesRegex(ContestError, "currently controlled"):

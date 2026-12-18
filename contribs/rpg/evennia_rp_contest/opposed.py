@@ -205,6 +205,9 @@ def _participant_for_caller(caller, *, session=None):
             fresh.blueprint_id,
         )
 
+    account_id = _account_id(caller, session)
+    if session is not None and account_id is None:
+        raise ContestError("This session cannot act for that character.")
     room_id = _persisted_room_id(caller)
     record = _live_virtual_record(caller)
     if record is not None:
@@ -215,13 +218,10 @@ def _participant_for_caller(caller, *, session=None):
         return Participant(
             npc,
             caller,
-            _account_id(caller, session),
+            account_id,
             fresh.pk,
             fresh.blueprint_id,
         )
-    account_id = _account_id(caller, session)
-    if session is not None and account_id is None:
-        raise ContestError("This session cannot act for that character.")
     return Participant(caller, caller, account_id)
 
 
@@ -248,7 +248,7 @@ def _participant_for_subject(subject, *, preferred=None):
     return Participant(
         subject,
         controller,
-        _account_id(controller),
+        _active_account_id(controller),
         fresh.pk,
         fresh.blueprint_id,
     )
@@ -276,8 +276,7 @@ def _eligible_uncontrolled_controller(subject, record, preferred):
             and not is_guest(candidate)
             and _persisted_room_id(candidate) == room_id
             and npc_services.can_play(candidate, record.blueprint)
-            and _account_id(candidate) is not None
-            and _has_live_session(candidate, account_id=_account_id(candidate))
+            and _active_account_id(candidate) is not None
         )
 
     if preferred and eligible(preferred.controller):
@@ -1215,6 +1214,7 @@ def refuse(caller, invitation_id, *, session=None):
     result, actor, counterpart = _terminal_action(
         caller, invitation, actor, OpposedInvitation.Status.REFUSED, session=session
     )
+    refuser_name = _participant_label(actor)
     _after_commit(lambda: _send_participant(actor, f"You refused contest #{invitation.pk}."))
     _after_commit(
         lambda: _send_terminal_notice(
@@ -1222,7 +1222,7 @@ def refuse(caller, invitation_id, *, session=None):
             actor,
             counterpart,
             OpposedInvitation.Status.REFUSED,
-            f"{invitation.challenged_name} refused contest #{invitation.pk}.",
+            f"{refuser_name} refused contest #{invitation.pk}.",
         )
     )
     return result
@@ -1304,10 +1304,9 @@ def _counterpart_for_terminal(invitation, actor, status):
     try:
         if status == OpposedInvitation.Status.REFUSED:
             counterpart = _participant_for_issuer(invitation)
-            safe = _delivery_safe(invitation, counterpart, actor)
         else:
             counterpart = _participant_for_subject(invitation.challenged, preferred=actor)
-            safe = _delivery_safe(invitation, actor, counterpart)
+        safe = _delivery_safe(invitation, counterpart, actor)
     except (ContestError, AttributeError, TypeError):
         return None
     return counterpart if safe else None
@@ -1316,12 +1315,8 @@ def _counterpart_for_terminal(invitation, actor, status):
 def _send_terminal_notice(invitation, actor, counterpart, status, text):
     if counterpart is None or invitation.status != status:
         return
-    if status == OpposedInvitation.Status.REFUSED:
-        recipient, other = counterpart, actor
-    else:
-        recipient, other = actor, counterpart
-    if _delivery_safe(invitation, recipient, other):
-        _send_participant(recipient, text)
+    if _delivery_safe(invitation, counterpart, actor):
+        _send_participant(counterpart, text)
 
 
 def list_pending(caller, *, session=None):

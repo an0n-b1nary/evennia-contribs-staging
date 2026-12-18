@@ -314,6 +314,39 @@ class NPCContestTests(ContestTest):
             ignore.remove_entry(refuser_account, self.char1)
 
     @override_settings(NPCS_REVEALED=True, NPCS_FROZEN=False)
+    def test_refusal_notice_attributes_the_current_npc_controller(self):
+        from unittest.mock import patch
+
+        from evennia_npcs import services as npc_services
+        from evennia_rp_rules.ruleset import get_ruleset
+
+        stat = next(iter(get_ruleset().stats.values()))
+        blueprint = npc_services.create_blueprint(self.char1, "Contest Refuser", "template")
+        spawn = npc_services.spawn(self.char1, blueprint)
+        npc_services.permit(self.char1, blueprint, self.char2)
+        npc_services.control(self.char2, spawn)
+        with patch("evennia_rp_contest.opposed._has_live_session", return_value=True):
+            invitation = opposed.issue(self.char1, spawn.spawned_object, stat.key)
+            self.assertIn(f"played by {self.char2.key}", invitation.challenged_name)
+            npc_services.release(self.char2)
+            npc_services.control(self.char1, spawn)
+            with (
+                patch("evennia_rp_contest.opposed._send_participant") as send_participant,
+                self.captureOnCommitCallbacks(execute=True),
+            ):
+                opposed.refuse(self.char1, invitation.pk)
+        messages = [
+            (call.args[0].subject_id, call.args[1]) for call in send_participant.call_args_list
+        ]
+        self.assertIn(
+            (
+                self.char1.pk,
+                f"Contest Refuser (NPC, played by {self.char1.key}) refused contest #{invitation.pk}.",
+            ),
+            messages,
+        )
+
+    @override_settings(NPCS_REVEALED=True, NPCS_FROZEN=False)
     @skipUnless(HAS_SCENES, "scenes is absent")
     def test_opposed_resolution_snapshots_original_and_current_npc_attribution(self):
         from unittest.mock import patch
