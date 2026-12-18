@@ -4,6 +4,34 @@ This document records intentional divergences between `evennia_boards` and the
 source game installation it was extracted from. Games porting from the source
 should read this alongside CHANGELOG.md.
 
+## Read state (0.6.4) — in-game reading and one account read state (2026-12-17)
+
+`0004_read_state` renames `PostReadSuppression` to `PostReadReceipt` (the table
+is renamed, not recreated, so every row is kept) and adds a `reason` column.
+Every existing row is backfilled as `ignored`, which is what all 0.6.3 rows
+meant. Its related names become `read_receipts` and `board_post_read_receipts`.
+The same migration creates `BoardReadMark(account, board, post_number)`.
+
+`0005_copy_web_read_marks` copies each account's `boards_web_read` Attribute
+(`{str(board_id): post_number}`) into `BoardReadMark` rows. Malformed entries,
+non-positive or boolean numbers and unknown boards are skipped. Replaying it
+only ever raises a mark. The Attribute is kept as rollback data; nothing reads
+it after this release.
+
+Existing posts are not marked read for their authors; only posts created after
+the upgrade get the author's `opened` receipt.
+
+Reversing `0005` deletes every `opened` receipt, including own-post receipts,
+so the table again holds only ignore rows before `0004`'s reverse drops the
+`reason` column. Reversing `0004` drops `BoardReadMark` (marks raised after the
+upgrade are lost; the retained Attribute holds the pre-upgrade marks) and
+renames the table back.
+
+The standalone login message and `board_unread_notified.unread_count` now count
+only posts that are new since the checkpoint and still unread. Login
+checkpoints, claims and Inbox state are untouched by reading. The golden schema
+snapshot was regenerated from the synthetic builder after this migration.
+
 ## 0.6.0 — optional ignore presentation and unread receipts (2026-11-06)
 
 Additive migration `0002_postreadsuppression` creates the sparse

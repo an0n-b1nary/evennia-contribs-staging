@@ -13,7 +13,7 @@ Staff provide public places to post and keep their records usable. Players' comm
 
 - **Creating a board:** in the Django admin, add a Board with a unique name, description, display order and OOC or IC type. Set read-only for staff announcements. Changing order changes its number in `+bb`; names make clearer references when numbers move.
 - **Read-only announcements:** `+bb/post <board>=<title>` opens the editor for staff even on a read-only board; `/reply <board>/<post>` works there for staff too. Read-only controls who writes, not who reads.
-- **Archiving:** `+bb/archive <board>/<post>` removes an old post from ordinary listings without deleting its stored record. Post numbers are per board and gaps are intentional. There is no matching in-game unarchive command.
+- **Archiving:** `+bb/archive <board>/<post>` removes an old post from ordinary listings without deleting its stored record. Post numbers are per board and gaps are intentional. There is no matching in-game unarchive command. Unarchiving a post above a reader's read mark makes it unread for them again.
 - **Corrections:** `+bb/edit <board>/<post>` allows staff to edit another author's post and preserves a version. Use it for an agreed correction, not to erase the earlier record.
 - **XP flags:** with the IC-post XP integration and sweep configured, suspicious bursts of posts are marked `xp_flagged` and excluded from awards. Review the reason and posts in the admin; clear the flag on legitimate posts after review.
 

@@ -30,6 +30,7 @@ from evennia.utils.test_resources import EvenniaTest
 from evennia.web.urls import urlpatterns as evennia_default_urlpatterns
 
 from evennia_boards.models import Board, Post, PostCalendarLink, PostVersion, Subscription
+from evennia_boards.presentation import read_marks
 from evennia_boards.views import (
     BoardDetailView,
     BoardListView,
@@ -244,9 +245,17 @@ class TestSubscriptionModel(EvenniaTest):
         with self.assertRaises(IntegrityError), transaction.atomic():
             Subscription.objects.create(account=self.account, board=self.board)
 
+    def _herald(self):
+        from evennia.utils import create
+
+        # New posts are read for their author's account; count posts by a
+        # character no account owns.
+        return create.create_object("evennia.objects.objects.DefaultCharacter", key="Herald")
+
     def test_unread_count_no_cutoff_returns_all(self):
-        Post.create_post(board=self.board, author=self.char1, title="A", content="x")
-        Post.create_post(board=self.board, author=self.char1, title="B", content="x")
+        herald = self._herald()
+        Post.create_post(board=self.board, author=herald, title="A", content="x")
+        Post.create_post(board=self.board, author=herald, title="B", content="x")
         sub = Subscription.objects.create(account=self.account, board=self.board)
         self.assertEqual(sub.unread_count(), 2)
 
@@ -255,8 +264,9 @@ class TestSubscriptionModel(EvenniaTest):
         # coarse system timer both can land in the same tick, making the "New"
         # post fail created_at__gt=cutoff and the count come back 0. Pin all
         # three timestamps explicitly instead of relying on wall-clock ordering.
-        old = Post.create_post(board=self.board, author=self.char1, title="Old", content="x")
-        new = Post.create_post(board=self.board, author=self.char1, title="New", content="x")
+        herald = self._herald()
+        old = Post.create_post(board=self.board, author=herald, title="Old", content="x")
+        new = Post.create_post(board=self.board, author=herald, title="New", content="x")
         cutoff = timezone.now()
         # auto_now_add ignores instance assignment; rewrite via the queryset.
         Post.objects.filter(pk=old.pk).update(created_at=cutoff - timedelta(hours=1))
@@ -884,6 +894,28 @@ class TestWebPagesRender(EvenniaTest):
         self.assertIn("evennia_boards/css/evennia_boards.css", html)
         return html
 
+    def _repost_without_accounts(self):
+        """Recreate the fixture posts by an account-less author.
+
+        New posts are read for their author's account, so counting tests
+        author with a character no account owns.
+        """
+        from evennia.utils import create
+
+        npc = create.create_object("evennia.objects.objects.DefaultCharacter", key="Herald")
+        Post.all_objects.all().delete()
+        self.post = Post.create_post(
+            board=self.board, author=npc, title="First Post", content="Body text."
+        )
+        self.reply = Post.create_post(
+            board=self.board,
+            author=npc,
+            title="Re: First Post",
+            content="Reply text.",
+            parent_post=self.post,
+        )
+        return npc
+
     def _render_as_char1(self, view, **kwargs):
         """Render an authoring page as account/char1 (staff, puppeted)."""
         with patch.object(self.account, "get_all_puppets", return_value=[self.char1]):
@@ -903,14 +935,13 @@ class TestWebPagesRender(EvenniaTest):
         self.assertIn("No bulletin boards have been configured.", self._render(BoardListView))
 
     def test_web_unread_is_per_account_and_excludes_archived_posts(self):
+        npc = self._repost_without_accounts()
         html = self._render(BoardListView, user=self.account)
         self.assertIn("2 unread", html)
         self._render(BoardDetailView, user=self.account, pk=self.board.pk)
         self.assertNotIn("unread</span>", self._render(BoardListView, user=self.account))
         self.assertIn("2 unread", self._render(BoardListView, user=self.account2))
-        new = Post.create_post(
-            board=self.board, author=self.char2, title="New", content="A new post"
-        )
+        new = Post.create_post(board=self.board, author=npc, title="New", content="A new post")
         self.assertIn("1 unread", self._render(BoardListView, user=self.account))
         new.archive()
         html = self._render(BoardListView, user=self.account)
@@ -922,20 +953,22 @@ class TestWebPagesRender(EvenniaTest):
         request.user = self.account
         request.session = import_module(settings.SESSION_ENGINE).SessionStore()
         response = BoardDetailView.as_view()(request, pk=self.board.pk)
-        self.assertIsNone(self.account.attributes.get("boards_web_read"))
+        self.assertEqual(read_marks(self.account), {})
         request = self.factory.get("/boards/?show_replies=0")
         request.user = self.account
         request.session = import_module(settings.SESSION_ENGINE).SessionStore()
         filtered = BoardDetailView.as_view()(request, pk=self.board.pk)
         filtered.render()
-        self.assertIsNone(self.account.attributes.get("boards_web_read"))
+        self.assertEqual(read_marks(self.account), {})
         response.render()
-        self.assertEqual(self.account.attributes.get("boards_web_read")[str(self.board.pk)], 2)
+        self.assertEqual(read_marks(self.account), {self.board.pk: 2})
+        self.assertIsNone(self.account.attributes.get("boards_web_read"))
 
     def test_login_signal_reports_each_board_count_and_no_empty_notification(self):
         from evennia_boards.listeners import _notify_board_subscriptions
         from evennia_boards.signals import board_unread_notified
 
+        self._repost_without_accounts()
         Subscription.objects.create(account=self.account, board=self.board)
         seen = []
 

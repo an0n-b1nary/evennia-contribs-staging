@@ -7,11 +7,15 @@ summary: Reading and posting on boards, subscriptions, and in-character boards.
 ---
 Boards hold posts that stay up: announcements, notices, discussion and in-character writing. You can read and post in game or on the website.
 
-- `+bb` lists the boards and how many posts each has.
+- `+bb` lists the boards, how many posts each has and how many you haven't read.
 - `+bb <board>` lists a board's posts, and `+bb <board>/<post>` reads one.
+- `+bb/new` reads your next unread post, oldest first, working through your subscribed boards in order.
+- `+bb/catchup <board>` marks a board read. `+bb/catchup` alone marks all your subscribed boards read. Posts that arrive later stay unread.
 - `+bb/post <board>=<title>` writes a post, and `+bb/reply <board>/<post>` replies to one.
 - `+bb/edit <board>/<post>` edits your own post.
 - `+bb/subscribe <board>` turns on new activity alerts for your account.
+
+Reading a post marks that post read, but not the replies listed under it. Listing a board's posts doesn't mark them read. Your own new posts count as read for you.
 
 Boards can be named or numbered: `+bb 2/5` and `+bb General/5` work alike. Post numbers belong to each board, and replies are numbered along with the posts they answer. `+bb/unsubscribe <board>` stops the notices.
 
@@ -39,11 +43,12 @@ visible. Without Social, board posts remain visible.
 
 ## On the website
 
-The website shows each board's newest post and, when you're logged in, how many you haven't read. Reading a board on the website marks it read there, but it doesn't use up the notice you'd get in game when you log in.
+The website shows each board's newest post and, when you're logged in, how many you haven't read. Reading in game and on the website share one read state, so a post you've read either way isn't counted again in your login message.
 
 
 In games with My Notices, subscribing starts alerts for future posts. New
 activity from others updates the board's alert. Your own posts do not. You can
-choose immediate, summary, or off in Notices preferences. Reading or clearing
-the alert leaves your place on the board unchanged. In games using standalone alerts, Boards shows unread counts
-when you log in.
+choose immediate, summary, or off in Notices preferences. Clearing the alert
+leaves your place on the board unchanged, and reading posts doesn't clear the
+alert. In games using standalone alerts, Boards shows when you log in how many
+new posts on your subscribed boards you haven't read yet.

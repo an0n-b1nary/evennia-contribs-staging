@@ -18,9 +18,10 @@ Notices; the existing `+bb/unsubscribe` command is still available.
 | Component | Purpose |
 |---|---|
 | `Board`, `Post`, `Subscription` models | Core board storage |
+| `BoardReadMark`, `PostReadReceipt` models | One account-wide read state for game and website |
 | `PostVersion(AbstractVersion)` | Append-only edit history |
 | `PostCalendarLink` | Optional soft-ref bridge to calendar events |
-| `CmdBoard` (`+bb` / `+board`) | Full in-game BBS command |
+| `CmdBoard` (`+bb` / `+board`) | Full in-game BBS command, with unread counts, `+bb/new` and `+bb/catchup` |
 | Login listener | Auto-notifies subscribed accounts of unread posts on login |
 | `post_created`, `board_unread_notified` signals | Hookable events |
 | Website surface (`[web]`) | 5 CBVs, accessible forms, Bootstrap 4 templates |
@@ -173,8 +174,12 @@ BOARDS_CALENDAR_APP_LABEL = "evennia_calendar"  # the app_label of your calendar
 ## Subscription alerts
 
 With Boards and Links installed, accounts see one login message with unread
-counts for their subscribed boards. The login signal is wired automatically.
-A subscription belongs to the account across characters and sessions.
+counts for their subscribed boards. It counts posts that are new since the
+message's checkpoint and still unread under the shared read state (see
+[Read state](#read-state)): a post read in game or on the website is not counted,
+and when nothing is left no message is sent. Reading never moves the checkpoint.
+The login signal is wired automatically. A subscription belongs to the account
+across characters and sessions.
 
 To use the shared Inbox, install `evennia-notices>=0.1.1`, migrate, and add
 Boards to the host's `LINKS_NOTICE_SOURCES`:
@@ -186,8 +191,10 @@ LINKS_NOTICE_SOURCES["boards"] = "evennia_boards.integrations.notices.BoardNotic
 The default is a quiet Inbox alert and a short login summary. Players can choose
 immediate or off in Notices preferences. A newly eligible post renews the board's
 alert. Posts by the account's own characters do not create or renew an alert.
-Each alert shows the public board name and a link or `+bb` navigation. Reading
-or clearing it leaves the board's web read marker and unread receipts alone. The strict Links notice policy uses the Social provider when installed.
+Each alert shows the public board name and a link or `+bb` navigation. Clearing
+it leaves the board's read marks and read receipts alone, and reading posts or
+catching up leaves Inbox alerts, acknowledgements and delivery checkpoints
+alone. The strict Links notice policy uses the Social provider when installed.
 
 Existing subscriptions import their eligible outstanding activity quietly, using
 their last-notified timestamp. A null timestamp considers all active posts.
@@ -223,6 +230,7 @@ post_created.connect(my_handler)
 
 # Standalone delivery: one signal per board in an attempted login message.
 # sender=Subscription, account=AccountDB, board=Board, unread_count=int
+# unread_count counts posts new since the checkpoint that are still unread.
 board_unread_notified.connect(my_handler)
 ```
 
@@ -252,15 +260,40 @@ one for your game, add a page with the same key to `GUIDES_DIRS`.
 BSD 3-Clause. See [LICENSE](LICENSE).
 
 
-### Web read state
+### Read state
 
-The board index shows the latest non-archived post visible under the reader's
-current ignore preference, with unread counts from the same visible candidate
-set. Successful full-board renders persist the highest covered post number in
-the account Attribute `boards_web_read`, keyed by board ID. Reading with replies
-hidden does not mark unseen replies read. These actual-read markers remain
-separate from subscription `last_notified_at`, which is only the login alert
-checkpoint.
+Game commands and the website share one account-wide read state:
+
+- `BoardReadMark(account, board, post_number)` is a high-water mark: every post
+  at or below it counts as read. Successful full website board renders (with
+  replies shown) raise it to the highest rendered post, and `+bb/catchup` raises
+  it to the newest active post. It is only ever raised. Reading with replies
+  hidden does not mark unseen replies read.
+- `PostReadReceipt(account, post, reason)` records single posts read above the
+  mark at read time: `opened` for a post read with `+bb/new` or
+  `+bb <board>/<post>`, and `ignored` for a post hidden or shown as a placeholder
+  under the ignore policy. `ignored` wins: an ignore write upgrades an `opened`
+  row and an `opened` write never changes an existing row. Rows already at or
+  below a later-raised mark stay and are harmless.
+- A new post is recorded as read for the account that wrote it: the puppeting
+  account in game, the logged-in account on the website, otherwise the
+  character's `db.account`. A staff member puppeting someone else's character
+  marks it read for the staff account, and a shared character only for the
+  account that posted. `Post.create_post(..., author_account=...)` names the
+  account explicitly; this is not retroactive for posts that predate it.
+- `evennia_boards.presentation.unread_posts` (and `unread_post_count`) is the one
+  unread predicate: an active post is unread when it is visible under the
+  reader's current policy, above the mark and has no receipt. `+bb`, `+bb/new`,
+  the website board index and the standalone login message all use it.
+- Website unread counts use the logged-in account, so they match in-game reading
+  whether or not the player is connected.
+- Listing a board's titles with `+bb <board>` marks nothing read, apart from
+  shown placeholders. Reading a post doesn't mark the replies listed under it.
+- Inbox discovery excludes only the account's `ignored` receipts. Marks and
+  `opened` receipts never change Inbox alerts.
+
+The read state is separate from subscription `last_notified_at`, which is only
+the login alert checkpoint.
 
 ### Optional ignore filtering
 
@@ -272,13 +305,12 @@ Replies by other authors remain visible, with `[reply to a hidden post]` in
 place of a filtered parent reference. Staff senders and readers bypass the
 filter. Without Social, all posts remain visible.
 
-Sparse `PostReadSuppression` rows keep hidden posts and displayed placeholders
-out of later unread counts without becoming presentation filters. Existing
-activity-alert checkpoints and actual web-read markers are not moved by an
+Sparse `PostReadReceipt` rows with reason `ignored` keep hidden posts and
+displayed placeholders out of later unread counts without becoming presentation
+filters. Existing activity-alert checkpoints and read marks are not moved by an
 ignore change. `evennia_boards.presentation.unread_post_count(viewer, posts)`
-is the shared candidate-set helper for future unread commands; it subtracts
-current hides and exact receipts while preserving unrelated visible unread
-posts.
+subtracts current hides, the board mark and exact receipts while preserving
+unrelated visible unread posts.
 
 ## Disposable guests
 

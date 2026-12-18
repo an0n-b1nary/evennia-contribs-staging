@@ -18,7 +18,7 @@ from evennia_boards.api.pagination import BoardsCursorPagination
 from evennia_boards.api.serializers import BoardSerializer, PostSerializer
 from evennia_boards.models import Board, Post
 from evennia_boards.permissions import is_staff_user
-from evennia_boards.presentation import PolicyContext, commit_rendered_state, web_viewer
+from evennia_boards.presentation import commit_rendered_state, web_policy
 
 
 class _PrivateResponseMixin:
@@ -46,9 +46,7 @@ class BoardViewSet(_PrivateResponseMixin, ReadOnlyModelViewSet):
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
-        context["boards_policy"] = PolicyContext(
-            web_viewer(self.request), staff=is_staff_user(self.request)
-        )
+        context["boards_policy"] = web_policy(self.request, staff=is_staff_user(self.request))
         return context
 
 
@@ -73,9 +71,7 @@ class PostViewSet(_PrivateResponseMixin, ReadOnlyModelViewSet):
 
     def _get_policy(self):
         if not hasattr(self, "_boards_policy"):
-            self._boards_policy = PolicyContext(
-                web_viewer(self.request), staff=is_staff_user(self.request)
-            )
+            self._boards_policy = web_policy(self.request, staff=is_staff_user(self.request))
         return self._boards_policy
 
     def get_serializer_context(self):

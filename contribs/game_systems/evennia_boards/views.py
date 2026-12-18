@@ -36,10 +36,10 @@ from evennia_boards.models import Board, Post, PostVersion
 from evennia_boards.permissions import get_character_id, is_staff_user
 from evennia_boards.presentation import (
     HIDDEN_PARENT_LABEL,
-    PolicyContext,
     commit_rendered_state,
+    read_marks,
     unread_post_count,
-    web_viewer,
+    web_policy,
 )
 
 
@@ -69,14 +69,12 @@ class BoardListView(ListView):
         context["page_title"] = "Bulletin Boards"
         account = self.request.user
         context["show_unread"] = account.is_authenticated
-        markers = (
-            account.attributes.get("boards_web_read", default={})
-            if account.is_authenticated
-            else {}
-        )
+        # The prefilter and the unread predicate both use request.user's read
+        # state (web_policy), so the prefilter is only an optimization.
+        marks = read_marks(account) if account.is_authenticated else {}
         boards = list(context["boards"])
         context["boards"] = boards
-        policy = PolicyContext(web_viewer(self.request), staff=is_staff_user(self.request))
+        policy = web_policy(self.request, staff=is_staff_user(self.request))
         rows = list(
             Post.objects.filter(board_id__in=[board.pk for board in boards])
             .select_related("author", "board", "parent_post", "parent_post__author")
@@ -103,7 +101,7 @@ class BoardListView(ListView):
             if account.is_authenticated:
                 candidates = Post.objects.filter(
                     board=board,
-                    post_number__gt=markers.get(str(board.pk), 0),
+                    post_number__gt=marks.get(board.pk, 0),
                 ).select_related("author", "board", "parent_post", "parent_post__author")
                 board.unread_count = unread_post_count(
                     policy.viewer,
@@ -152,7 +150,7 @@ class BoardDetailView(DetailView):
             posts = posts.filter(parent_post__isnull=True)
         rows = list(posts.select_related("author", "board", "parent_post", "parent_post__author"))
         self._board_high_water = max((row.post_number for row in rows), default=None)
-        policy = PolicyContext(web_viewer(self.request), staff=is_staff_user(self.request))
+        policy = web_policy(self.request, staff=is_staff_user(self.request))
         projected = policy.project_many(rows)
         context["posts"] = [projected[row.pk] for row in rows if projected[row.pk] is not None]
         self._placeholder_ids = tuple(post.pk for post in context["posts"] if post.is_placeholder)
@@ -197,6 +195,7 @@ class PostCreateView(BoardsAuthoringMixin, FormView):
             author=character,
             title=form.cleaned_data["title"],
             content=form.cleaned_data["content"],
+            author_account=self.request.user,
         )
         return HttpResponseRedirect(reverse("evennia_boards:board-detail", kwargs={"pk": board.pk}))
 
@@ -231,7 +230,7 @@ class PostReplyView(BoardsAuthoringMixin, FormView):
         board = self._get_board()
         parent = self._get_parent_post()
         context["board"] = board
-        policy = PolicyContext(web_viewer(self.request), staff=is_staff_user(self.request))
+        policy = web_policy(self.request, staff=is_staff_user(self.request))
         parent_view = policy.project(parent)
         context["parent_post_number"] = parent.post_number
         self._placeholder_parent_id = None
@@ -269,6 +268,7 @@ class PostReplyView(BoardsAuthoringMixin, FormView):
             title=form.cleaned_data["title"],
             content=form.cleaned_data["content"],
             parent_post=parent,
+            author_account=self.request.user,
         )
         return HttpResponseRedirect(reverse("evennia_boards:board-detail", kwargs={"pk": board.pk}))
 

@@ -715,7 +715,7 @@ class TestThreadWebPages(ThreadTestMixin, EvenniaTest):
     def test_linked_board_titles_follow_ignore_projection_and_render_receipt(self):
         if not apps.is_installed("evennia_social") or not apps.is_installed("evennia_boards"):
             self.skipTest("requires the optional Social and Boards integrations")
-        from evennia_boards.models import Board, Post, PostReadSuppression
+        from evennia_boards.models import Board, Post, PostReadReceipt
         from evennia_plots.models import PlotBoardLink
         from evennia_plots.views import PlotDetailView
         from evennia_social import ignore
@@ -741,9 +741,7 @@ class TestThreadWebPages(ThreadTestMixin, EvenniaTest):
         self.assertIn("[A post by an ignored player.]", html)
         self.assertNotIn("SECRET LINK TITLE", html)
         self.assertNotIn("SECRET LINK BODY", html)
-        self.assertTrue(
-            PostReadSuppression.objects.filter(account=self.account, post=post).exists()
-        )
+        self.assertTrue(PostReadReceipt.objects.filter(account=self.account, post=post).exists())
 
         ignore.set_boards_preference(self.account, "hide")
         response = self._response(PlotDetailView, user=self.account, pk=self.plot.pk)

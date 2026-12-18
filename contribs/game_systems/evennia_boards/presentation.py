@@ -1,17 +1,23 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
-"""Viewer-scoped, immutable board projections and unread exclusions.
+"""Viewer-scoped, immutable board projections and the account read state.
 
 This module is the only player-facing adapter between raw ``Post`` rows and
 their display values. A context caches a sender's Links policy once for the
 request or command, and its frozen projections never retain a raw Post object.
-Suppression receipts affect unread state only; they never change presentation.
+
+It also owns the read state. A post is unread for an account when it is
+active, visible under the reader's current policy, above the account's
+``BoardReadMark`` for its board, and has no ``PostReadReceipt`` for the
+account. ``unread_posts`` is the one predicate every Boards unread count and
+``+bb/new`` use. Marks and receipts affect unread state only; they never
+change presentation.
 """
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 
 from django.db import transaction
+from django.db.models import F, Max
 from evennia.accounts.models import AccountDB
 
 from evennia_links.ignoring import ignore_mode
@@ -36,49 +42,172 @@ def web_viewer(request):
     return web_character(request.user) or request.user
 
 
-def _save_receipts(account, post_ids, *, account_locked=False):
-    """Idempotently persist exact unread exclusions for an account."""
+def web_policy(request, *, staff):
+    """Build a website PolicyContext whose read state is the logged-in account.
+
+    Ignore policy follows the selected web character, which may be a roster
+    character nobody is puppeting. Read state always follows ``request.user``
+    so website counts match in-game reading whether or not the player is
+    connected.
+    """
+    user = request.user
+    account = user if getattr(user, "is_authenticated", False) else None
+    return PolicyContext(web_viewer(request), staff=staff, account=account)
+
+
+def _lock_account(account):
+    """Serialize read-state writers for one account, SQLite included."""
+    accounts = AccountDB.objects
+    # The no-op write takes SQLite's write lock before any read in this transaction.
+    accounts.filter(pk=account.pk).update(last_login=F("last_login"))
+    locked = accounts.select_for_update().get(pk=account.pk)
+    locked.attributes.reset_cache()
+    return locked
+
+
+def read_marks(account, board_ids=None):
+    """Return ``{board_id: post_number}`` read marks for an account."""
+    if not account or not getattr(account, "pk", None):
+        return {}
+    from evennia_boards.models import BoardReadMark
+
+    marks = BoardReadMark.objects.filter(account_id=account.pk)
+    if board_ids is not None:
+        marks = marks.filter(board_id__in=list(board_ids))
+    return dict(marks.values_list("board_id", "post_number"))
+
+
+def _raise_marks(account_id, marks):
+    """Raise board marks, never lowering one; unknown boards are skipped."""
+    from evennia_boards.models import Board, BoardReadMark
+
+    wanted = {}
+    for board_id, number in marks.items():
+        if board_id is None or number is None or int(number) <= 0:
+            continue
+        wanted[int(board_id)] = int(number)
+    if not wanted:
+        return
+    for board_id in Board.objects.filter(pk__in=wanted).values_list("pk", flat=True):
+        number = wanted[board_id]
+        BoardReadMark.objects.bulk_create(
+            [BoardReadMark(account_id=account_id, board_id=board_id, post_number=0)],
+            ignore_conflicts=True,
+        )
+        BoardReadMark.objects.filter(
+            account_id=account_id, board_id=board_id, post_number__lt=number
+        ).update(post_number=number)
+
+
+def _save_receipts(account, post_ids, *, reason=None, account_locked=False):
+    """Idempotently persist read receipts for an account.
+
+    ``ignored`` receipts upgrade an existing ``opened`` row. ``opened``
+    receipts never touch an existing row and are only written for posts above
+    the board's current mark.
+    """
     ids = set(post_ids)
     if not account or not account.pk or not ids:
         return
 
-    from evennia_boards.models import Post, PostReadSuppression
+    from evennia_boards.models import Post, PostReadReceipt
+
+    reason = reason or PostReadReceipt.Reason.IGNORED
 
     def save():
-        existing_ids = set(Post.all_objects.filter(pk__in=ids).values_list("pk", flat=True))
-        PostReadSuppression.objects.bulk_create(
+        posts = list(
+            Post.all_objects.filter(pk__in=ids).values_list("pk", "board_id", "post_number")
+        )
+        if reason == PostReadReceipt.Reason.OPENED:
+            marks = read_marks(account, {board_id for _, board_id, _ in posts})
+            posts = [row for row in posts if row[2] > marks.get(row[1], 0)]
+        existing_ids = {post_id for post_id, _, _ in posts}
+        if not existing_ids:
+            return
+        PostReadReceipt.objects.bulk_create(
             [
-                PostReadSuppression(account_id=account.pk, post_id=post_id)
+                PostReadReceipt(account_id=account.pk, post_id=post_id, reason=reason)
                 for post_id in existing_ids
             ],
             ignore_conflicts=True,
         )
+        if reason == PostReadReceipt.Reason.IGNORED:
+            PostReadReceipt.objects.filter(
+                account_id=account.pk,
+                post_id__in=existing_ids,
+                reason=PostReadReceipt.Reason.OPENED,
+            ).update(reason=PostReadReceipt.Reason.IGNORED)
 
     if account_locked:
         save()
         return
 
     with transaction.atomic():
-        locked_account = AccountDB.objects.select_for_update().get(pk=account.pk)
-        locked_account.attributes.reset_cache()
+        _lock_account(account)
         save()
 
 
-def commit_rendered_state(account, *, placeholder_ids=(), board_id=None, high_water=None):
-    """Merge rendered receipts and an optional full-board marker under one lock."""
+def record_authored(account_id, post_id, using):
+    """Record an author's own new post as read, inside the post's transaction.
+
+    This takes no account lock and checks no mark: a new post is numbered
+    above every existing post, and an insert that ignores conflicts never
+    downgrades an ``ignored`` receipt.
+    """
+    from evennia_boards.models import PostReadReceipt
+
+    PostReadReceipt.objects.using(using).bulk_create(
+        [
+            PostReadReceipt(
+                account_id=account_id, post_id=post_id, reason=PostReadReceipt.Reason.OPENED
+            )
+        ],
+        ignore_conflicts=True,
+    )
+
+
+def commit_rendered_state(
+    account, *, placeholder_ids=(), opened_ids=(), board_id=None, high_water=None
+):
+    """Merge rendered receipts, opened posts and a full-board mark under one lock."""
     if not account or not account.pk:
         return
-    ids = set(placeholder_ids)
+    placeholders = set(placeholder_ids)
+    opened = set(opened_ids) - placeholders
+    from evennia_boards.models import PostReadReceipt
+
     with transaction.atomic():
-        locked_account = AccountDB.objects.select_for_update().get(pk=account.pk)
-        locked_account.attributes.reset_cache()
+        locked_account = _lock_account(account)
         if board_id is not None and high_water is not None:
-            markers = locked_account.attributes.get("boards_web_read", default={}) or {}
-            markers = dict(markers) if isinstance(markers, Mapping) else {}
-            key = str(board_id)
-            markers[key] = max(int(markers.get(key, 0)), int(high_water))
-            locked_account.attributes.add("boards_web_read", markers)
-        _save_receipts(locked_account, ids, account_locked=True)
+            _raise_marks(locked_account.pk, {board_id: high_water})
+        _save_receipts(locked_account, placeholders, account_locked=True)
+        _save_receipts(
+            locked_account, opened, reason=PostReadReceipt.Reason.OPENED, account_locked=True
+        )
+
+
+def catch_up(account, board_ids):
+    """Raise each board's mark to its newest active post; return the new tops.
+
+    Boards with no active posts are left alone. Receipts are kept, and
+    subscriptions, alert checkpoints and Inbox state are never touched.
+    """
+    ids = list(board_ids)
+    if not account or not account.pk or not ids:
+        return {}
+    from evennia_boards.models import Post
+
+    with transaction.atomic():
+        locked_account = _lock_account(account)
+        tops = dict(
+            Post.objects.filter(board_id__in=ids)
+            .order_by()
+            .values("board_id")
+            .annotate(top=Max("post_number"))
+            .values_list("board_id", "top")
+        )
+        _raise_marks(locked_account.pk, tops)
+    return tops
 
 
 @dataclass(frozen=True)
@@ -123,9 +252,9 @@ class PostPresentation:
 class PolicyContext:
     """One presentation-policy cache for one request or command evaluation."""
 
-    def __init__(self, viewer, *, staff=None):
+    def __init__(self, viewer, *, staff=None, account=None):
         self.viewer = viewer
-        self.account = account_for(viewer)
+        self.account = account if account is not None else account_for(viewer)
         if staff is None:
             from evennia_boards.commands import is_staff
 
@@ -242,6 +371,15 @@ class PolicyContext:
         ids = set(post_ids).intersection(self.placeholder_ids)
         _save_receipts(self.account, ids)
 
+    def commit_read(self, opened_ids, shown_ids):
+        """Record opened posts and shown placeholders after a single-post read."""
+        placeholders = set(shown_ids) & self.placeholder_ids
+        commit_rendered_state(
+            self.account,
+            placeholder_ids=placeholders,
+            opened_ids=set(opened_ids) - placeholders,
+        )
+
 
 def visible_post_count(viewer, posts, *, context=None):
     """Count active/raw candidate rows after current hide policy projection."""
@@ -250,31 +388,70 @@ def visible_post_count(viewer, posts, *, context=None):
     return sum(value is not None for value in projection.values())
 
 
-def unread_post_count(
-    viewer, posts, *, context=None, placeholder_ids=(), persist_hidden=True, account_locked=False
+def unread_posts(
+    viewer,
+    posts,
+    *,
+    context=None,
+    placeholder_ids=(),
+    persist_hidden=True,
+    account_locked=False,
+    marks=None,
 ):
-    """Count candidates minus exact receipts and posts hidden by current policy."""
-    from evennia_boards.models import PostReadSuppression
+    """Return the unread candidate rows, in input order.
+
+    This is the single unread predicate. A row is unread when its projection
+    is visible under current policy, its ``post_number`` is above the
+    account's mark for its board, the account has no receipt for it, and it
+    is not in ``placeholder_ids`` (placeholders the caller will show now).
+    Without an account only the policy applies. Pass ``marks`` to reuse one
+    ``read_marks`` lookup across calls.
+    """
+    from evennia_boards.models import PostReadReceipt
 
     rows = list(posts)
     if not rows:
-        return 0
+        return []
     context = context or PolicyContext(viewer)
     projection = context.project_many(rows, persist_hidden=False)
     if persist_hidden:
         context.persist_hidden(account_locked=account_locked)
     account = context.account
     read_ids = set()
-    if account:
+    if account and account.pk:
+        if marks is None:
+            marks = read_marks(account, {row.board_id for row in rows})
         read_ids = set(
-            PostReadSuppression.objects.filter(
-                account=account, post_id__in=[post.pk for post in rows]
+            PostReadReceipt.objects.filter(
+                account_id=account.pk, post_id__in=[row.pk for row in rows]
             ).values_list("post_id", flat=True)
         )
+    else:
+        marks = {}
     will_show_ids = set(placeholder_ids)
-    return sum(
-        value is not None and post_id not in read_ids and post_id not in will_show_ids
-        for post_id, value in projection.items()
+    return [
+        row
+        for row in rows
+        if projection.get(row.pk) is not None
+        and row.post_number > marks.get(row.board_id, 0)
+        and row.pk not in read_ids
+        and row.pk not in will_show_ids
+    ]
+
+
+def unread_post_count(
+    viewer, posts, *, context=None, placeholder_ids=(), persist_hidden=True, account_locked=False
+):
+    """Count unread candidates with the single ``unread_posts`` predicate."""
+    return len(
+        unread_posts(
+            viewer,
+            posts,
+            context=context,
+            placeholder_ids=placeholder_ids,
+            persist_hidden=persist_hidden,
+            account_locked=account_locked,
+        )
     )
 
 
