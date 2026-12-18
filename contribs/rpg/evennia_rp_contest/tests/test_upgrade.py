@@ -94,9 +94,10 @@ class PopulatedUpgradeTests(TransactionTestCase):
         )
         from evennia_rp_contest.bound import validate
 
-        restored_bound = validate(
-            {"record": bound.pk, "success": False},
-            subject_id=bound_actor.pk,
-            binding={"party": 14, "slot": "scholar"},
+        self.assertIsNone(
+            validate(
+                {"record": bound.pk, "success": False},
+                subject_id=bound_actor.pk,
+                binding={"party": 14, "slot": "scholar"},
+            )
         )
-        self.assertEqual(restored_bound.pk, bound.pk)

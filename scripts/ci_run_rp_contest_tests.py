@@ -96,8 +96,14 @@ def required_method_exit_code(result, required_methods, *, check_exit=True):
         class_name, method = required.split(".", 1)
         module = REQUIRED_MODULES.get(class_name)
         full_name = f"{module}.{class_name}.{method}" if module else ""
-        prefix = f"{method} ({full_name}) ... "
-        matches = [line for line in lines if line.startswith(prefix) and line.endswith("... ok")]
+        row = f"{method} ({full_name}) ... ok"
+        # Django's final migration progress line can share a line with the
+        # first verbose test result when the launcher's streams are combined.
+        matches = [
+            line
+            for line in lines
+            if line == row or (line.lstrip().startswith("Applying ") and line.endswith(row))
+        ]
         if len(matches) != 1:
             print(
                 f"Expected {required} to run and pass exactly once; found {matches or 'no test row'}",

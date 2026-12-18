@@ -311,6 +311,8 @@ class TestRunnerHosts(unittest.TestCase):
                         ),
                     )
                 rows = [contest_row(item) for item in required]
+                if racing or upgrading:
+                    rows[0] = "  Applying typeclasses.0017_use_index_together_in_tags..." + rows[0]
                 return subprocess.CompletedProcess(
                     command, 0, stdout="\n".join(rows) + f"\nRan {len(rows)} tests\nOK\n"
                 )
