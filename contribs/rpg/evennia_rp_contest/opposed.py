@@ -640,6 +640,10 @@ def _pending_write(invitation):
         pk=invitation.pk, status=OpposedInvitation.Status.PENDING
     ).update(status=F("status"))
     if not changed:
+        if OpposedInvitation.objects.filter(
+            pk=invitation.pk, status=OpposedInvitation.Status.EXPIRED
+        ).exists():
+            raise ContestError("That contest has expired.")
         raise ContestError("That contest is no longer pending.")
     invitation.refresh_from_db()
 

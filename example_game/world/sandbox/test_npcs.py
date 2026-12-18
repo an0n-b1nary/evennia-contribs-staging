@@ -501,6 +501,7 @@ class NPCSeams(EvenniaTest):
         from evennia_rptracker.signals import rp_session_ended
 
         self.account.characters.add(self.char1)
+        self.account2.characters.add(self.char2)
         self.account.puppet_object(self.session, self.char1)
         npc = svc.full_puppet(self.char1, self.spawn, self.session)
         invitation = opposed.issue(self.char2, npc, "presence")

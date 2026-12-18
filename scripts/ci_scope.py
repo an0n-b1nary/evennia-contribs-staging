@@ -204,6 +204,7 @@ JOBS = {
     "rp-contest-partners": (
         {
             "evennia_rp_contest",
+            "evennia_rp_rules",
             "evennia_scenes",
             "evennia_rptracker",
             "evennia_rp_chargen",
