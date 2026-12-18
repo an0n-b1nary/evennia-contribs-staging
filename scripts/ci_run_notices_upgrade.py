@@ -21,11 +21,10 @@ from datetime import timedelta
 from pathlib import Path
 
 from ci_install_contribs import pip_install_command
+from downstream_schema_renames import RENAMED_TABLES  # recorded rows read from the new table
 
 ROOT = Path(__file__).resolve().parent.parent
 PREFIXES = ("evennia_calendar_", "evennia_lore_", "evennia_moderation_", "evennia_boards_")
-# Tables an upgrade renames: recorded rows are read back from the new table.
-RENAMED_TABLES = {"evennia_boards_postreadsuppression": "evennia_boards_postreadreceipt"}
 
 
 def install(tree):

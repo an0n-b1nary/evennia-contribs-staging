@@ -22,6 +22,7 @@ from contextlib import closing
 from pathlib import Path
 
 from downstream_failures import GateFailure, Progress, failure, known_test_ids, test_diagnostics
+from downstream_schema_renames import RENAMED_MODELS, RENAMED_TABLES
 from playtesting.host import HIDDEN, Host
 from playtesting.session import Session
 
@@ -59,20 +60,61 @@ def encoded(row):
     return json.dumps(row, default=lambda value: {"bytes": value.hex()}, sort_keys=True)
 
 
+def renamed_content_types(table, renamed):
+    """Expected content type rows after ``RenameModel`` renamed exactly ``renamed`` models."""
+    columns = table["columns"]
+    if not renamed or not {"app_label", "model"} <= set(columns):
+        return table["rows"]
+    app, model = columns.index("app_label"), columns.index("model")
+    rows = []
+    for row in table["rows"]:
+        values = json.loads(row)
+        key = (values[app], values[model])
+        if key in renamed:
+            values[model] = renamed[key]
+            row = encoded(values)
+        rows.append(row)
+    return rows
+
+
 def verify_database(path, expected):
-    """Preserve every old row and column; additive rows/columns/tables are allowed."""
+    """Preserve every old row and column; additive rows/columns/tables are allowed.
+
+    The only accepted non-additive change is a known model rename
+    (``downstream_schema_renames``): the old table's rows under the new table
+    name, and that model's ``django_content_type`` row with the new model name.
+    """
     counts = {}
     with closing(sqlite3.connect(path)) as connection:
         assert connection.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         assert not connection.execute("PRAGMA foreign_key_check").fetchall()
+        tables = {
+            row[0]
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        renamed = {
+            (app, old): new
+            for (app, old), new in RENAMED_MODELS.items()
+            if f"{app}_{old}" in expected
+            and f"{app}_{old}" not in tables
+            and f"{app}_{new}" in tables
+        }
         for name, table in expected.items():
-            available = {row[1] for row in connection.execute(f"PRAGMA table_info({quote(name)})")}
+            source = name
+            if name not in tables and RENAMED_TABLES.get(name) in tables:
+                source = RENAMED_TABLES[name]
+            available = {
+                row[1] for row in connection.execute(f"PRAGMA table_info({quote(source)})")
+            }
             assert set(table["columns"]) <= available, f"Existing columns disappeared from {name}"
             columns = ",".join(quote(column) for column in table["columns"])
             actual = Counter(
-                encoded(row) for row in connection.execute(f"SELECT {columns} FROM {quote(name)}")
+                encoded(row) for row in connection.execute(f"SELECT {columns} FROM {quote(source)}")
             )
-            old = Counter(table["rows"])
+            rows = table["rows"]
+            if name == "django_content_type":
+                rows = renamed_content_types(table, renamed)
+            old = Counter(rows)
             assert not old - actual, f"Existing data changed or disappeared from {name}"
             counts[name] = len(table["rows"])
     return counts
