@@ -79,6 +79,27 @@ class ReadStateUpgradeTests(EvenniaTestMixin, TransactionTestCase):
         COPY.copy_web_read_marks(global_apps, SimpleNamespace(connection=connection))
         self.assertFalse(BoardReadMark.objects.exists())
 
+    def test_oversized_decimal_markers_are_skipped(self):
+        oversized = "9" * 5000
+        self.account.db.boards_web_read = {
+            str(self.board.pk): oversized,
+            oversized: 1,
+            str(self.other.pk): 3,
+        }
+        COPY.copy_web_read_marks(global_apps, SimpleNamespace(connection=connection))
+        self.assertEqual(read_marks(self.account), {self.other.pk: 3})
+
+    def test_out_of_range_markers_are_skipped(self):
+        _, maximum = connection.ops.integer_field_range("PositiveIntegerField")
+        self.account.db.boards_web_read = {str(self.board.pk): maximum + 1, str(self.other.pk): 3}
+        self.account2.db.boards_web_read = {
+            str(self.board.pk): maximum,
+            str(self.other.pk): str(maximum + 1),
+        }
+        COPY.copy_web_read_marks(global_apps, SimpleNamespace(connection=connection))
+        self.assertEqual(read_marks(self.account), {self.other.pk: 3})
+        self.assertEqual(read_marks(self.account2), {self.board.pk: maximum})
+
     def test_reverse_drops_opened_receipts_and_marks_only(self):
         self.account.db.boards_web_read = {str(self.board.pk): 1}
         PostReadReceipt.objects.create(account=self.account, post=self.posts[1])

@@ -20,7 +20,11 @@ def _positive_int(value):
     if type(value) is int:
         return value if value > 0 else None
     if isinstance(value, str) and value.isascii() and value.isdigit():
-        return int(value) or None
+        try:
+            return int(value) or None
+        except ValueError:
+            # Python limits the number of digits in an integer conversion.
+            return None
     return None
 
 
@@ -31,6 +35,7 @@ def copy_web_read_marks(apps, schema_editor):
     Account = apps.get_model("accounts", "AccountDB")
     Board = apps.get_model("evennia_boards", "Board")
     Mark = apps.get_model("evennia_boards", "BoardReadMark")
+    _, maximum = schema_editor.connection.ops.integer_field_range("PositiveIntegerField")
     through = Account._meta.get_field("db_attributes").remote_field.through
     associations = through.objects.using(alias).filter(
         attribute__db_key__iexact=ATTRIBUTE_KEY,
@@ -49,7 +54,7 @@ def copy_web_read_marks(apps, schema_editor):
         for key, value in raw.items():
             board_id = _positive_int(key)
             number = _positive_int(value)
-            if board_id not in boards or number is None:
+            if board_id not in boards or number is None or number > maximum:
                 continue
             Mark.objects.using(alias).bulk_create(
                 [Mark(account_id=account_id, board_id=board_id, post_number=0)],
