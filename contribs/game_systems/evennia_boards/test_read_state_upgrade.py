@@ -73,6 +73,12 @@ class ReadStateUpgradeTests(EvenniaTestMixin, TransactionTestCase):
         self.assertEqual(read_marks(self.account), {self.board.pk: 5})
         self.assertEqual(BoardReadMark.objects.count(), 1)
 
+    def test_non_mapping_attribute_values_are_skipped(self):
+        self.account.db.boards_web_read = "7"
+        self.account2.db.boards_web_read = [self.board.pk, 3]
+        COPY.copy_web_read_marks(global_apps, SimpleNamespace(connection=connection))
+        self.assertFalse(BoardReadMark.objects.exists())
+
     def test_reverse_drops_opened_receipts_and_marks_only(self):
         self.account.db.boards_web_read = {str(self.board.pk): 1}
         PostReadReceipt.objects.create(account=self.account, post=self.posts[1])

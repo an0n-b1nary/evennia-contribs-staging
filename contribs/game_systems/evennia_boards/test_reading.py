@@ -316,12 +316,53 @@ class TestReadNext(ReadingFixture, EvenniaCommandTest):
         self.call(CmdBoard(), "/catchup General", "Marked General read.", caller=self.account)
         self.assertEqual(read_marks(self.account), {self.general.pk: 2})
 
-    def test_post_that_vanishes_before_display_writes_nothing(self):
+    def change_before_display(self, change):
+        """Run ``change(post)`` after /new selects a post and before it is shown."""
+        original = CmdBoard._read_post
+
+        def read_post(command, board, post, **kwargs):
+            change(post)
+            return original(command, board, post, **kwargs)
+
+        return patch.object(CmdBoard, "_read_post", read_post)
+
+    def test_post_hidden_before_display_is_not_shown_or_opened(self):
+        self.subscribe()
+        (post,) = self.posts(1)
+        with self.change_before_display(lambda _post: self.modes.update({self.writer.pk: "hide"})):
+            output = self.call(CmdBoard(), "/new")
+        self.assertEqual(output, "That post is no longer available. Use +bb/new again.")
+        self.assertEqual(self.receipts(), {post.pk: "ignored"})
+
+    def test_post_archived_before_display_is_not_shown_or_opened(self):
         self.subscribe()
         self.posts(1)
-        with patch.object(CmdBoard, "_read_post", return_value=False):
-            self.call(CmdBoard(), "/new", "That post is no longer available. Use +bb/new again.")
+        with self.change_before_display(lambda selected: selected.archive()):
+            output = self.call(CmdBoard(), "/new")
+        self.assertEqual(output, "That post is no longer available. Use +bb/new again.")
         self.assertEqual(self.receipts(), {})
+        self.assertFalse(BoardReadMark.objects.exists())
+
+    def test_direct_read_of_a_post_archived_mid_read_says_so(self):
+        (post,) = self.posts(1)
+        command = CmdBoard()
+        command.caller = self.char1
+        post.archive()
+        with patch.object(self.char1, "msg") as msg:
+            self.assertFalse(command._read_post(self.general, post))
+        msg.assert_called_once_with("That post is no longer available.")
+        self.assertEqual(self.receipts(), {})
+
+    def test_caller_without_account_sees_counts_without_unread(self):
+        loner = _character("Loner")
+        self.posts(2)
+        listing = self.call(CmdBoard(), "", caller=loner)
+        self.assertIn("General — 2 posts\n", listing + "\n")
+        self.assertNotIn("unread", listing.replace("unread post", ""))
+        self.call(CmdBoard(), "/new", "Reading needs an account.", caller=loner)
+        self.call(CmdBoard(), "/catchup", "Reading needs an account.", caller=loner)
+        self.assertFalse(BoardReadMark.objects.exists())
+        self.assertFalse(PostReadReceipt.objects.exists())
 
     def test_board_listing_marks_nothing_but_shown_placeholders(self):
         self.subscribe()
@@ -552,6 +593,19 @@ class TestCountsAgree(ReadingFixture, EvenniaCommandTest):
         self.post("Fresh")
         self.assertEqual(self.web_unread(self.account), 1)
         self.assertIn("General — 3 posts, 1 unread", self.call(CmdBoard(), ""))
+
+    def test_list_render_with_nothing_to_commit_takes_no_account_lock(self):
+        from evennia_boards import presentation
+
+        self.posts(2)
+        with patch.object(presentation, "_lock_account", wraps=presentation._lock_account) as lock:
+            self.assertEqual(self.web_unread(self.account), 2)
+            commit_rendered_state(self.account)
+            commit_rendered_state(self.account, board_id=self.general.pk)
+            lock.assert_not_called()
+            commit_rendered_state(self.account, board_id=self.general.pk, high_water=1)
+            lock.assert_called_once()
+        self.assertEqual(self.receipts(), {})
 
     def test_offline_roster_visitor_web_count_uses_logged_in_account(self):
         self.offline_roster()

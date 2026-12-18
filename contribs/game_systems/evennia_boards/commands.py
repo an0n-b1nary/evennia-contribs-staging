@@ -227,7 +227,7 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
 
     Usage:
         +bb                         - List all boards
-        +bb <board>                 - Read posts on a board
+        +bb <board>                 - List a board's posts
         +bb <board>/<post>          - Read a specific post
         +bb/post <board>=<title>    - Create a new post (opens editor)
         +bb/reply <board>/<post>    - Reply to a post (opens editor)
@@ -348,8 +348,10 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
             visible = sum(value is not None for value in projection.values())
             unread = 0
             if policy.account is not None:
+                # Same result as passing every row: the predicate re-applies the mark.
+                above = [row for row in rows if row.post_number > marks.get(board.pk, 0)]
                 unread = len(
-                    unread_posts(caller, rows, context=policy, persist_hidden=False, marks=marks)
+                    unread_posts(caller, above, context=policy, persist_hidden=False, marks=marks)
                 )
             counts[board.pk] = (visible, unread)
         policy.persist_hidden()
@@ -462,9 +464,15 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
         from evennia_boards.presentation import HIDDEN_PARENT_LABEL, PolicyContext
 
         caller = self.caller
-        root = Post.objects.select_related(
-            "author", "board", "parent_post", "parent_post__author"
-        ).get(pk=post.pk)
+        try:
+            root = Post.objects.select_related(
+                "author", "board", "parent_post", "parent_post__author"
+            ).get(pk=post.pk)
+        except Post.DoesNotExist:
+            # Archived or deleted after it was chosen.
+            if not quiet_missing:
+                caller.msg("That post is no longer available.")
+            return False
         replies = list(
             Post.objects.filter(parent_post=root)
             .select_related("author", "board", "parent_post", "parent_post__author")

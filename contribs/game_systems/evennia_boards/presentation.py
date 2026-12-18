@@ -174,6 +174,9 @@ def commit_rendered_state(
         return
     placeholders = set(placeholder_ids)
     opened = set(opened_ids) - placeholders
+    if not placeholders and not opened and (board_id is None or high_water is None):
+        # Nothing to write: don't take the account write lock for a plain page view.
+        return
     from evennia_boards.models import PostReadReceipt
 
     with transaction.atomic():
@@ -187,7 +190,10 @@ def commit_rendered_state(
 
 
 def catch_up(account, board_ids):
-    """Raise each board's mark to its newest active post; return the new tops.
+    """Raise each board's mark to its newest active post.
+
+    Returns ``{board_id: newest active post_number}`` for boards with active
+    posts. A value can be below the stored mark, which is never lowered.
 
     Boards with no active posts are left alone. Receipts are kept, and
     subscriptions, alert checkpoints and Inbox state are never touched.
