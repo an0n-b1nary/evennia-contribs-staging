@@ -245,6 +245,75 @@ class NPCContestTests(ContestTest):
         self.assertNotEqual(record.character_id, record.opponent_id)
 
     @override_settings(NPCS_REVEALED=True, NPCS_FROZEN=False)
+    def test_sender_list_and_cancel_follow_the_effective_npc_subject(self):
+        from unittest.mock import patch
+
+        from evennia_npcs import services as npc_services
+        from evennia_rp_contest.parsing import ContestError
+        from evennia_rp_rules.ruleset import get_ruleset
+
+        stat = next(iter(get_ruleset().stats.values()))
+        blueprint = npc_services.create_blueprint(self.char1, "Contest List Pair", "template")
+        challenger = npc_services.spawn(self.char1, blueprint)
+        challenged = npc_services.spawn(self.char1, blueprint)
+        npc_services.control(self.char1, challenger)
+
+        with patch("evennia_rp_contest.opposed._has_live_session", return_value=True):
+            invitation = opposed.issue(self.char1, challenged.spawned_object, stat.key)
+            npc_services.control(self.char1, challenged)
+            lines = opposed.list_pending(self.char1)
+            self.assertEqual(len(lines), 1)
+            self.assertIn("received:", lines[0])
+            self.assertNotIn("sent:", lines[0])
+            with self.assertRaisesRegex(ContestError, "unavailable"):
+                opposed.cancel(self.char1, invitation.pk)
+
+            npc_services.control(self.char1, challenger)
+            cancelled = opposed.cancel(self.char1, invitation.pk)
+
+        self.assertEqual(cancelled.status, OpposedInvitation.Status.CANCELLED)
+
+    @override_settings(NPCS_REVEALED=True, NPCS_FROZEN=False)
+    @skipUnless(HAS_SOCIAL, "social is absent")
+    def test_refusal_notice_keeps_refuser_identity_across_delayed_control_switch(self):
+        from unittest.mock import patch
+
+        from evennia.accounts.models import AccountDB
+
+        from evennia_links.characters import account_ids
+        from evennia_npcs import services as npc_services
+        from evennia_rp_rules.ruleset import get_ruleset
+        from evennia_social import ignore
+
+        stat = next(iter(get_ruleset().stats.values()))
+        blueprint = npc_services.create_blueprint(self.char1, "Contest Refuser", "template")
+        spawn = npc_services.spawn(self.char1, blueprint)
+        npc_services.permit(self.char1, blueprint, self.char2)
+        npc_services.control(self.char2, spawn)
+        refuser_account = AccountDB.objects.get(pk=account_ids(self.char2)[0])
+
+        with patch("evennia_rp_contest.opposed._has_live_session", return_value=True):
+            invitation = opposed.issue(self.char1, spawn.spawned_object, stat.key)
+        ignore.set_entry(refuser_account, self.char1)
+        try:
+            with (
+                patch("evennia_rp_contest.opposed._has_live_session", return_value=True),
+                self.captureOnCommitCallbacks(execute=False) as callbacks,
+            ):
+                opposed.refuse(self.char2, invitation.pk)
+            self.assertEqual(len(callbacks), 2)
+
+            # The NPC is now under an account that does not Ignore the sender.
+            # The delayed notice must keep the original refuser's blocked identity.
+            npc_services.release(self.char2)
+            npc_services.control(self.char1, spawn)
+            with patch("evennia_rp_contest.opposed._send_participant") as send_participant:
+                callbacks[-1]()
+                send_participant.assert_not_called()
+        finally:
+            ignore.remove_entry(refuser_account, self.char1)
+
+    @override_settings(NPCS_REVEALED=True, NPCS_FROZEN=False)
     @skipUnless(HAS_SCENES, "scenes is absent")
     def test_opposed_resolution_snapshots_original_and_current_npc_attribution(self):
         from unittest.mock import patch
@@ -317,14 +386,18 @@ class NPCContestTests(ContestTest):
 
         actor_name = f"Challenger Witness (NPC, played by {self.char1.key})"
         opponent_name = f"Answering Witness (NPC, played by {self.char1.key})"
+        actor_subject_id = actor_spawn.spawned_object_id
+        opponent_subject_id = target_spawn.spawned_object_id
         self.assertEqual(record.actor_name, actor_name)
         self.assertEqual(record.opponent_name, opponent_name)
         self.assertEqual(record.opponent_controller_id, self.char1.pk)
         self.assertEqual(record.opposed_invitation_id, invitation.pk)
         detail = record.detail["opposed_contest"]
         self.assertEqual(detail["actor"]["name"], actor_name)
+        self.assertEqual(detail["actor"]["subject_id"], actor_subject_id)
         self.assertEqual(detail["actor"]["controller_id"], self.char1.pk)
         self.assertEqual(detail["opponent"]["name"], opponent_name)
+        self.assertEqual(detail["opponent"]["subject_id"], opponent_subject_id)
         self.assertEqual(detail["opponent"]["controller_id"], self.char1.pk)
         self.assertEqual(record.scene_id, scene.pk)
         public_line = public_message.call_args.args[0][0].format_map(
@@ -358,6 +431,14 @@ class NPCContestTests(ContestTest):
         self.assertEqual(record.actor_name, actor_name)
         self.assertEqual(record.opponent_name, opponent_name)
         self.assertEqual(record.detail["opposed_contest"]["actor"]["name"], actor_name)
+        self.assertEqual(record.detail["opposed_contest"]["actor"]["subject_id"], actor_subject_id)
+        self.assertEqual(
+            record.detail["opposed_contest"]["opponent"]["subject_id"],
+            opponent_subject_id,
+        )
+        rendered = narration.public_text(record)
+        self.assertIn(actor_name, rendered)
+        self.assertIn(opponent_name, rendered)
 
 
 @skipUnless(HAS_SCENES, "scenes is absent")
@@ -413,6 +494,80 @@ class ScenesTests(ContestTest):
         entry = LogEntry.objects.get(scene=scene, log_type="system")
         self.assertIn(record.actor_name, entry.content)
         self.assertIn(record.opponent_name, entry.content)
+
+    def test_opposed_issue_retries_if_scene_association_changes_after_locks(self):
+        from unittest.mock import patch
+
+        from evennia_rp_contest import opposed
+        from evennia_rp_contest.parsing import ContestError
+        from evennia_scenes.models import Scene
+
+        first = Scene.objects.create(room=self.room1, room_name=self.room1.key, creator=self.char2)
+        second = Scene.objects.create(room=self.room1, room_name=self.room1.key, creator=self.char2)
+        self.room1.active_scene_id = None
+        original_lock = opposed._lock_scene_rows
+
+        def activate_after_lock(scene_ids):
+            original_lock(scene_ids)
+            self.room1.active_scene_id = first.pk
+
+        with (
+            patch("evennia_rp_contest.opposed._has_live_session", return_value=True),
+            patch("evennia_rp_contest.opposed._lock_scene_rows", side_effect=activate_after_lock),
+            self.assertRaisesRegex(ContestError, "scene changed"),
+        ):
+            opposed.issue(self.char2, self.char1, "brawn")
+        self.assertFalse(OpposedInvitation.objects.exists())
+
+        self.room1.active_scene_id = first.pk
+
+        def switch_after_lock(scene_ids):
+            original_lock(scene_ids)
+            if scene_ids:
+                self.room1.active_scene_id = second.pk
+
+        with (
+            patch("evennia_rp_contest.opposed._has_live_session", return_value=True),
+            patch("evennia_rp_contest.opposed._lock_scene_rows", side_effect=switch_after_lock),
+            self.assertRaisesRegex(ContestError, "scene changed"),
+        ):
+            opposed.issue(self.char2, self.char1, "brawn")
+        self.assertFalse(OpposedInvitation.objects.exists())
+
+    def test_opposed_answer_retries_if_resolution_scene_changes_after_locks(self):
+        from unittest.mock import Mock, patch
+
+        from evennia_rp_contest import opposed
+        from evennia_rp_contest.parsing import ContestError
+        from evennia_scenes.models import Scene
+
+        self.room1.active_scene_id = None
+        with patch("evennia_rp_contest.opposed._has_live_session", return_value=True):
+            invitation = opposed.issue(self.char2, self.char1, "brawn")
+        self.assertIsNone(invitation.scene_id)
+
+        first = Scene.objects.create(room=self.room1, room_name=self.room1.key, creator=self.char2)
+        second = Scene.objects.create(room=self.room1, room_name=self.room1.key, creator=self.char2)
+        self.room1.active_scene_id = first.pk
+        original_lock = opposed._lock_scene_rows
+        roller = Mock()
+
+        def switch_after_lock(scene_ids):
+            original_lock(scene_ids)
+            if scene_ids:
+                self.room1.active_scene_id = second.pk
+
+        with (
+            patch("evennia_rp_contest.opposed._has_live_session", return_value=True),
+            patch("evennia_rp_contest.opposed._lock_scene_rows", side_effect=switch_after_lock),
+            self.assertRaisesRegex(ContestError, "changed"),
+        ):
+            opposed.answer(self.char1, invitation.pk, "brains", roller=roller)
+
+        invitation.refresh_from_db()
+        self.assertEqual(invitation.status, OpposedInvitation.Status.PENDING)
+        self.assertFalse(CheckRecord.objects.exists())
+        roller.assert_not_called()
 
     def test_persisted_scene_close_expires_current_invites_without_timestamp_cutoff(self):
         from datetime import timedelta

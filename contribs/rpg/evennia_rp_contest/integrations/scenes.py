@@ -6,6 +6,7 @@ from importlib import import_module
 
 from django.apps import apps
 from django.db.models.signals import post_delete, post_save
+from evennia.objects.models import ObjectDB
 
 from evennia_rp_contest import conf, narration
 from evennia_rp_contest.expiry import close_for_scene, expire_for_scene
@@ -18,8 +19,14 @@ def scene_model():
 
 
 def scene_id_for(caller):
-    room = caller.location
-    scene_id = getattr(room, "active_scene_id", None) if room else None
+    room_id = ObjectDB.objects.filter(pk=caller.pk).values_list("db_location_id", flat=True).first()
+    room = ObjectDB.objects.filter(pk=room_id).first() if room_id else None
+    if room is None:
+        return None
+    # AttributeProperty caches values on the idmapper object. The active scene
+    # governs consent, so read the persisted room attribute after lock waits.
+    room.attributes.reset_cache()
+    scene_id = getattr(room, "active_scene_id", None)
     if (
         scene_id
         and scene_model().objects.filter(pk=scene_id, status__in=("open", "active")).exists()

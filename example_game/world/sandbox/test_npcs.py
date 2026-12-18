@@ -156,6 +156,98 @@ class NPCSeams(EvenniaTest):
                     self.account2.unpuppet_object(second)
                 evennia.SESSION_HANDLER.pop(second.sessid, None)
 
+    @skipUnless(apps.is_installed("evennia_rp_contest"), "contest absent")
+    def test_shared_roster_pc_uses_actual_live_account_and_mismatched_virtual_session_is_denied(
+        self,
+    ):
+        import evennia
+        from evennia.server.serversession import ServerSession
+
+        from evennia_rp_contest import opposed
+        from evennia_rp_contest.parsing import ContestError
+
+        self.account.characters.add(self.char1)
+        self.account2.characters.add(self.char1)
+        self.account2.characters.add(self.char2)
+        self.char2.locks.add(f"puppet:pid({self.account2.pk});view:all()")
+        self.account.puppet_object(self.session, self.char1)
+        second = ServerSession()
+        second.init_session(
+            "telnet", ("localhost", "opposed-shared-roster"), evennia.SESSION_HANDLER
+        )
+        second.sessid = 3
+        evennia.SESSION_HANDLER[second.sessid] = second
+        try:
+            evennia.SESSION_HANDLER.login(second, self.account2, testmode=True)
+            self.account2.puppet_object(second, self.char2)
+            with (
+                patch.object(self.session, "msg") as target_messages,
+                self.captureOnCommitCallbacks(execute=True),
+            ):
+                invitation = opposed.issue(self.char2, self.char1, "presence", session=second)
+            self.assertTrue(target_messages.called)
+            self.assertEqual(invitation.challenger_controller_account_id, self.account2.pk)
+            self.assertEqual(
+                opposed._participant_for_subject(self.char1).account_id, self.account.pk
+            )
+
+            # This account also lists the virtual NPC's controller PC, but its
+            # supplied session is actually puppeting the other roster entry.
+            with self.assertRaisesRegex(ContestError, "currently controlled"):
+                opposed.issue(self.char1, self.char2, "presence", session=second)
+        finally:
+            if second.puppet:
+                self.account2.unpuppet_object(second)
+            evennia.SESSION_HANDLER.pop(second.sessid, None)
+
+    @override_settings(NPCS_ALLOW_FULL_PUPPET=True)
+    @skipUnless(
+        apps.is_installed("evennia_rp_contest")
+        and apps.is_installed("evennia_rp_chargen")
+        and apps.is_installed("evennia_scenes"),
+        "contest, chargen or scenes absent",
+    )
+    def test_full_puppet_private_route_rechecks_permissions_and_suppresses_lock_fallback(self):
+        from evennia_rp_chargen import locks
+        from evennia_rp_contest import opposed
+
+        self.account.characters.add(self.char1)
+        self.account.puppet_object(self.session, self.char1)
+        npc = svc.full_puppet(self.char1, self.spawn, self.session)
+        self.assertTrue(opposed._has_live_session(self.char1, account_id=self.account.pk))
+
+        with (
+            patch.object(self.session, "msg") as session_message,
+            patch.object(self.char1, "msg") as character_message,
+        ):
+            with patch.object(svc, "can_play", return_value=False):
+                self.assertFalse(opposed._has_live_session(self.char1, account_id=self.account.pk))
+                self.assertFalse(
+                    opposed._send_to_account(
+                        self.account.pk,
+                        "private test",
+                        expected_controller=self.char1,
+                        expected_subject=self.char1,
+                    )
+                )
+            with patch(
+                "evennia_npcs.integrations.require_scene_access",
+                side_effect=svc.NPCError("scene access revoked"),
+            ):
+                self.assertFalse(opposed._has_live_session(self.char1, account_id=self.account.pk))
+                self.assertFalse(
+                    opposed._send_to_account(
+                        self.account.pk,
+                        "private test",
+                        expected_controller=self.char1,
+                        expected_subject=self.char1,
+                    )
+                )
+                locks._notify_locked(self.char1, account_id=self.account.pk)
+            session_message.assert_not_called()
+            character_message.assert_not_called()
+        svc.return_from_full(npc, self.session)
+
     @override_settings(NPCS_ALLOW_FULL_PUPPET=True)
     @skipUnless(
         apps.is_installed("evennia_rp_contest") and apps.is_installed("evennia_rp_chargen"),

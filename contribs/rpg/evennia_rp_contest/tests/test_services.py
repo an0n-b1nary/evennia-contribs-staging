@@ -331,18 +331,46 @@ class ServiceTests(ContestTest):
         self.assertEqual(invitation.status, OpposedInvitation.Status.PENDING)
 
     def test_opposed_win_uses_signed_margin_even_when_kernel_grade_is_discordant(self):
+        from copy import deepcopy
         from unittest.mock import patch
 
+        spec = deepcopy(self.ruleset_spec)
+        spec["resolver"]["params"]["bands"] = [
+            {"outcome": "great", "min": 100},
+            {"outcome": "good", "min": 50},
+            {"outcome": "bad", "min": 0},
+            {"outcome": "awful"},
+        ]
         self.char2.attributes.add("contest_test_stats", {"brawn": "High"})
         self.char1.attributes.add("contest_test_stats", {"brawn": "Low"})
-        with patch("evennia_rp_contest.opposed._has_live_session", return_value=True):
+        with (
+            override_settings(RP_RULES_RULESET=spec),
+            patch("evennia_rp_contest.opposed._has_live_session", return_value=True),
+        ):
             invitation = opposed.issue(self.char2, self.char1, "brawn")
             record = opposed.answer(self.char1, invitation.pk, "brawn", roller=self.scripted(0))
         self.assertGreater(float(record.detail["resolution"]["margin"]), 0)
+        self.assertFalse(record.detail["outcome"]["success"])
         self.assertEqual(record.outcome_key, "win")
         self.assertEqual(record.outcome_degree, 1)
         self.assertTrue(record.is_success)
-        self.assertEqual(record.detail["outcome"]["key"], "great")
+        self.assertEqual(record.detail["outcome"]["key"], "bad")
+
+    def test_opposed_service_rejects_a_tag_whose_kind_is_not_configured(self):
+        from unittest.mock import patch
+
+        from evennia_rp_rules.vocabulary import get_vocabulary
+
+        available = get_vocabulary().tags()
+        first_kind = available[0].kind
+        disallowed = next(tag for tag in available if tag.kind != first_kind)
+        stat = next(iter(self.ruleset.stats))
+        with (
+            override_settings(RP_CONTEST_TAG_KIND=first_kind),
+            patch("evennia_rp_contest.opposed._has_live_session", return_value=True),
+            self.assertRaisesRegex(ContestError, "valid tag"),
+        ):
+            opposed.issue(self.char2, self.char1, stat, disallowed.key)
 
     def test_opposed_refusal_and_cancellation_do_not_roll_or_record(self):
         from unittest.mock import patch

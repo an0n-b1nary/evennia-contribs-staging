@@ -252,14 +252,20 @@ def _route_opposed_feedback(character, account_id, message):
         except Exception:
             continue
         if puppet == character:
-            session.msg(message)
-            return True
+            if session.puppet == character and session in character.sessions.all():
+                session.msg(message)
+                return True
+            continue
         if not apps.is_installed("evennia_npcs") or not puppet:
             continue
         try:
             if not puppet.tags.has("npc", category="npc_system"):
                 continue
-            if puppet.account != account or session not in puppet.sessions.all():
+            if (
+                puppet.account != account
+                or session.puppet != puppet
+                or session not in puppet.sessions.all()
+            ):
                 continue
             from evennia_npcs import services as npc_services
 
@@ -269,6 +275,9 @@ def _route_opposed_feedback(character, account_id, message):
                 and record.controller_id == character.pk
                 and npc_services.can_play(character, record.blueprint)
             ):
+                from evennia_npcs.integrations import require_scene_access
+
+                require_scene_access(puppet, character)
                 session.msg(message)
                 return True
         except Exception:
@@ -282,16 +291,20 @@ def _notify_released(character, reason, *, account_id=None):
         reason, reason
     )
     message = f"Your {things} unlocked: {why}."
-    if not account_id or not _route_opposed_feedback(character, account_id, message):
+    if not account_id:
         character.msg(message)
+    else:
+        _route_opposed_feedback(character, account_id, message)
 
 
 def _notify_locked(character, *, account_id=None):
     things = conf.locked_things()
     verb = "are" if " and " in things else "is"
     message = f"Your {things} {verb} now locked for the scene. (+unlock to change them.)"
-    if not account_id or not _route_opposed_feedback(character, account_id, message):
+    if not account_id:
         character.msg(message)
+    else:
+        _route_opposed_feedback(character, account_id, message)
 
 
 def note_ic_action(character) -> None:
