@@ -2387,7 +2387,7 @@ class TestPresentWebSeams(SeededSandboxMixin, EvenniaTest):
             self.skipTest("requires the optional Social and Boards integrations")
         from web.website.views.index import SandboxIndexView
 
-        from evennia_boards.models import Board, Post, PostReadSuppression
+        from evennia_boards.models import Board, Post, PostReadReceipt
         from evennia_social import ignore
 
         self.account.permissions.clear()
@@ -2415,14 +2415,10 @@ class TestPresentWebSeams(SeededSandboxMixin, EvenniaTest):
             Post.objects.filter(pk=post.pk).update(created_at=now - timedelta(seconds=number))
 
         response = SandboxIndexView.as_view()(self.request("/", self.account))
-        self.assertFalse(
-            PostReadSuppression.objects.filter(account=self.account, post=older).exists()
-        )
+        self.assertFalse(PostReadReceipt.objects.filter(account=self.account, post=older).exists())
         response.render()
         self.assertNotIn("FEED SECRET OUTSIDE LIMIT", response.content.decode())
-        self.assertFalse(
-            PostReadSuppression.objects.filter(account=self.account, post=older).exists()
-        )
+        self.assertFalse(PostReadReceipt.objects.filter(account=self.account, post=older).exists())
 
         shown = Post.create_post(
             board=board,
@@ -2432,15 +2428,11 @@ class TestPresentWebSeams(SeededSandboxMixin, EvenniaTest):
         )
         Post.objects.filter(pk=shown.pk).update(created_at=now + timedelta(hours=1))
         response = SandboxIndexView.as_view()(self.request("/", self.account))
-        self.assertFalse(
-            PostReadSuppression.objects.filter(account=self.account, post=shown).exists()
-        )
+        self.assertFalse(PostReadReceipt.objects.filter(account=self.account, post=shown).exists())
         response.render()
         self.assertIn("[A post by an ignored player.]", response.content.decode())
         self.assertNotIn("FEED SECRET SHOWN", response.content.decode())
-        self.assertTrue(
-            PostReadSuppression.objects.filter(account=self.account, post=shown).exists()
-        )
+        self.assertTrue(PostReadReceipt.objects.filter(account=self.account, post=shown).exists())
 
     def test_home_and_map_link_to_readable_seeded_live_scene(self):
         from django.urls import reverse

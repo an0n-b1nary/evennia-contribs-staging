@@ -182,7 +182,13 @@ class BoardNoticeSeam(EvenniaTest):
     """Use the normal post creator, Social, and both Inbox ownership modes."""
 
     def test_subscribed_activity_is_generic_and_account_owned(self):
-        from evennia_boards.models import Board, Post, PostReadSuppression, Subscription
+        from evennia_boards.models import (
+            Board,
+            BoardReadMark,
+            Post,
+            PostReadReceipt,
+            Subscription,
+        )
         from evennia_links.notices import NoticeContext
         from evennia_notices import views
         from evennia_social import ignore
@@ -219,9 +225,58 @@ class BoardNoticeSeam(EvenniaTest):
         self.assertEqual(from_web(request).character, self.char1)
         mutate(from_web(request), entry.notice.public_ref, "clear")
         self.assertFalse(project(NoticeContext(self.account)))
-        self.assertIsNone(self.account.attributes.get("boards_web_read"))
+        self.assertFalse(BoardReadMark.objects.filter(account=self.account).exists())
         self.assertTrue(Subscription.objects.filter(pk=subscription.pk).exists())
-        self.assertFalse(PostReadSuppression.objects.exists())
+        self.assertFalse(PostReadReceipt.objects.filter(reason="ignored").exists())
+
+    def test_in_game_reading_matches_web_unread_and_keeps_inbox_alert(self):
+        from evennia_boards.models import Board, Post, Subscription
+        from evennia_boards.views import BoardListView
+        from evennia_links.notices import NoticeContext
+
+        self.account.characters.add(self.char1)
+        self.account.permissions.clear()
+        self.account.is_superuser = False
+        self.account.save(update_fields=["is_superuser"])
+        self.char1.permissions.clear()
+        board = Board.objects.create(name="Reading board")
+        subscription = Subscription.objects.create(account=self.account, board=board)
+        with self.captureOnCommitCallbacks(execute=True):
+            Post.create_post(board, None, "first title", "first body")
+            Post.create_post(board, None, "second title", "second body")
+
+        def web_unread():
+            request = RequestFactory().get("/boards/")
+            request.user = self.account
+            request.session = import_module(settings.SESSION_ENGINE).SessionStore()
+            response = BoardListView.as_view()(request)
+            response.render()
+            return {row.pk: row.unread_count for row in response.context_data["boards"]}[board.pk]
+
+        def inbox():
+            return [
+                (row.notice.public_ref, [event.payload["post"] for event in row.events])
+                for row in project(NoticeContext(self.account))
+            ]
+
+        def checkpoints():
+            return Subscription.objects.filter(pk=subscription.pk).values().get()
+
+        alerts, fields = inbox(), checkpoints()
+        self.assertTrue(alerts)
+        self.assertEqual(web_unread(), 2)
+        with patch.object(self.char1, "msg") as msg:
+            self.char1.execute_cmd("+bb/new")
+        output = " ".join(str(call) for call in msg.call_args_list)
+        self.assertIn("first title", output)
+        self.assertNotIn("second body", output)
+        self.assertIn("1 unread post remains", output)
+        self.assertEqual(web_unread(), 1)
+        with patch.object(self.char1, "msg"):
+            self.char1.execute_cmd("+bb/catchup")
+        self.assertEqual(web_unread(), 0)
+        self.assertEqual(inbox(), alerts)
+        self.assertEqual(checkpoints(), fields)
 
     @override_settings(NOTICES_ROUTINE_LIMIT=1)
     def test_real_social_policy_keeps_an_independent_compacted_witness(self):
