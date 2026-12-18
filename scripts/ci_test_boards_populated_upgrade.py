@@ -35,8 +35,8 @@ def worker(game: Path, settings_name: str) -> int:
     from evennia.server.models import ServerConfig
     from evennia.utils import create
 
-    from evennia_boards.models import Board, Post, PostReadSuppression, Subscription
-    from evennia_boards.presentation import unread_post_count
+    from evennia_boards.models import Board, BoardReadMark, Post, PostReadReceipt, Subscription
+    from evennia_boards.presentation import commit_rendered_state, read_marks, unread_post_count
     from evennia_social import ignore
 
     call_command("migrate", interactive=False, verbosity=0)
@@ -130,26 +130,38 @@ def worker(game: Path, settings_name: str) -> int:
     hidden_legacy.unarchive()
     new_post = Post.create_post(board, named_author, "New B", "new after clear")
     reader_account.attributes.reset_cache()
+    # 0005 copied the website marker into BoardReadMark and kept the Attribute.
     markers = dict(reader_account.attributes.get("boards_web_read"))
     assert markers == {str(board.pk): visible_a.post_number}
-    assert set(
-        PostReadSuppression.objects.filter(account=reader_account).values_list("post_id", flat=True)
-    ) == {hidden_named.pk, hidden_legacy.pk}
-    assert subscription.unread_count() == 4  # A, reply, C, and the genuinely new B.
-    assert (
-        unread_post_count(
-            reader_account,
-            Post.objects.filter(board=board, post_number__gt=markers[str(board.pk)]),
-        )
-        == 3
-    )  # Reply, C, and the genuinely new B; the web marker did not move.
-    assert not PostReadSuppression.objects.filter(
-        account=reader_account, post_id=visible_reply.pk
-    ).exists()
+    assert BoardReadMark.objects.get(account=reader_account, board=board).post_number == (
+        visible_a.post_number
+    )
+    receipts = PostReadReceipt.objects.filter(account=reader_account)
+    expected_receipts = {(hidden_named.pk, "ignored"), (hidden_legacy.pk, "ignored")}
+    assert set(receipts.values_list("post_id", "reason")) == expected_receipts
+    # A is under the mark now: the reply, C, and the genuinely new B remain.
+    assert subscription.unread_count() == 3
+    assert unread_post_count(reader_account, Post.objects.filter(board=board)) == 3
+    assert not receipts.filter(post_id=visible_reply.pk).exists()
     assert new_post.post_number > visible_c.post_number
     subscription.refresh_from_db()
     assert subscription.last_notified_at == cutoff
-    print("Populated Boards 0001 → 0002 upgrade preserved legacy and named suppression state.")
+
+    # Reversing to 0.6.3 keeps ignore rows and drops opened ones; replay re-copies the mark.
+    commit_rendered_state(reader_account, opened_ids=[visible_c.pk])
+    assert receipts.filter(post_id=visible_c.pk, reason="opened").exists()
+    MigrationExecutor(connection).migrate([("evennia_boards", "0003_activity_notice_state")])
+    call_command("migrate", "evennia_boards", interactive=False, verbosity=0)
+    assert set(receipts.values_list("post_id", "reason")) == expected_receipts
+    assert receipts.count() == 2
+    assert read_marks(reader_account) == {board.pk: visible_a.post_number}
+    assert BoardReadMark.objects.filter(account=reader_account).count() == 1
+    subscription.refresh_from_db()
+    assert subscription.last_notified_at == cutoff
+    print(
+        "Populated Boards 0001 → leaf upgrade preserved legacy and named ignore receipts, "
+        "copied the website read mark, and reversed and replayed cleanly."
+    )
     return 0
 
 
