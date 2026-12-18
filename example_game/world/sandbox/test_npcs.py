@@ -40,6 +40,185 @@ class NPCSeams(EvenniaTest):
             self.npc.at_post_puppet()
         pc_login.assert_not_called()
 
+    @skipUnless(apps.is_installed("evennia_rp_contest"), "contest absent")
+    def test_stale_virtual_npc_control_does_not_fall_back_to_pc(self):
+        from evennia.objects.models import ObjectDB
+
+        from evennia_rp_contest import opposed
+        from evennia_rp_contest.parsing import ContestError
+
+        ObjectDB.objects.filter(pk=self.npc.pk).update(db_location_id=self.room2.pk)
+        self.assertEqual(self.npc.db_location_id, self.room1.pk)
+        with self.assertRaisesRegex(ContestError, "portrayal ended"):
+            opposed.issue(self.char1, self.char2, "presence")
+
+    @override_settings(NPCS_ALLOW_FULL_PUPPET=True)
+    def test_full_puppet_issuer_receives_and_resolves_contest_until_control_changes(self):
+        import evennia
+        from evennia.server.serversession import ServerSession
+
+        from evennia_rp_chargen import services as chargen
+        from evennia_rp_contest.commands import CmdContest
+        from evennia_rp_contest.models import CheckRecord, OpposedInvitation
+        from evennia_rp_contest.opposed import list_pending
+        from evennia_rp_rules.ruleset import get_ruleset
+
+        self.account.characters.add(self.char1)
+        self.account2.characters.add(self.char2)
+        self.char2.locks.add(f"puppet:pid({self.account2.pk});view:all()")
+        second = ServerSession()
+        second.init_session("telnet", ("localhost", "opposed-full-issuer"), evennia.SESSION_HANDLER)
+        second.sessid = 2
+        evennia.SESSION_HANDLER[second.sessid] = second
+
+        try:
+            evennia.SESSION_HANDLER.login(second, self.account2, testmode=True)
+            self.account2.puppet_object(second, self.char2)
+            self.account.puppet_object(self.session, self.char1)
+            for stat in get_ruleset().stats:
+                chargen.set_stat(self.char2, stat, "B")
+            chargen.finalize(self.char2)
+            npc = svc.full_puppet(self.char1, self.spawn, self.session)
+
+            def run_contest(caller, session, args, switches=()):
+                command = CmdContest()
+                command.caller = caller
+                command.session = session
+                command.account = session.get_account()
+                command.args = args
+                command.switches = list(switches)
+                command.execute()
+
+            def messages(session_mock):
+                return [
+                    str(call.args[0][0] if isinstance(call.args[0], tuple) else call.args[0])
+                    for call in session_mock.call_args_list
+                ]
+
+            with (
+                patch.object(self.session, "msg") as issuer_messages,
+                patch.object(second, "msg") as recipient_messages,
+            ):
+                with self.captureOnCommitCallbacks(execute=True):
+                    run_contest(npc, self.session, f"{self.char2.key}=presence")
+                invitation = OpposedInvitation.objects.get(status="pending")
+                self.assertIs(self.session.puppet, npc)
+                self.assertTrue(any("invites you" in line for line in messages(recipient_messages)))
+
+                with self.captureOnCommitCallbacks(execute=True):
+                    run_contest(
+                        self.char2,
+                        second,
+                        f"#{invitation.pk}=presence",
+                        switches=("answer",),
+                    )
+
+            invitation.refresh_from_db()
+            record = CheckRecord.objects.get(opposed_invitation=invitation)
+            self.assertEqual(invitation.status, OpposedInvitation.Status.RESOLVED)
+            self.assertIs(self.session.puppet, npc)
+            self.assertEqual(record.actor_controller_account_id, self.account.pk)
+            self.assertEqual(record.opponent_controller_account_id, self.account2.pk)
+            self.assertEqual(CheckRecord.objects.filter(opposed_invitation=invitation).count(), 1)
+            self.assertTrue(
+                any("Your opposed contest as" in line for line in messages(issuer_messages))
+            )
+            self.assertTrue(
+                any("Your opposed contest as" in line for line in messages(recipient_messages))
+            )
+
+            # The first controller's consent does not transfer when another
+            # eligible account takes virtual control of the same NPC.
+            with self.captureOnCommitCallbacks(execute=True):
+                run_contest(npc, self.session, f"{self.char2.key}=presence")
+            pending = OpposedInvitation.objects.get(status="pending")
+            svc.return_from_full(npc, self.session)
+            svc.control(self.char2, self.spawn)
+            self.assertEqual(list_pending(self.char2, session=second), [])
+            command = CmdContest()
+            command.caller = self.char2
+            command.session = second
+            command.account = second.get_account()
+            command.args = f"#{pending.pk}"
+            command.switches = ["cancel"]
+            with patch.object(self.char2, "msg") as denied:
+                command.func()
+            pending.refresh_from_db()
+            self.assertEqual(pending.status, OpposedInvitation.Status.PENDING)
+            self.assertTrue(denied.called)
+        finally:
+            try:
+                puppet = self.session.puppet
+                if puppet and puppet == locals().get("npc") and getattr(puppet, "account", None):
+                    svc.return_from_full(puppet, self.session)
+            finally:
+                if second.puppet:
+                    self.account2.unpuppet_object(second)
+                evennia.SESSION_HANDLER.pop(second.sessid, None)
+
+    @override_settings(NPCS_ALLOW_FULL_PUPPET=True)
+    @skipUnless(
+        apps.is_installed("evennia_rp_contest") and apps.is_installed("evennia_rp_chargen"),
+        "contest or chargen absent",
+    )
+    def test_opposed_chargen_feedback_reaches_dormant_pc_full_puppet_session(self):
+        import evennia
+        from evennia.server.serversession import ServerSession
+
+        from evennia_rp_chargen import services as chargen
+        from evennia_rp_contest import opposed
+        from evennia_rp_rules.dice import ScriptedRoller
+        from evennia_rp_rules.ruleset import get_ruleset
+
+        self.account.characters.add(self.char1)
+        self.account2.characters.add(self.char2)
+        self.account.puppet_object(self.session, self.char1)
+        self.char2.locks.add(f"puppet:pid({self.account2.pk});view:all()")
+        second = ServerSession()
+        second.init_session(
+            "telnet", ("localhost", "opposed-lock-feedback"), evennia.SESSION_HANDLER
+        )
+        second.sessid = 2
+        evennia.SESSION_HANDLER[second.sessid] = second
+        npc = None
+
+        try:
+            evennia.SESSION_HANDLER.login(second, self.account2, testmode=True)
+            self.account2.puppet_object(second, self.char2)
+            svc.release(self.char1)
+            for character in (self.char1, self.char2):
+                for stat in get_ruleset().stats:
+                    chargen.set_stat(character, stat, "B")
+                chargen.finalize(character)
+            with self.captureOnCommitCallbacks(execute=True):
+                invitation = opposed.issue(self.char1, self.char2, "presence", session=self.session)
+
+            npc = svc.full_puppet(self.char1, self.spawn, self.session)
+            with (
+                patch.object(self.session, "msg") as account_messages,
+                self.captureOnCommitCallbacks(execute=True),
+            ):
+                opposed.answer(
+                    self.char2,
+                    invitation.pk,
+                    "presence",
+                    session=second,
+                    roller=ScriptedRoller([0]),
+                )
+
+            self.assertTrue(
+                any(
+                    "now locked for the scene" in str(call.args[0])
+                    for call in account_messages.call_args_list
+                )
+            )
+        finally:
+            if npc and self.session.puppet == npc and getattr(npc, "account", None):
+                svc.return_from_full(npc, self.session)
+            if second.puppet:
+                self.account2.unpuppet_object(second)
+            evennia.SESSION_HANDLER.pop(second.sessid, None)
+
     @override_settings(NPCS_ALLOW_FULL_PUPPET=True)
     @skipUnless(apps.is_installed("evennia_rp_contest"), "contest absent")
     def test_full_puppet_opposed_contest_uses_live_controller_and_keeps_private_feedback(self):
@@ -52,6 +231,7 @@ class NPCSeams(EvenniaTest):
         from evennia_rp_rules.subjects import get_subject
 
         self.account.characters.add(self.char1)
+        self.account2.characters.add(self.char2)
         self.account.puppet_object(self.session, self.char1)
         npc = svc.full_puppet(self.char1, self.spawn, self.session)
         for stat in get_ruleset().stats:

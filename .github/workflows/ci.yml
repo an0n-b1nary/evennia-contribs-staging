@@ -519,8 +519,8 @@ jobs:
       - name: kernel-only
         if: ${{ !cancelled() }}
         run: >-
-          python scripts/ci_profile.py --exclude evennia-scenes --exclude evennia-rptracker --exclude evennia-rp-chargen --exclude evennia-rp-equipment --exclude evennia-npcs --exclude evennia-social --
-          python scripts/ci_run_rp_contest_tests.py {game} --absent evennia_scenes --absent evennia_rptracker --absent evennia_rp_chargen --absent evennia_npcs --absent evennia_social
+          python scripts/ci_profile.py --package contribs/base_systems/evennia_links --package contribs/rpg/evennia_rp_rules --package contribs/rpg/evennia_rp_contest --
+          python scripts/ci_run_rp_contest_tests.py {game} --kernel-only
 
   sandbox:
     needs: scope

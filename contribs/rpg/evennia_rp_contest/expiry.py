@@ -68,12 +68,12 @@ def expire_for_participant(character, *, ended_at=None):
     ).update(status=OpposedInvitation.Status.EXPIRED, ended_at=ended_at)
 
 
-def expire_for_scene(scene_id, *, ended_at=None):
+def expire_for_scene(scene_id, *, ended_at=None, replay=False):
     """Expire pending consent associated with a closed or deleted scene."""
     invitations = OpposedInvitation.objects.filter(
         scene_id=scene_id, status=OpposedInvitation.Status.PENDING
     )
-    if ended_at is not None:
+    if replay and ended_at is not None:
         invitations = invitations.filter(created_at__lte=ended_at)
     return invitations.update(
         status=OpposedInvitation.Status.EXPIRED, ended_at=ended_at or timezone.now()

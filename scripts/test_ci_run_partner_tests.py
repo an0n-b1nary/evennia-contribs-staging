@@ -52,7 +52,8 @@ class TestPartnerRunner(unittest.TestCase):
         )
         passed = (
             "test_expected_optional_partners_match_registration_and_installation "
-            "(evennia_rp_contest.tests.test_integrations.ProfileContractTests) ... ok\n"
+            "(evennia_rp_contest.tests.test_integrations.ProfileContractTests."
+            "test_expected_optional_partners_match_registration_and_installation) ... ok\n"
             "Ran 1 test in 0.1s\nOK\n"
         )
         skipped = passed.replace("... ok", "... skipped 'profile was absent'")
@@ -66,6 +67,13 @@ class TestPartnerRunner(unittest.TestCase):
             self.assertEqual(
                 contest_runner.required_method_exit_code(
                     subprocess.CompletedProcess([], 0, stdout=skipped), required
+                ),
+                1,
+            )
+            wrong_module = passed.replace("test_integrations", "test_services")
+            self.assertEqual(
+                contest_runner.required_method_exit_code(
+                    subprocess.CompletedProcess([], 0, stdout=wrong_module), required
                 ),
                 1,
             )
@@ -278,16 +286,19 @@ class TestRunnerHosts(unittest.TestCase):
             game = self.initialized_game(directory)
             commands = []
 
+            def contest_row(item):
+                class_name, method = item.split(".", 1)
+                module = contest_runner.REQUIRED_MODULES[class_name]
+                return f"{method} ({module}.{class_name}.{method}) ... ok"
+
             def result_for(command, **_kwargs):
                 commands.append(command)
                 racing = "test_concurrency" in command[-1]
                 upgrading = "test_upgrade" in command[-1]
                 if racing:
                     required = contest_runner.REQUIRED_RACES
-                    module = "evennia_rp_contest.tests.test_concurrency"
                 elif upgrading:
                     required = contest_runner.REQUIRED_UPGRADE
-                    module = "evennia_rp_contest.tests.test_upgrade"
                 else:
                     required = (
                         contest_runner.PROFILE_TEST,
@@ -299,11 +310,7 @@ class TestRunnerHosts(unittest.TestCase):
                             for method in methods
                         ),
                     )
-                    module = "evennia_rp_contest.tests.test_integrations"
-                rows = []
-                for item in required:
-                    class_name, method = item.split(".", 1)
-                    rows.append(f"{method} ({module}.{class_name}) ... ok")
+                rows = [contest_row(item) for item in required]
                 return subprocess.CompletedProcess(
                     command, 0, stdout="\n".join(rows) + f"\nRan {len(rows)} tests\nOK\n"
                 )
@@ -352,7 +359,7 @@ class TestRunnerHosts(unittest.TestCase):
         ):
             with self.subTest(present=present), tempfile.TemporaryDirectory() as directory:
                 game = self.initialized_game(directory)
-                row = f"{method} (ci_npc_partner_tests.NPCPartnerSeams) ... ok"
+                row = f"{method} (ci_npc_partner_tests.NPCPartnerSeams.{method}) ... ok"
                 result = subprocess.CompletedProcess(
                     [], 0, stdout=f"{row}\nRan 1 test in 0.1s\nOK\n"
                 )
@@ -376,11 +383,11 @@ class TestRunnerHosts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             game = self.initialized_game(directory)
             command_output = [contest_runner.PROFILE_TEST, *contest_runner.REQUIRED_CORE]
-            rows = [
-                f"{item.split('.', 1)[1]} "
-                f"(evennia_rp_contest.tests.test_integrations.{item.split('.', 1)[0]}) ... ok"
-                for item in command_output
-            ]
+            rows = []
+            for item in command_output:
+                class_name, method = item.split(".", 1)
+                module = contest_runner.REQUIRED_MODULES[class_name]
+                rows.append(f"{method} ({module}.{class_name}.{method}) ... ok")
             output = "\n".join(rows) + f"\nRan {len(rows)} tests\nOK\n"
             with (
                 patch.object(contest_runner, "find_spec", return_value=None),
@@ -403,6 +410,40 @@ class TestRunnerHosts(unittest.TestCase):
             text = (game / "server/conf/contest_test_settings.py").read_text(encoding="utf-8")
             self.assertIn("'evennia_scenes': False", text)
             self.assertIn("'evennia_npcs': False", text)
+
+    def test_contest_kernel_only_registers_exact_core_packages(self):
+        import ci_run_rp_contest_tests as contest_runner
+
+        with tempfile.TemporaryDirectory() as directory:
+            game = self.initialized_game(directory)
+            required = (contest_runner.PROFILE_TEST, *contest_runner.REQUIRED_CORE)
+            rows = []
+            for item in required:
+                class_name, method = item.split(".", 1)
+                module = contest_runner.REQUIRED_MODULES[class_name]
+                rows.append(f"{method} ({module}.{class_name}.{method}) ... ok")
+            result = subprocess.CompletedProcess(
+                [], 0, stdout="\n".join(rows) + f"\nRan {len(rows)} tests\nOK\n"
+            )
+            with (
+                patch.object(contest_runner, "find_spec", return_value=None),
+                patch.object(contest_runner.shutil, "which", return_value="evennia"),
+                patch.object(contest_runner.subprocess, "run", return_value=result),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(contest_runner.main([str(game), "--kernel-only"]), 0)
+
+            settings_text = (game / "server/conf/contest_test_settings.py").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn(
+                "INSTALLED_APPS += ['evennia_links', 'evennia_rp_rules', 'evennia_rp_contest']",
+                settings_text,
+            )
+            self.assertIn("MD5PasswordHasher", settings_text)
+            self.assertIn("evennia_links.testing.TestRunner", settings_text)
+            self.assertIn("RP_CONTEST_KERNEL_ONLY = True", settings_text)
 
     def test_long_suites_run_in_parallel_and_file_backed_races_serially(self):
         import ci_run_crafting_tests

@@ -34,6 +34,7 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime
 
+from django.apps import apps
 from django.db import transaction
 from django.utils import timezone
 
@@ -230,18 +231,67 @@ def release(character, reason: str, *, notify=True) -> bool:
     return True
 
 
-def _notify_released(character, reason):
+def _route_opposed_feedback(character, account_id, message):
+    """Deliver private opposed feedback to the same account's actual session."""
+    if not account_id:
+        return False
+    from evennia.accounts.models import AccountDB
+
+    from evennia_links.characters import account_ids
+
+    if account_id not in account_ids(character):
+        return False
+    account = AccountDB.objects.filter(pk=account_id).first()
+    if account is None:
+        return False
+    for session in account.sessions.all():
+        try:
+            if session.get_account() != account:
+                continue
+            puppet = account.get_puppet(session)
+        except Exception:
+            continue
+        if puppet == character:
+            session.msg(message)
+            return True
+        if not apps.is_installed("evennia_npcs") or not puppet:
+            continue
+        try:
+            if not puppet.tags.has("npc", category="npc_system"):
+                continue
+            if puppet.account != account or session not in puppet.sessions.all():
+                continue
+            from evennia_npcs import services as npc_services
+
+            record = npc_services.record_for(puppet)
+            if (
+                record
+                and record.controller_id == character.pk
+                and npc_services.can_play(character, record.blueprint)
+            ):
+                session.msg(message)
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _notify_released(character, reason, *, account_id=None):
     things = conf.locked_things()
     why = {SESSION_END: "your RP session ended", IDLE: "no IC activity for a while"}.get(
         reason, reason
     )
-    character.msg(f"Your {things} unlocked: {why}.")
+    message = f"Your {things} unlocked: {why}."
+    if not account_id or not _route_opposed_feedback(character, account_id, message):
+        character.msg(message)
 
 
-def _notify_locked(character):
+def _notify_locked(character, *, account_id=None):
     things = conf.locked_things()
     verb = "are" if " and " in things else "is"
-    character.msg(f"Your {things} {verb} now locked for the scene. (+unlock to change them.)")
+    message = f"Your {things} {verb} now locked for the scene. (+unlock to change them.)"
+    if not account_id or not _route_opposed_feedback(character, account_id, message):
+        character.msg(message)
 
 
 def note_ic_action(character) -> None:
@@ -271,16 +321,26 @@ def on_check_resolved(sender, check=None, result=None, **kwargs) -> None:
             expired = not combat_locked and _expired(_load(character), timezone.now())
             changed = lock(character, reason=CHECK, notify=False)
             if expired or changed:
+                account_id = (
+                    check.context.get("opposed_actor_controller_account_id")
+                    if character == actor
+                    else check.context.get("opposed_opponent_controller_account_id")
+                )
 
-                def notify(character=character, expired=expired, changed=changed):
+                def notify(
+                    character=character,
+                    account_id=account_id,
+                    expired=expired,
+                    changed=changed,
+                ):
                     if expired:
                         try:
-                            _notify_released(character, IDLE)
+                            _notify_released(character, IDLE, account_id=account_id)
                         except Exception:
                             logger.exception("Opposed contest lock release notification failed")
                     if changed:
                         try:
-                            _notify_locked(character)
+                            _notify_locked(character, account_id=account_id)
                         except Exception:
                             logger.exception("Opposed contest lock notification failed")
 

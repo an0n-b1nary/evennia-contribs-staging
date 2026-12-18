@@ -14,7 +14,7 @@ import sys
 from importlib.util import find_spec
 from pathlib import Path
 
-from ci_run_partner_tests import race_exit_code, test_exit_code
+from ci_run_partner_tests import LINKS_TEST_RUNNER, race_exit_code, test_exit_code
 
 PARTNERS = (
     "evennia_scenes",
@@ -26,10 +26,26 @@ PARTNERS = (
 PROFILE_TEST = (
     "ProfileContractTests.test_expected_optional_partners_match_registration_and_installation"
 )
+REQUIRED_MODULES = {
+    "ProfileContractTests": "evennia_rp_contest.tests.test_integrations",
+    "ServiceTests": "evennia_rp_contest.tests.test_services",
+    "CommandTests": "evennia_rp_contest.tests.test_commands",
+    "ParsingTests": "evennia_rp_contest.tests.test_parsing",
+    "ScenesTests": "evennia_rp_contest.tests.test_integrations",
+    "TrackerTests": "evennia_rp_contest.tests.test_integrations",
+    "ChargenTests": "evennia_rp_contest.tests.test_integrations",
+    "NPCContestTests": "evennia_rp_contest.tests.test_integrations",
+    "IgnoreTests": "evennia_rp_contest.tests.test_integrations",
+    "PlaytestSnapshotTests": "evennia_rp_contest.tests.test_snapshot",
+    "ContestRaceTests": "evennia_rp_contest.tests.test_concurrency",
+    "PopulatedUpgradeTests": "evennia_rp_contest.tests.test_upgrade",
+}
 REQUIRED_CORE = (
     "ServiceTests.test_opposed_consent_resolves_once_and_draw_uses_margin_sign",
     "ServiceTests.test_opposed_win_uses_signed_margin_even_when_kernel_grade_is_discordant",
     "ServiceTests.test_opposed_refusal_and_cancellation_do_not_roll_or_record",
+    "ServiceTests.test_guests_cannot_start_shared_contests",
+    "ServiceTests.test_opposed_ttl_expires_old_pending_invites",
     "CommandTests.test_contest_command_lists_answers_and_refuses_room_characters",
     "CommandTests.test_contest_lookup_is_room_scoped_and_cmdset_registers_it",
     "CommandTests.test_opposed_public_history_hides_ratings_and_review_keeps_detail",
@@ -78,8 +94,11 @@ def required_method_exit_code(result, required_methods, *, check_exit=True):
     lines = result.stdout.splitlines()
     for required in required_methods:
         class_name, method = required.split(".", 1)
-        matches = [line for line in lines if f"{method} (" in line and f".{class_name})" in line]
-        if len(matches) != 1 or not matches[0].rstrip().endswith("... ok"):
+        module = REQUIRED_MODULES.get(class_name)
+        full_name = f"{module}.{class_name}.{method}" if module else ""
+        prefix = f"{method} ({full_name}) ... "
+        matches = [line for line in lines if line.startswith(prefix) and line.endswith("... ok")]
+        if len(matches) != 1:
             print(
                 f"Expected {required} to run and pass exactly once; found {matches or 'no test row'}",
                 file=sys.stderr,
@@ -149,12 +168,21 @@ def main(argv=None):
     parser.add_argument("game_dir", type=Path)
     parser.add_argument("--absent", action="append", default=[], choices=PARTNERS)
     parser.add_argument(
+        "--kernel-only",
+        action="store_true",
+        help="Register Contest with exactly its Links and Rules hard dependencies.",
+    )
+    parser.add_argument(
         "--serial-races",
         action="store_true",
         help="Run named file-backed serial races and the populated upgrade after the suite.",
     )
     args = parser.parse_args(argv)
     absent = set(args.absent)
+    if args.kernel_only:
+        if absent:
+            parser.error("--kernel-only determines its own absent partner set")
+        absent = set(PARTNERS)
     for partner in PARTNERS:
         present = find_spec(partner) is not None
         if present == (partner in absent):
@@ -170,10 +198,15 @@ def main(argv=None):
         parser.error("evennia is not on PATH")
 
     expected = {partner: partner not in absent for partner in PARTNERS}
-    (game / "server/conf/contest_test_settings.py").write_text(
-        f"from server.conf.settings import *\nRP_CONTEST_EXPECTED_PARTNERS = {expected!r}\n",
-        encoding="utf-8",
-    )
+    settings = f"from server.conf.settings import *\nRP_CONTEST_EXPECTED_PARTNERS = {expected!r}\n"
+    if args.kernel_only:
+        settings += (
+            "INSTALLED_APPS += ['evennia_links', 'evennia_rp_rules', 'evennia_rp_contest']\n"
+            "PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']\n"
+            + LINKS_TEST_RUNNER
+            + "RP_CONTEST_KERNEL_ONLY = True\n"
+        )
+    (game / "server/conf/contest_test_settings.py").write_text(settings, encoding="utf-8")
     result = _launch(
         launcher,
         game,

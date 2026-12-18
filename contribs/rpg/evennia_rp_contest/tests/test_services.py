@@ -280,6 +280,56 @@ class ServiceTests(ContestTest):
                 opposed.answer(self.char1, invitation.pk, "brains", roller=self.scripted(0))
             self.assertEqual(CheckRecord.objects.count(), 1)
 
+    def test_opposed_room_recheck_reads_persisted_location_after_cached_move(self):
+        from unittest.mock import patch
+
+        from evennia.objects.models import ObjectDB
+
+        with patch("evennia_rp_contest.opposed._has_live_session", return_value=True):
+            invitation = opposed.issue(self.char2, self.char1, "brawn")
+        self.assertEqual(self.char1.db_location_id, self.room1.pk)
+        ObjectDB.objects.filter(pk=self.char1.pk).update(db_location_id=self.room2.pk)
+        self.assertEqual(self.char1.db_location_id, self.room1.pk)
+        try:
+            with (
+                self.assertRaisesRegex(ContestError, "same room"),
+                patch.object(opposed, "resolve_check") as resolver,
+            ):
+                opposed.answer(self.char1, invitation.pk, "brains")
+            resolver.assert_not_called()
+            self.assertFalse(CheckRecord.objects.filter(opposed_invitation=invitation).exists())
+        finally:
+            ObjectDB.objects.filter(pk=self.char1.pk).update(db_location_id=self.room1.pk)
+            self.char1.refresh_from_db()
+
+    def test_opposed_service_rejects_noncharacter_targets(self):
+        with self.assertRaisesRegex(ContestError, "Choose a character"):
+            opposed.issue(self.char2, self.obj1, "brawn")
+
+    def test_opposed_private_actions_hide_other_sides_and_missing_ids(self):
+        from unittest.mock import patch
+
+        with patch("evennia_rp_contest.opposed._has_live_session", return_value=True):
+            invitation = opposed.issue(self.char2, self.char1, "brawn")
+
+        probes = (
+            (opposed.answer, self.char2, ("brains",)),
+            (opposed.refuse, self.char2, ()),
+            (opposed.cancel, self.char1, ()),
+        )
+        for action, actor, extra in probes:
+            with self.subTest(action=action.__name__):
+                with self.assertRaises(ContestError) as actual:
+                    action(actor, invitation.pk, *extra)
+                with self.assertRaises(ContestError) as missing:
+                    action(actor, invitation.pk + 10000, *extra)
+                self.assertEqual(str(actual.exception), str(missing.exception))
+                self.assertEqual(str(actual.exception), opposed.PRIVATE_UNAVAILABLE)
+
+        self.assertTrue(any("received" in line for line in opposed.list_pending(self.char1)))
+        invitation.refresh_from_db()
+        self.assertEqual(invitation.status, OpposedInvitation.Status.PENDING)
+
     def test_opposed_win_uses_signed_margin_even_when_kernel_grade_is_discordant(self):
         from unittest.mock import patch
 
@@ -297,17 +347,51 @@ class ServiceTests(ContestTest):
     def test_opposed_refusal_and_cancellation_do_not_roll_or_record(self):
         from unittest.mock import patch
 
-        with patch("evennia_rp_contest.opposed._has_live_session", return_value=True):
+        with (
+            patch("evennia_rp_contest.opposed._has_live_session", return_value=True),
+            patch("evennia_rp_contest.opposed._send_participant") as send_participant,
+        ):
             refused = opposed.issue(self.char2, self.char1, "brawn")
-            opposed.refuse(self.char1, refused.pk)
+            with self.captureOnCommitCallbacks(execute=True):
+                opposed.refuse(self.char1, refused.pk)
             refused.refresh_from_db()
             self.assertEqual(refused.status, OpposedInvitation.Status.REFUSED)
+            self.assertEqual(
+                {call.args[0].subject_id for call in send_participant.call_args_list},
+                {self.char1.pk, self.char2.pk},
+            )
+            send_participant.reset_mock()
 
             cancelled = opposed.issue(self.char2, self.char1, "brains")
             opposed.cancel(self.char2, cancelled.pk)
             cancelled.refresh_from_db()
             self.assertEqual(cancelled.status, OpposedInvitation.Status.CANCELLED)
         self.assertFalse(CheckRecord.objects.exists())
+
+    def test_guests_cannot_start_shared_contests(self):
+        from unittest.mock import patch
+
+        from evennia_rp_contest.parsing import ContestError
+
+        self.char2.tags.add("character", category="guest")
+        with (
+            patch("evennia_rp_contest.opposed._has_live_session", return_value=True),
+            self.assertRaisesRegex(ContestError, "practice tests, not shared contests"),
+        ):
+            opposed.issue(self.char2, self.char1, "brawn")
+
+    def test_opposed_ttl_expires_old_pending_invites(self):
+        from unittest.mock import patch
+
+        with patch("evennia_rp_contest.opposed._has_live_session", return_value=True):
+            invitation = opposed.issue(self.char2, self.char1, "brawn")
+        now = timezone.now()
+        OpposedInvitation.objects.filter(pk=invitation.pk).update(
+            created_at=now - timedelta(hours=4)
+        )
+        self.assertEqual(expiry.sweep_idle(now=now), 1)
+        invitation.refresh_from_db()
+        self.assertEqual(invitation.status, OpposedInvitation.Status.EXPIRED)
 
     @override_settings(RP_CONTEST_OPPOSED_TTL=None)
     def test_disabling_opposed_ttl_does_not_expire_pending_invites(self):

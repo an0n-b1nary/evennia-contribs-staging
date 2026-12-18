@@ -2,6 +2,7 @@
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
 """Actual optional partner seams, also runnable in fresh absent-partner hosts."""
 
+from pathlib import Path
 from unittest import skipUnless
 
 from django.apps import apps
@@ -54,6 +55,22 @@ class ProfileContractTests(ContestTest):
                 )
             )
         self.assertEqual(positions, sorted(positions))
+        if getattr(settings, "RP_CONTEST_KERNEL_ONLY", False):
+            from importlib.util import find_spec
+
+            contrib_root = Path(__file__).resolve().parents[3]
+            known_contribs = {
+                path.parent.name.replace("-", "_")
+                for path in contrib_root.glob("*/*/pyproject.toml")
+            }
+            registered_contribs = {
+                config.label for config in apps.get_app_configs() if config.label in known_contribs
+            }
+            self.assertEqual(registered_contribs, set(ordered_labels))
+            importable_contribs = {
+                label for label in known_contribs if find_spec(label) is not None
+            }
+            self.assertEqual(importable_contribs, set(ordered_labels))
 
 
 class PublicHookTests(ContestTest):
@@ -115,6 +132,45 @@ class IgnoreTests(ContestTest):
         self.assertEqual(invitation.status, OpposedInvitation.Status.PENDING)
         self.assertFalse(roller.called)
         self.assertFalse(CheckRecord.objects.exists())
+
+    def test_refusal_and_cancellation_do_not_require_counterpart_delivery(self):
+        from unittest.mock import patch
+
+        from evennia.accounts.models import AccountDB
+
+        from evennia_links.characters import account_ids
+        from evennia_rp_contest import opposed
+        from evennia_social import ignore
+
+        sender = AccountDB.objects.get(pk=account_ids(self.char2)[0])
+        recipient = AccountDB.objects.get(pk=account_ids(self.char1)[0])
+        with patch("evennia_rp_contest.opposed._has_live_session", return_value=True):
+            cancelled = opposed.issue(self.char2, self.char1, "brawn")
+        ignore.set_entry(recipient, self.char2)
+        with (
+            patch("evennia_rp_contest.opposed._send_participant") as send_participant,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            opposed.cancel(self.char2, cancelled.pk)
+        cancelled.refresh_from_db()
+        self.assertEqual(cancelled.status, OpposedInvitation.Status.CANCELLED)
+        self.assertEqual(send_participant.call_count, 1)
+        self.assertEqual(send_participant.call_args.args[0].subject_id, self.char2.pk)
+        ignore.remove_entry(recipient, self.char2)
+
+        with patch("evennia_rp_contest.opposed._has_live_session", return_value=True):
+            refused = opposed.issue(self.char2, self.char1, "brains")
+        ignore.set_entry(sender, self.char1)
+        with (
+            patch("evennia_rp_contest.opposed._send_participant") as send_participant,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            opposed.refuse(self.char1, refused.pk)
+        refused.refresh_from_db()
+        self.assertEqual(refused.status, OpposedInvitation.Status.REFUSED)
+        self.assertEqual(send_participant.call_count, 1)
+        self.assertEqual(send_participant.call_args.args[0].subject_id, self.char1.pk)
+        ignore.remove_entry(sender, self.char1)
 
 
 @skipUnless(HAS_NPCS, "npcs are absent")
@@ -188,6 +244,121 @@ class NPCContestTests(ContestTest):
         self.assertEqual(record.opponent_controller_id, self.char1.pk)
         self.assertNotEqual(record.character_id, record.opponent_id)
 
+    @override_settings(NPCS_REVEALED=True, NPCS_FROZEN=False)
+    @skipUnless(HAS_SCENES, "scenes is absent")
+    def test_opposed_resolution_snapshots_original_and_current_npc_attribution(self):
+        from unittest.mock import patch
+
+        from evennia_npcs import services as npc_services
+        from evennia_npcs.models import NPCPermission
+        from evennia_rp_contest import narration
+        from evennia_rp_rules.ruleset import get_ruleset
+        from evennia_scenes.models import LogEntry, Scene
+
+        stat = next(iter(get_ruleset().stats.values()))
+        rating = stat.scale.rungs[len(stat.scale.rungs) // 2].key
+        actor_blueprint = npc_services.create_blueprint(
+            self.char1, "Challenger Witness", "template", stat_block={stat.key: rating}
+        )
+        target_blueprint = npc_services.create_blueprint(
+            self.char1, "Answering Witness", "template", stat_block={stat.key: rating}
+        )
+        actor_spawn = npc_services.spawn(self.char1, actor_blueprint)
+        target_spawn = npc_services.spawn(self.char1, target_blueprint)
+        npc_services.permit(self.char1, target_blueprint, self.char2)
+        npc_services.control(self.char1, actor_spawn)
+        npc_services.control(self.char2, target_spawn)
+        scene = Scene.objects.create(room=self.room1, room_name=self.room1.key, creator=self.char1)
+        self.room1.active_scene_id = scene.pk
+        for spawn in (actor_spawn, target_spawn):
+            spawn.refresh_from_db()
+        before = {spawn.pk: spawn.last_active_at for spawn in (actor_spawn, target_spawn)}
+        previous_played = {
+            (actor_blueprint.pk, self.char1.pk): NPCPermission.objects.get(
+                blueprint=actor_blueprint, holder=self.char1
+            ).last_played,
+            (target_blueprint.pk, self.char2.pk): NPCPermission.objects.get(
+                blueprint=target_blueprint, holder=self.char2
+            ).last_played,
+        }
+
+        with (
+            patch("evennia_rp_contest.opposed._has_live_session", return_value=True),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            invitation = opposed.issue(self.char1, target_spawn.spawned_object, stat.key)
+        for spawn in (actor_spawn, target_spawn):
+            spawn.refresh_from_db()
+            self.assertEqual(spawn.last_active_at, before[spawn.pk])
+        for (blueprint_id, holder_id), previous in previous_played.items():
+            current = NPCPermission.objects.get(
+                blueprint_id=blueprint_id, holder_id=holder_id
+            ).last_played
+            self.assertEqual(current, previous)
+        npc_services.release(self.char2)
+        npc_services.control(self.char1, target_spawn)
+        for spawn in (actor_spawn, target_spawn):
+            spawn.refresh_from_db()
+        before_resolution = {
+            spawn.pk: spawn.last_active_at for spawn in (actor_spawn, target_spawn)
+        }
+        previous_resolution_played = {
+            blueprint_id: NPCPermission.objects.get(
+                blueprint_id=blueprint_id, holder=self.char1
+            ).last_played
+            for blueprint_id in (actor_blueprint.pk, target_blueprint.pk)
+        }
+        with (
+            patch("evennia_rp_contest.opposed._has_live_session", return_value=True),
+            patch.object(self.room1, "msg_contents") as public_message,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            record = opposed.answer(self.char1, invitation.pk, stat.key, roller=self.scripted(0))
+
+        actor_name = f"Challenger Witness (NPC, played by {self.char1.key})"
+        opponent_name = f"Answering Witness (NPC, played by {self.char1.key})"
+        self.assertEqual(record.actor_name, actor_name)
+        self.assertEqual(record.opponent_name, opponent_name)
+        self.assertEqual(record.opponent_controller_id, self.char1.pk)
+        self.assertEqual(record.opposed_invitation_id, invitation.pk)
+        detail = record.detail["opposed_contest"]
+        self.assertEqual(detail["actor"]["name"], actor_name)
+        self.assertEqual(detail["actor"]["controller_id"], self.char1.pk)
+        self.assertEqual(detail["opponent"]["name"], opponent_name)
+        self.assertEqual(detail["opponent"]["controller_id"], self.char1.pk)
+        self.assertEqual(record.scene_id, scene.pk)
+        public_line = public_message.call_args.args[0][0].format_map(
+            public_message.call_args.kwargs["mapping"]
+        )
+        self.assertIn(actor_name, public_line)
+        self.assertIn(opponent_name, public_line)
+        system_entry = LogEntry.objects.get(scene=scene, log_type="system")
+        self.assertIn(actor_name, system_entry.content)
+        self.assertIn(opponent_name, system_entry.content)
+        self.assertEqual(narration.public_text(record), system_entry.content)
+
+        for spawn in (actor_spawn, target_spawn):
+            spawn.refresh_from_db()
+            self.assertGreater(spawn.last_active_at, before_resolution[spawn.pk])
+        for blueprint_id, previous in previous_resolution_played.items():
+            current = NPCPermission.objects.get(
+                blueprint_id=blueprint_id, holder=self.char1
+            ).last_played
+            self.assertIsNotNone(current)
+            if previous is not None:
+                self.assertGreater(current, previous)
+
+        invitation.delete()
+        actor_spawn.spawned_object.delete()
+        target_spawn.spawned_object.delete()
+        record.refresh_from_db()
+        self.assertIsNone(record.opposed_invitation_id)
+        self.assertIsNone(record.character_id)
+        self.assertIsNone(record.opponent_id)
+        self.assertEqual(record.actor_name, actor_name)
+        self.assertEqual(record.opponent_name, opponent_name)
+        self.assertEqual(record.detail["opposed_contest"]["actor"]["name"], actor_name)
+
 
 @skipUnless(HAS_SCENES, "scenes is absent")
 class ScenesTests(ContestTest):
@@ -219,6 +390,65 @@ class ScenesTests(ContestTest):
         scene_closed.send(sender=type(self.scene), scene=self.scene, closer=self.char2)
         challenge.refresh_from_db()
         self.assertEqual(challenge.closed_reason, "scene_closed")
+
+    def test_opposed_answer_associates_a_scene_started_after_the_invitation(self):
+        from unittest.mock import patch
+
+        from evennia_rp_contest import opposed
+        from evennia_scenes.models import LogEntry, Scene
+
+        self.room1.active_scene_id = None
+        with patch("evennia_rp_contest.opposed._has_live_session", return_value=True):
+            invitation = opposed.issue(self.char2, self.char1, "brawn")
+        self.assertIsNone(invitation.scene_id)
+
+        scene = Scene.objects.create(room=self.room1, room_name=self.room1.key, creator=self.char2)
+        self.room1.active_scene_id = scene.pk
+        with patch("evennia_rp_contest.opposed._has_live_session", return_value=True):
+            record = opposed.answer(self.char1, invitation.pk, "brains", roller=self.scripted(0))
+
+        invitation.refresh_from_db()
+        self.assertEqual(invitation.scene_id, scene.pk)
+        self.assertEqual(record.scene_id, scene.pk)
+        entry = LogEntry.objects.get(scene=scene, log_type="system")
+        self.assertIn(record.actor_name, entry.content)
+        self.assertIn(record.opponent_name, entry.content)
+
+    def test_persisted_scene_close_expires_current_invites_without_timestamp_cutoff(self):
+        from datetime import timedelta
+        from unittest.mock import patch
+
+        from django.utils import timezone
+
+        from evennia_rp_contest.models import OpposedInvitation
+
+        with patch("evennia_rp_contest.opposed._has_live_session", return_value=True):
+            invitation = opposed.issue(self.char2, self.char1, "brawn")
+        future_created = timezone.now() + timedelta(minutes=1)
+        OpposedInvitation.objects.filter(pk=invitation.pk).update(created_at=future_created)
+        self.scene.close(self.char2)
+        invitation.refresh_from_db()
+        self.assertEqual(invitation.status, OpposedInvitation.Status.EXPIRED)
+
+    def test_scene_delete_expires_current_invites_before_detaching_them(self):
+        from datetime import timedelta
+        from unittest.mock import patch
+
+        from django.utils import timezone
+
+        from evennia_rp_contest.models import OpposedInvitation
+
+        with patch("evennia_rp_contest.opposed._has_live_session", return_value=True):
+            invitation = opposed.issue(self.char2, self.char1, "brawn")
+        scene_id = invitation.scene_id
+        OpposedInvitation.objects.filter(pk=invitation.pk).update(
+            created_at=timezone.now() + timedelta(minutes=1)
+        )
+        self.scene.delete()
+        invitation.refresh_from_db()
+        self.assertEqual(invitation.status, OpposedInvitation.Status.EXPIRED)
+        self.assertIsNone(invitation.scene_id)
+        self.assertIsNotNone(scene_id)
 
     def test_hard_delete_detaches_without_losing_audit(self):
         challenge = services.open_challenge(self.char2, parse_challenge("Mid=Prompt"))
@@ -324,6 +554,31 @@ class TrackerTests(ContestTest):
             rp_session_ended.send(sender=RPSession, session=channel_session)
             channel_invite.refresh_from_db()
             self.assertEqual(channel_invite.status, OpposedInvitation.Status.PENDING)
+
+    def test_opposed_expiry_ignores_sessions_that_only_list_a_subject_as_partner(self):
+        from unittest.mock import patch
+
+        from django.utils import timezone
+
+        from evennia_rptracker.models import RPSession, RPSessionPartner
+
+        with patch("evennia_rp_contest.opposed._has_live_session", return_value=True):
+            invitation = opposed.issue(self.char2, self.char1, "brawn")
+        third_party = RPSession.objects.create(
+            character=self.obj1,
+            room=self.room1,
+            source_type=RPSession.Source.ROOM,
+            status=RPSession.Status.COMPLETED,
+            ended_at=timezone.now(),
+        )
+        for participant in (self.char1, self.char2):
+            RPSessionPartner.objects.create(session=third_party, partner=participant)
+
+        self.assertFalse(opposed._session_ended(invitation))
+        record = opposed.answer(self.char1, invitation.pk, "brains", roller=self.scripted(0))
+        invitation.refresh_from_db()
+        self.assertEqual(invitation.status, OpposedInvitation.Status.RESOLVED)
+        self.assertEqual(record.opposed_invitation_id, invitation.pk)
 
 
 @skipUnless(HAS_CHARGEN, "chargen is absent")

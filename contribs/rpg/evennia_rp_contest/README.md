@@ -12,11 +12,12 @@ when ordinary room tests reveal ratings. Staff review retains the breakdown.
 > **Preview (0.3.0, Pre-Alpha).** Authored directly as a contrib-native pilot.
 > APIs and migrations may change; pin an exact commit.
 
-Non-combat stat checks and room challenges, with no game-specific stat names,
-grades or rewards. It requires `evennia-rp-rules` and `evennia-links`, but not
-chargen or combat. See [MIGRATION_NOTES.md](MIGRATION_NOTES.md) for origin and
-adoption steps, and [`example_game`](../../../example_game/README.md) for the
-wired reference integration.
+Non-combat stat checks, room challenges and opposed contests, with no
+game-specific stat names, grades or rewards. It requires `evennia-rp-rules`
+and `evennia-links`, but not chargen or combat. See
+[MIGRATION_NOTES.md](MIGRATION_NOTES.md) for origin and adoption steps, and
+[`example_game`](../../../example_game/README.md) for the wired reference
+integration.
 
 Install the dependencies before this package, add `evennia_rp_contest` after
 them in `INSTALLED_APPS`, run `evennia migrate --noinput`, and add
@@ -76,12 +77,13 @@ then sees one shared result and its public history entry. Both comments and
 approaches are shown, and ratings appear only when
 `RP_CONTEST_SHOW_RATINGS_TO_ROOM` is enabled. Each participant privately gets
 their own base rating. An exact tie is a draw. Pending invitations expire after
-three hours by default, and also expire when their scene or either participant's
-room RP session ends. Ignore is checked in both directions before issue and
-answer. NPC subjects follow current control and permission, and one controller
-may deliberately portray both sides by switching subjects before answering.
-Contests are not room challenges, do not award XP, and do not create inbox
-notices.
+three hours by default. Setting `RP_CONTEST_OPPOSED_TTL = None` disables only
+age-based expiry; invitations still expire when their scene closes, is
+archived or is deleted, or when either subject's room RP session ends. Ignore
+is checked in both directions before issue and answer. NPC subjects follow
+current control and permission, and one controller may deliberately portray
+both sides by switching subjects before answering. Contests are not room
+challenges, do not award XP, and do not create inbox notices.
 
 Settings (defaults):
 
@@ -92,7 +94,7 @@ Settings (defaults):
 | `RP_CONTEST_DEFAULT_DIFFICULTY` | `None` (middle rung of the chosen stat scale) |
 | `RP_CONTEST_DIFFICULTIES` | `{}` (preset name → rating text) |
 | `RP_CONTEST_TAG_KIND` | `["domain", "element"]`; a single kind or `None` (any) also works |
-| `RP_CONTEST_NARRATION` | `evennia_rp_contest.narration.announce_test` |
+| `RP_CONTEST_NARRATION` | `evennia_rp_contest.narration.announce_test` for ordinary tests; opposed contests use fixed safe narration |
 | `RP_CONTEST_SHOW_RATINGS_TO_ROOM` | `False` |
 | `RP_CONTEST_COMMENT_MAX` | `500` (comments, prompts and void reasons) |
 | `RP_CONTEST_CHALLENGE_IDLE_TTL` | `10800` seconds; `timedelta` or `None` also accepted |
@@ -112,11 +114,14 @@ are `check_recorded`, `check_voided`, `challenge_opened`, `challenge_edited`
 and `challenge_closed`; their payloads are documented in `signals.py`.
 
 Optional scenes integration records public SYSTEM lines, closes challenges
-when scenes close, and detaches scene ids on hard deletion while retaining
-audit records. Tracker session end closes the setter's challenges. Both
-integrations are gated in `AppConfig.ready()`; absent partners have no model
-or migration dependencies. A custom game can wire `expiry.close_for_scene`,
-`expiry.close_for_setter` and `check_recorded` itself.
+when scenes close, expires pending contests on persisted close/archive/delete,
+and detaches scene ids on hard deletion while retaining audit records.
+Tracker session end closes the setter's challenges and expires invitations
+for that session's owner when it is a participant. Both integrations are
+gated in `AppConfig.ready()`; absent partners have no model or migration
+dependencies. A custom game can wire `expiry.close_for_scene`,
+`expiry.close_for_setter`, `expiry.expire_for_participant` and `check_recorded`
+itself.
 
 Commands lazily sweep idle challenges. To close them during quiet periods,
 schedule `expiry.sweep_idle()` using your game's ticker or maintenance job.
@@ -124,9 +129,10 @@ Without scenes, tests have no scene id. Without tracker, manual close and
 idle expiry continue to work. Uninstalling chargen only requires changing
 your kernel subject adapter and vocabulary settings.
 
-CI runs this suite with all partners, without each individual partner, and
-without all three. In a fresh venv, use `scripts/ci_install_contribs.py` with
-`--exclude` for absent partners, migrate the disposable game, then run
+CI runs this suite with all partners, without each optional partner, and in a
+separate installation containing exactly Links, Rules and Contest. In a fresh
+venv, use `scripts/ci_install_contribs.py` with `--exclude` for an absent
+partner, migrate the disposable game, then run
 `python scripts/ci_run_rp_contest_tests.py <game> --absent <app_label>`.
 The runner refuses an allegedly absent partner that is still importable and
 an Evennia launcher that exits without a positive test count.

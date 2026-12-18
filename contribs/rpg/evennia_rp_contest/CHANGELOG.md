@@ -5,6 +5,11 @@
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.
 - **Breaking:** resolve tags by unique names across configured kinds; remove kind-prefixed selection and offer full names for ambiguous prefixes.
 
+## [0.3.0] - 2026-12-17
+
+- Add private `+contest` invitations and one-roll opposed resolution, including a neutral draw, no rewards or inbox delivery, a three-hour expiry, privacy/Ignore checks, and optional NPC, scene, tracker and chargen integration.
+- Add the opposed invitation migration and typed shared-ledger snapshots while preserving ordinary and bound test records.
+
 ## 0.2.0
 
 ### Breaking

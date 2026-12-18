@@ -70,8 +70,13 @@ def main(argv=None):
         if contest_present
         else "test_contest_absence_does_not_import_or_register_command"
     )
-    success_row = f"{expected} (ci_npc_partner_tests.NPCPartnerSeams) ... ok"
-    if success_row not in result.stdout.splitlines():
+    full_name = f"ci_npc_partner_tests.NPCPartnerSeams.{expected}"
+    success_rows = [
+        line
+        for line in result.stdout.splitlines()
+        if line.startswith(f"{expected} ({full_name}) ... ") and line.endswith("... ok")
+    ]
+    if len(success_rows) != 1:
         print(f"Expected command registration check to run and pass: {expected}", file=sys.stderr)
         return 1
     return 0

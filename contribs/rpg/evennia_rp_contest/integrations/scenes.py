@@ -50,11 +50,17 @@ def on_voided(sender, record, actor=None, **kwargs):
 
 def on_scene_closed(sender, scene=None, **kwargs):
     if scene is not None:
-        # A delayed/replayed close signal can arrive after a scene resumed.
-        # Its persisted post_save already expired the old invitations; do not
-        # let the replay close a fresh invitation on the resumed scene.
         is_closed = scene.status == "closed" or scene.is_archived
-        close_for_scene(scene.pk, include_opposed=is_closed, ended_at=scene.ended_at)
+        close_for_scene(scene.pk, include_opposed=False)
+        if is_closed:
+            # Persisted save already expired every pending invitation in its
+            # transaction. A replayed signal uses the old close time so it
+            # cannot expire an invite created after a later resume.
+            expire_for_scene(
+                scene.pk,
+                ended_at=scene.ended_at,
+                replay=scene.ended_at is not None,
+            )
 
 
 def on_scene_saved(sender, instance, raw=False, update_fields=None, **kwargs):
@@ -68,11 +74,13 @@ def on_scene_saved(sender, instance, raw=False, update_fields=None, **kwargs):
         .first()
     )
     if persisted and (persisted["status"] == "closed" or persisted["is_archived"]):
-        expire_for_scene(instance.pk, ended_at=persisted["ended_at"])
+        # This is the real persisted lifecycle transaction. Invalidate every
+        # currently pending invitation, independent of its created_at value.
+        expire_for_scene(instance.pk)
 
 
 def on_scene_deleted(sender, instance, **kwargs):
-    close_for_scene(instance.pk, ended_at=instance.ended_at)
+    close_for_scene(instance.pk)
     # links.connect_soft_ref_cleanup cascades bridge rows. These are audit
     # records, so detach the soft reference instead of deleting the history.
     Challenge.all_objects.filter(scene_id=instance.pk).update(scene_id=None)

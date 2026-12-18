@@ -69,17 +69,36 @@ class CommandTests(ContestCommandTest):
         with (
             patch("evennia_rp_contest.opposed._has_live_session", return_value=True),
             patch("evennia_rp_contest.opposed._send_participant") as private,
+            patch.object(self.room1, "msg_contents") as room_output,
             self.captureOnCommitCallbacks(execute=True),
         ):
+            self.char1.attributes.add("contest_test_stats", {"brawn": "High"})
+            self.char2.attributes.add("contest_test_stats", {"brains": "Low"})
             invitation = opposed.issue(self.char1, self.char2, "brawn")
             record = opposed.answer(self.char2, invitation.pk, "brains", roller=self.scripted(0))
 
         public = narration.public_text(record)
+        self.assertEqual(room_output.call_count, 1)
+        template, message_type = room_output.call_args.args[0]
+        self.assertEqual(message_type, {"type": "rp_test"})
+        room_line = template.format_map(room_output.call_args.kwargs["mapping"])
+        self.assertEqual(room_line, public)
         self.assertNotIn(record.rating_display, public)
         self.assertNotIn(record.opponent_rating_display, public)
+        self.assertNotEqual(record.rating_display, record.opponent_rating_display)
+        with override_settings(RP_CONTEST_SHOW_RATINGS_TO_ROOM=True):
+            revealed = narration.public_text(record)
+        self.assertIn(record.rating_display, revealed)
+        self.assertIn(record.opponent_rating_display, revealed)
         history = self.call(CmdChallenge(), "/history", caller=self.char1)
         self.assertIn(public, history)
         self.assertNotIn(record.rating_display, history)
+        self.call(
+            CmdChallenge(),
+            f"/review #{record.pk}",
+            "Only staff",
+            caller=self.char2,
+        )
         review = self.call(CmdChallenge(), "/review", caller=self.char1)
         self.assertIn('"opposed_contest"', review)
         self.assertIn(record.rating_display, review)

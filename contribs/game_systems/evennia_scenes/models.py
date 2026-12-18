@@ -12,7 +12,7 @@ Models:
 """
 
 from django.db import IntegrityError, models, transaction
-from django.db.models import Max
+from django.db.models import F, Max
 from django.utils import timezone
 
 from evennia_links import AbstractArchived, AbstractVersion
@@ -155,6 +155,7 @@ class Scene(AbstractArchived):
             # post_save invalidation under one row lock. A concurrent resume
             # cannot reopen the consent window between the two writes.
             with transaction.atomic():
+                type(self).all_objects.filter(pk=self.pk).update(ended_at=F("ended_at"))
                 self._check_scene_number()
                 return super().save(*args, **kwargs)
 
