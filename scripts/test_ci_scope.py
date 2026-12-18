@@ -215,6 +215,14 @@ class SelectJobsTests(unittest.TestCase):
             self.select("contribs/base_systems/evennia_links/runtime.py"), list(scope.JOBS)
         )
 
+    def test_npc_and_social_changes_select_the_contest_partner_profile(self):
+        for path in (
+            "contribs/game_systems/evennia_npcs/commands.py",
+            "contribs/game_systems/evennia_social/ignore.py",
+        ):
+            with self.subTest(path=path):
+                self.assertIn("rp-contest-partners", self.select(path))
+
     def test_no_change_selects_nothing(self):
         self.assertEqual(self.select(), [])
 

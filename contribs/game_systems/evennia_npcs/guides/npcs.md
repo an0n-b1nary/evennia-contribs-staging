@@ -28,6 +28,13 @@ An NPC can also have stats and abilities, so it can make tests: `+npc/stat <name
 
 While you portray an NPC, your pose, say, emit, semipose and `+test` come from the NPC. You stay on your own character, and the room sees who is playing it. Moving away or losing permission ends the portrayal. If someone is already playing a unique NPC, they release it before anyone else takes over. A spawn nobody has used for a long while may be sent away on its own.
 
+If the game has opposed contests, `+contest <character>=<stat>[/<tag>]` can
+invite another character to test against the NPC. The other side must answer as
+the challenged subject; a controller may switch NPC portrayal before answering
+an NPC-versus-NPC invitation. Current control and permission are checked again
+when the invitation is answered. The contest result is shared once with the
+room, with controller attribution retained in its private staff record.
+
 Some games also allow full puppeting, `+npc/fullpuppet`, where you take control of the NPC itself until `+npc/unfullpuppet`.
 
 :::insight[Always attributed]

@@ -13,8 +13,37 @@ summary: Rolling a stat with +test, and setting a challenge for the room.
 - `+challenge/new <difficulty>=<prompt>` sets a challenge for the room, and `+challenge` shows the open ones.
 - `+test #2=<stat>` takes on challenge #2.
 - `+challenge/history` shows the room's recent attempts.
+- `+contest <character>=<stat>[/<tag>]` privately invites another character to an opposed test.
+- `+contest/answer #n=<stat>[/<tag>]` answers with your own approach; only then do both sides roll.
+- `+contest` lists invitations; `/refuse #n` declines and `/cancel #n` withdraws one you sent.
 
 Tests give no XP or other reward. They decide what happens in the story.
+
+## Opposed contests
+
+When two characters test against each other, send a private invitation with
+`+contest Visitor=Presence/Performance # I try to keep a straight face.` The
+other character chooses their own approach with
+`+contest/answer #1=Resolve # I do not blink.` The invitation shows no rating,
+and there is no roll until the other player answers. You can refuse an
+invitation or cancel one you sent. You can have one invitation waiting for the
+same character at a time; cancel it to send a different approach. `+contest`
+lists invitations still waiting for an answer.
+
+Both characters must still be in the same room when the answer is made. Ignore
+is checked in either direction before the invitation and again before rolling.
+The room sees one shared result with both approaches and comments. An exact tie
+is a draw. By default, the room does not see ratings; if the game enables rating
+reveal, both base ratings appear together. Each participant privately sees
+their own base rating. The record appears once in room history and staff review,
+and the scene log gets the same public result. Contests award no XP and do not
+create inbox notices.
+
+Invitations expire after three hours unless the game configures a different
+`RP_CONTEST_OPPOSED_TTL`. They also expire when the associated scene or either
+participant's room RP session ends. NPCs may participate when their controller
+is authorized; one player can portray both subjects by switching to the
+challenged character to answer. The two subjects must still be distinct.
 
 ## Challenges
 

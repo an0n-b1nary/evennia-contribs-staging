@@ -14,6 +14,7 @@ Staff inspect disputed tests without exposing a character's private numbers or e
 - **The room, not every test in the game:** `+challenge/review [#challenge]` shows recent records in your current room, optionally limited to one challenge, with their full stored breakdown. `+challenge/history` is the public account of those outcomes. Move to the appropriate room before reviewing a report.
 - **Correct a challenge:** staff or its setter can `+challenge/edit #challenge=<prompt>`, change `/difficulty #challenge=<difficulty>` or `/suggest #challenge=<stat>[/<tag>]`, mark `/once #challenge` or `/close #challenge`. Changes affect the challenge; they do not reroll earlier results. Suggested approaches guide play rather than forbidding alternatives.
 - **Void an attempt:** `+challenge/void #challenge.<attempt id> # <reason>` marks a mistaken attempt void. Use the attempt ID from history, not its retry count. The attempt remains visible, but no longer blocks a once-only challenge.
+- **Review opposed contests:** a resolved contest appears once in the same room history and `/review` ledger. Staff detail keeps both approaches, controller snapshots, ratings, modifiers, dice and the kernel result; the public line exposes only the approaches, comments, verdict and optional base ratings. Exact zero is stored and narrated as a draw.
 
 ## What's safe to change
 
@@ -22,6 +23,14 @@ Use edits, closure and voiding to preserve the record. Never rewrite a stored re
 ## Privacy
 
 Public narration gives outcomes without revealing grades. Staff review includes stored mechanical detail; keep it in staff discussion and explain a correction without publishing the sheet. Being the storyteller or challenge setter does not by itself unlock the staff breakdown.
+
+Contests require a private invitation followed by a deliberate answer. Ignore is
+checked across both participants and NPC controllers before issue and
+resolution. A changed boundary blocks the action without sending its details to
+the other party. Pending invitations expire after the configured
+`RP_CONTEST_OPPOSED_TTL` (three hours by default), or when the scene or either
+participant's room RP session ends. Refusal, cancellation and expiry have no
+room effect and produce no roll or reward.
 
 ## Review jobs
 

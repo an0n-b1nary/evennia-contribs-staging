@@ -30,6 +30,7 @@ def main(argv=None):
     for partner in args.absent:
         if find_spec(partner) is not None:
             parser.error(f"{partner} is importable; use a fresh environment with it excluded")
+    contest_present = find_spec("evennia_rp_contest") is not None
     game = args.game_dir.resolve()
     if not (game / "server/conf/settings.py").is_file():
         parser.error("Supply an initialized disposable game directory")
@@ -49,6 +50,7 @@ def main(argv=None):
             launcher,
             "test",
             "--settings=npc_test_settings.py",
+            "--verbosity=2",
             "evennia_npcs",
             "ci_npc_partner_tests",
         ],
@@ -60,7 +62,24 @@ def main(argv=None):
         encoding="utf-8",
         errors="replace",
     )
-    return test_exit_code(result)
+    code = test_exit_code(result)
+    if code:
+        return code
+    expected = (
+        "test_real_contest_command_uses_npc_identity_and_stats"
+        if contest_present
+        else "test_contest_absence_does_not_import_or_register_command"
+    )
+    full_name = f"ci_npc_partner_tests.NPCPartnerSeams.{expected}"
+    success_rows = [
+        line
+        for line in result.stdout.splitlines()
+        if line.startswith(f"{expected} ({full_name}) ... ") and line.endswith("... ok")
+    ]
+    if len(success_rows) != 1:
+        print(f"Expected command registration check to run and pass: {expected}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

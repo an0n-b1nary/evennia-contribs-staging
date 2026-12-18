@@ -1,6 +1,6 @@
 # evennia-rp-chargen
 
-> **Preview (0.4.2, Pre-Alpha).** This package was written directly as a
+> **Preview (0.6.1, Pre-Alpha).** This package was written directly as a
 > contrib rather than extracted from a running game, and its API will move
 > while the rest of the rp- cluster is built on it. Pin an exact commit.
 
@@ -81,6 +81,9 @@ are `+` pips and the ability loadout by default.
 - **Who is told.** Manual locks and unlocks are announced to the room, so the
   norm is transparency rather than a staff gate. Automatic locks and releases
   are told only to the character.
+- **Opposed checks lock both sides.** A resolved two-character contest locks
+  each distinct finalized subject, while ordinary checks still lock only their
+  actor. The lock messages are sent after the contest and both locks commit.
 - **Drafts.** A draft sheet never locks.
 
 **Abilities.** Each catalog entry is an ability or a flaw, and its effects

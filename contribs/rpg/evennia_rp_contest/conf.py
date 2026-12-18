@@ -16,9 +16,11 @@ DEFAULTS = {
     "RP_CONTEST_SHOW_RATINGS_TO_ROOM": False,
     "RP_CONTEST_COMMENT_MAX": 500,
     "RP_CONTEST_CHALLENGE_IDLE_TTL": 3 * 60 * 60,
+    "RP_CONTEST_OPPOSED_TTL": 3 * 60 * 60,
     "RP_CONTEST_SCENE_ID_RESOLVER": None,
     "RP_CONTEST_SCENES_APP_LABEL": "evennia_scenes",
     "RP_CONTEST_RPTRACKER_APP_LABEL": "evennia_rptracker",
+    "RP_CONTEST_NPCS_APP_LABEL": "evennia_npcs",
 }
 
 
@@ -28,4 +30,9 @@ def get(name):
 
 def idle_ttl():
     value = get("RP_CONTEST_CHALLENGE_IDLE_TTL")
+    return value if value is None or isinstance(value, timedelta) else timedelta(seconds=value)
+
+
+def opposed_ttl():
+    value = get("RP_CONTEST_OPPOSED_TTL")
     return value if value is None or isinstance(value, timedelta) else timedelta(seconds=value)

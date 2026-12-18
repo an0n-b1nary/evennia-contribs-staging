@@ -211,12 +211,25 @@ class Command(BaseCommand):
                 for store in stores:
                     recover(store.pk)
         if apps.is_installed("evennia_rp_contest"):
-            from evennia_rp_contest.models import Challenge
+            from django.db.models import Q
+            from django.utils import timezone
 
-            challenges = Challenge.all_objects.filter(room_id__in=[obj.pk for obj in objs])
+            from evennia_rp_contest.models import Challenge, OpposedInvitation
+
+            demo_ids = [obj.pk for obj in objs]
+            challenges = Challenge.all_objects.filter(room_id__in=demo_ids)
             counts["rp_challenges"] = challenges.count()
             if not dry_run:
                 challenges.delete()
+            invitations = OpposedInvitation.objects.filter(
+                Q(room_id__in=demo_ids)
+                | Q(challenger_id__in=demo_ids)
+                | Q(challenged_id__in=demo_ids),
+                status=OpposedInvitation.Status.PENDING,
+            )
+            counts["rp_opposed_expired"] = invitations.count()
+            if not dry_run:
+                invitations.update(status=OpposedInvitation.Status.EXPIRED, ended_at=timezone.now())
         from evennia_plots.models import PlotThread
         from world.sandbox.notices_seed import plot_demo_ids, prune_follow_demo
 

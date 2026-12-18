@@ -1,6 +1,6 @@
 # evennia-rp-party
 
-Optional tactical parties within a combat side. Preview release **0.3.0**;
+Optional tactical parties within a combat side. Preview release **0.3.1**;
 Python 3.12+ and Evennia 6.0+. Combat 0.3.0+ is required for atomic resource
 reservations and public transition notices. No new models, migrations or typeclass mixins.
 

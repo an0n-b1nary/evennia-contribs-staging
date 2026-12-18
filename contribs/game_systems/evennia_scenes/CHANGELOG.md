@@ -6,6 +6,10 @@
 
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.
 
+## [0.8.7] - 2026-12-16
+
+- Make persisted scene closure and archive saves atomic with their post-save receivers, so consent hooks cannot race a resume.
+
 ## [0.8.6] - 2026-12-11
 
 - Recheck directly linked scenes for topic follows using existing Scene visibility.
