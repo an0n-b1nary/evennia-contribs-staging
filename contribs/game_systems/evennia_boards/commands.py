@@ -235,7 +235,7 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
         +bb/subscribe <board>       - Subscribe to a board
         +bb/unsubscribe <board>     - Unsubscribe from a board
         +bb/archive <board>/<post>  - Archive a post (staff only)
-        +bb/new                     - Read your next unread post
+        +bb/new                     - Read your next unread post on your subscribed boards
         +bb/catchup [<board>]       - Mark a board read, or all your subscribed boards
 
     Boards can be referenced by number (1, 2, 3…) or by name.
@@ -389,8 +389,10 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
             if board.description:
                 lines.append(f"        {board.description}")
         lines.append("-" * 60)
-        lines.append("Use |w+bb <board>|n to read, |w+bb/subscribe <board>|n to subscribe.")
-        lines.append("Use |w+bb/new|n to read your next unread post.")
+        lines.append(
+            "Use |w+bb <board>|n to list a board's posts, |w+bb/subscribe <board>|n to subscribe."
+        )
+        lines.append("Use |w+bb/new|n to read your next unread post on your subscribed boards.")
         caller.msg("\n".join(lines))
 
     def _read_board(self, board):

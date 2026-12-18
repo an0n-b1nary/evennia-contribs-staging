@@ -575,7 +575,10 @@ class TestCountsAgree(ReadingFixture, EvenniaCommandTest):
         listing = self.call(CmdBoard(), "")
         self.assertIn("[sub] General — 3 posts, 2 unread", listing)
         self.assertIn("Quiet — 1 post\n", listing)
-        self.assertIn("Use +bb/new to read your next unread post.", listing)
+        self.assertIn("Use +bb <board> to list a board's posts", listing)
+        self.assertIn(
+            "Use +bb/new to read your next unread post on your subscribed boards.", listing
+        )
         with patch.object(commands, "uses_screenreader", return_value=True):
             screenreader = self.call(CmdBoard(), "")
         self.assertIn("1. General (subscribed) — 3 posts, 2 unread", screenreader)
