@@ -39,10 +39,13 @@ def worker(game, phase):
     from evennia.utils.create import create_account, create_object
     from evennia.utils.dbserialize import deserialize
 
-    from evennia_boards.models import Board, Post, PostReadSuppression, Subscription
+    from evennia_boards.models import Board, Post, Subscription
 
     state_path = game / "boards-upgrade-state.json"
     if phase == "before":
+        # The base release still names the receipt model PostReadSuppression.
+        from evennia_boards.models import PostReadSuppression
+
         call_command("migrate", interactive=False, verbosity=0)
         account = create_account("Boards upgrade fixture", None, secrets.token_urlsafe(48))
         room = create_object("evennia.objects.objects.DefaultRoom", key="Fixture room", nohome=True)
@@ -83,8 +86,10 @@ def worker(game, phase):
         print("Populated Boards subscriptions, suppression receipts and historical posts captured")
         return
 
+    from evennia_boards.models import PostReadReceipt
     from evennia_boards.notice_test_helpers import connected_session
     from evennia_boards.notices import notify_login, prepare_account
+    from evennia_boards.presentation import catch_up, commit_rendered_state, read_marks
     from evennia_links.notices import NoticeContext
 
     if phase == "after":
@@ -92,10 +97,13 @@ def worker(game, phase):
     state = json.loads(state_path.read_text())
     account = AccountDB.objects.get(pk=state["account"])
     board = Board.objects.get(pk=state["board"])
+    # The Attribute is kept as rollback data; its marker now lives in BoardReadMark.
     assert deserialize(account.db.boards_web_read) == {str(board.pk): 1}
-    assert list(
-        PostReadSuppression.objects.filter(account=account).values_list("post_id", flat=True)
-    ) == [state["suppression"]]
+    ignored = PostReadReceipt.objects.filter(account=account, reason="ignored")
+    assert set(ignored.values_list("post_id", flat=True)) == {state["suppression"]}
+    assert read_marks(account).get(board.pk, 0) >= 1
+    if phase == "after":
+        assert read_marks(account).get(board.pk) == 1
     if phase == "after":
         from evennia_notices.services import mutate, project
 
@@ -129,6 +137,17 @@ def worker(game, phase):
             assert "1 new post" in session.msg.call_args.args[0]
             notify_login(account, session)
             session.msg.assert_called_once()
+            if phase == "disabled":
+                # Posts read before login are left out of the standalone count.
+                catch_up(account, [board.pk])
+                Post.create_post(board, None, "Caught-up later title", "Standalone fixture")
+                notify_login(account, session)
+                assert session.msg.call_count == 2
+                assert "1 new post" in session.msg.call_args.args[0]
+                opened = Post.create_post(board, None, "Opened title", "Standalone fixture")
+                commit_rendered_state(account, opened_ids=[opened.pk])
+                notify_login(account, session)
+                assert session.msg.call_count == 2
         if phase == "absent":
             Post.create_post(board, None, "Deferred fixture title", "Restoration fixture")
         print(

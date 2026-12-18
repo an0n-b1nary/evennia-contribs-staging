@@ -16,8 +16,21 @@ from django.test import TransactionTestCase, override_settings, skipUnlessDBFeat
 from evennia.accounts.models import AccountDB
 
 from evennia_boards import notices
-from evennia_boards.models import Board, Post, StandaloneNoticeClaim, Subscription
+from evennia_boards.models import (
+    Board,
+    BoardReadMark,
+    Post,
+    PostReadReceipt,
+    StandaloneNoticeClaim,
+    Subscription,
+)
 from evennia_boards.notice_test_helpers import connected_session
+from evennia_boards.presentation import (
+    _save_receipts,
+    catch_up,
+    commit_rendered_state,
+    read_marks,
+)
 from evennia_boards.test_notice_adapter import SOURCE
 
 
@@ -160,6 +173,48 @@ class BoardsWriterTests(TransactionTestCase):
                 del connections[alias]
                 del connections.databases[alias]
                 type(self).databases = allowed_databases
+
+    def run_together(self, *operations):
+        """Release every operation at once, each on its own connection."""
+        start = Barrier(len(operations), timeout=10)
+
+        def released(operation):
+            def run():
+                start.wait()
+                return operation()
+
+            return run
+
+        with ThreadPoolExecutor(max_workers=len(operations)) as pool:
+            futures = [self.fork(pool, released(operation)) for operation in operations]
+            return [future.result(timeout=15) for future in futures]
+
+    def test_concurrent_catchup_and_full_render_keep_the_highest_mark(self):
+        for _ in range(3):
+            self.create_post()
+        for render_mark in (5, 2):
+            with self.subTest(render_mark=render_mark):
+                BoardReadMark.objects.all().delete()
+                self.run_together(
+                    lambda: catch_up(self.account, [self.board.pk]),
+                    lambda render_mark=render_mark: commit_rendered_state(
+                        self.account, board_id=self.board.pk, high_water=render_mark
+                    ),
+                )
+                self.assertEqual(read_marks(self.account), {self.board.pk: max(render_mark, 3)})
+                self.assertEqual(BoardReadMark.objects.count(), 1)
+
+    def test_concurrent_open_and_hide_receipts_end_ignored(self):
+        for _ in range(3):
+            post = self.create_post()
+            self.run_together(
+                lambda post=post: commit_rendered_state(self.account, opened_ids=[post.pk]),
+                lambda post=post: _save_receipts(self.account, [post.pk]),
+            )
+            self.assertEqual(
+                list(PostReadReceipt.objects.filter(post=post).values_list("reason", flat=True)),
+                ["ignored"],
+            )
 
     def test_overlapping_login_does_not_repeat_a_started_claim(self):
         sub = self.subscribe()

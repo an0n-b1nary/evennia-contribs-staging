@@ -9,6 +9,23 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-12-17
+
+- Add `+bb/new`, which reads your next unread post, oldest first, across your
+  subscribed boards in `+bb` order, and says how many unread posts remain.
+- Add `+bb/catchup <board>` (any board) and `+bb/catchup` (all subscribed boards)
+  to mark everything now on a board read. Later posts stay unread.
+- `+bb` shows each board's unread count, in the screen-reader layout too.
+- Game commands and the website share one account-wide read state: a
+  `BoardReadMark` per board, replacing the `boards_web_read` Attribute, plus
+  per-post read receipts. Website counts use the logged-in account.
+- Rename `PostReadSuppression` to `PostReadReceipt` with an `opened` or `ignored`
+  reason. Only `ignored` receipts affect Inbox discovery; reading never changes
+  Inbox alerts or login checkpoints.
+- New posts and replies are marked read for their author's account.
+- The standalone login message counts only posts that are still unread.
+- See MIGRATION_NOTES.md "Read state (0.6.4)" for the data migration.
+
 ## [0.6.3] - 2026-12-13
 
 - Add the optional Following overview integration for exact account or character subscriptions.

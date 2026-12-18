@@ -53,7 +53,10 @@ Four phases run:
    and checks sheet/ability/ledger/audit persistence, player commands, denied
    unauthorized XP grants and a new check. Added rows, columns and tables are
    permitted; changed/deleted old data fails until an explicit expected data
-   transformation is implemented. Applied migration differences are recorded.
+   transformation is implemented. A model renamed in a migration is listed in
+   `scripts/downstream_schema_renames.py`: its rows are checked in the new
+   table, and only its matching content type row may change. Applied
+   migration differences are recorded.
    Sheet, ability and check commands use the populated consumer's identifiers,
    rather than hardcoded current or historical reference vocabulary.
 4. **Restore:** another new host uses the original backup and older packages.

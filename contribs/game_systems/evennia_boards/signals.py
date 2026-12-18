@@ -8,7 +8,8 @@ post_created         — fired by Post.create_post() after a new post is saved.
 
 board_unread_notified — fired per board in an attempted standalone login message.
                         kwargs: account (AccountDB), board (Board),
-                                unread_count (int)
+                                unread_count (int): posts new since the
+                                checkpoint that are still unread
 """
 
 from django.dispatch import Signal

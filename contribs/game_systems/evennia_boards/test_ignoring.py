@@ -22,9 +22,9 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 
 from evennia_boards.api.serializers import BoardSerializer, PostSerializer
 from evennia_boards.api.views import PostViewSet
-from evennia_boards.models import Board, Post, PostReadSuppression, Subscription
+from evennia_boards.models import Board, BoardReadMark, Post, PostReadReceipt, Subscription
 from evennia_boards.notice_test_helpers import connected_session
-from evennia_boards.presentation import PolicyContext, visible_post_count
+from evennia_boards.presentation import PolicyContext, read_marks, visible_post_count
 from evennia_boards.views import BoardDetailView, BoardListView, PostReplyView
 
 try:
@@ -52,6 +52,13 @@ urlpatterns = [
 
 def _board(name="Notices", kind=Board.BoardType.OOC):
     return Board.objects.create(name=name, board_type=kind)
+
+
+def _bystander(key="Bystander"):
+    """A character no account owns: its posts are unread for every reader."""
+    from evennia.utils import create
+
+    return create.create_object("evennia.objects.objects.DefaultCharacter", key=key)
 
 
 def _post(board, author, title, content, *, parent=None):
@@ -109,7 +116,7 @@ class TestBoardIgnoreProjection(EvenniaTest):
             projection.title = "changed"
         self.assertEqual(mode.call_count, 1)
         self.assertEqual(policy.placeholder_ids, {first.pk, second.pk})
-        self.assertFalse(PostReadSuppression.objects.exists())
+        self.assertFalse(PostReadReceipt.objects.filter(reason="ignored").exists())
 
     def test_hide_projection_writes_only_suppression_receipts_and_counts_zero(self):
         from evennia_boards import presentation
@@ -128,9 +135,9 @@ class TestBoardIgnoreProjection(EvenniaTest):
         self.assertIsNone(projected[hidden.pk])
         self.assertEqual(
             set(
-                PostReadSuppression.objects.filter(account=self.reader_account).values_list(
-                    "post_id", flat=True
-                )
+                PostReadReceipt.objects.filter(
+                    account=self.reader_account, reason="ignored"
+                ).values_list("post_id", flat=True)
             ),
             {hidden.pk},
         )
@@ -140,8 +147,6 @@ class TestBoardIgnoreProjection(EvenniaTest):
 
         post = _post(self.board, self.author, "Ordinary title", "Ordinary body")
         sub = Subscription.objects.create(account=self.reader_account, board=self.board)
-        self.reader_account.attributes.add("boards_web_read", {str(self.board.pk): 4})
-        old_markers = dict(self.reader_account.attributes.get("boards_web_read"))
 
         def hider(sender, viewer, sender_object, kind, **kwargs):
             return "hide"
@@ -166,14 +171,11 @@ class TestBoardIgnoreProjection(EvenniaTest):
                     response.render()
                     self.assertIn("Ordinary title", response.content.decode())
                     self.assertFalse(
-                        PostReadSuppression.objects.filter(
+                        PostReadReceipt.objects.filter(
                             account=self.reader_account, post=post
                         ).exists()
                     )
-                    self.reader_account.attributes.reset_cache()
-                    self.assertEqual(
-                        dict(self.reader_account.attributes.get("boards_web_read")), old_markers
-                    )
+                    self.assertEqual(read_marks(self.reader_account), {})
                     sub.refresh_from_db()
                     self.assertIsNone(sub.last_notified_at)
                 finally:
@@ -188,13 +190,14 @@ class TestBoardIgnoreProjection(EvenniaTest):
             return "placeholder"
 
         first = _post(self.board, self.author, "FIRST SECRET", "first body")
-        self.reader_account.attributes.add("boards_web_read", {"999": 7})
+        other = _board("Elsewhere")
+        BoardReadMark.objects.create(account=self.reader_account, board=other, post_number=7)
         ignore_mode_requested.connect(placeholder, dispatch_uid="boards-test-delayed-render")
         try:
             response = BoardDetailView.as_view()(self._request(), pk=self.board.pk)
             second = _post(self.board, self.author, "SECOND SECRET", "second body")
             self.assertFalse(
-                PostReadSuppression.objects.filter(account=self.reader_account, post=first).exists()
+                PostReadReceipt.objects.filter(account=self.reader_account, post=first).exists()
             )
             commit_rendered_state(
                 self.reader_account,
@@ -202,15 +205,14 @@ class TestBoardIgnoreProjection(EvenniaTest):
                 high_water=100,
             )
             response.render()
-            markers = dict(self.reader_account.attributes.get("boards_web_read"))
-            self.assertEqual(markers, {"999": 7, str(self.board.pk): 100})
+            self.assertEqual(read_marks(self.reader_account), {other.pk: 7, self.board.pk: 100})
             self.assertTrue(
-                PostReadSuppression.objects.filter(account=self.reader_account, post=first).exists()
+                PostReadReceipt.objects.filter(
+                    account=self.reader_account, post=first, reason="ignored"
+                ).exists()
             )
             self.assertFalse(
-                PostReadSuppression.objects.filter(
-                    account=self.reader_account, post=second
-                ).exists()
+                PostReadReceipt.objects.filter(account=self.reader_account, post=second).exists()
             )
         finally:
             ignore_mode_requested.disconnect(dispatch_uid="boards-test-delayed-render")
@@ -225,15 +227,16 @@ class TestBoardIgnoreProjection(EvenniaTest):
         ignore.set_entry(self.reader_account, self.author)
         ignore.set_boards_preference(self.reader_account, "hide")
         cutoff = timezone.now() - timedelta(minutes=1)
-        visible_a = _post(self.board, self.reader, "A", "visible A")
+        bystander = _bystander()
+        visible_a = _post(self.board, bystander, "A", "visible A")
         hidden_b1 = _post(self.board, self.author, "B1", "offline hidden")
         archived_b2 = _post(self.board, self.author, "B2", "archived offline")
         archived_b2.archive(editor=self.author)
-        visible_c = _post(self.board, self.reader, "C", "visible C")
+        visible_c = _post(self.board, bystander, "C", "visible C")
         sub = Subscription.objects.create(
             account=self.reader_account, board=self.board, last_notified_at=cutoff
         )
-        self.assertIsNone(self.reader_account.attributes.get("boards_web_read"))
+        self.assertEqual(read_marks(self.reader_account), {})
 
         # Hidden rows exist without any board read. /except snapshots the old
         # hide state, including the archived row, before becoming visible.
@@ -255,21 +258,24 @@ class TestBoardIgnoreProjection(EvenniaTest):
         self.assertEqual(sub.unread_count(), 3)
         self.assertEqual(
             set(
-                PostReadSuppression.objects.filter(account=self.reader_account).values_list(
+                PostReadReceipt.objects.filter(account=self.reader_account).values_list(
                     "post_id", flat=True
                 )
             ),
             {hidden_b1.pk, archived_b2.pk, except_new.pk, hidden_b4.pk, after_remove.pk},
         )
+        self.assertFalse(
+            PostReadReceipt.objects.filter(account=self.reader_account, reason="opened").exists()
+        )
         self.assertEqual(
             {visible_a.pk, visible_c.pk, new_b.pk},
             set(
                 Post.objects.filter(board=self.board)
-                .exclude(read_suppressions__account=self.reader_account)
+                .exclude(read_receipts__account=self.reader_account)
                 .values_list("pk", flat=True)
             ),
         )
-        self.assertIsNone(self.reader_account.attributes.get("boards_web_read"))
+        self.assertEqual(read_marks(self.reader_account), {})
         sub.refresh_from_db()
         self.assertEqual(sub.last_notified_at, cutoff)
         from evennia_boards.listeners import _notify_board_subscriptions
@@ -460,7 +466,7 @@ class TestBoardIgnoreProjection(EvenniaTest):
         self.assertTrue(ignore.set_entry(self.reader_account, self.author, ignore.POSTS))
         self.assertEqual(
             set(
-                PostReadSuppression.objects.filter(account=self.reader_account).values_list(
+                PostReadReceipt.objects.filter(account=self.reader_account).values_list(
                     "post_id", flat=True
                 )
             ),
@@ -545,7 +551,7 @@ class TestBoardIgnoreProjection(EvenniaTest):
         self.assertNotIn("SECRET LATEST", hidden_html)
         self.assertNotIn("SECRET BODY", hidden_html)
         self.assertTrue(
-            PostReadSuppression.objects.filter(account=self.reader_account, post=secret).exists()
+            PostReadReceipt.objects.filter(account=self.reader_account, post=secret).exists()
         )
         list_response = BoardListView.as_view()(self._request())
         list_response.render()
@@ -555,9 +561,7 @@ class TestBoardIgnoreProjection(EvenniaTest):
         placeholder = _post(self.board, self.author, "SECRET SECOND", "SECRET SECOND BODY")
         placeholder_response = BoardDetailView.as_view()(self._request(), pk=self.board.pk)
         self.assertFalse(
-            PostReadSuppression.objects.filter(
-                account=self.reader_account, post=placeholder
-            ).exists()
+            PostReadReceipt.objects.filter(account=self.reader_account, post=placeholder).exists()
         )
         placeholder_response.render()
         placeholder_html = placeholder_response.content.decode()
@@ -565,12 +569,10 @@ class TestBoardIgnoreProjection(EvenniaTest):
         self.assertNotIn("SECRET LATEST", placeholder_html)
         self.assertNotIn("SECRET BODY", placeholder_html)
         self.assertTrue(
-            PostReadSuppression.objects.filter(
-                account=self.reader_account, post=placeholder
-            ).exists()
+            PostReadReceipt.objects.filter(account=self.reader_account, post=placeholder).exists()
         )
         self.assertTrue(
-            PostReadSuppression.objects.filter(account=self.reader_account, post=secret).exists()
+            PostReadReceipt.objects.filter(account=self.reader_account, post=secret).exists()
         )
 
     @requires_social
@@ -584,7 +586,7 @@ class TestBoardIgnoreProjection(EvenniaTest):
         with patch.object(self.reader_account, "get_all_puppets", return_value=[self.reader]):
             response = PostReplyView.as_view()(request, pk=self.board.pk, post_id=parent.pk)
         self.assertFalse(
-            PostReadSuppression.objects.filter(account=self.reader_account, post=parent).exists()
+            PostReadReceipt.objects.filter(account=self.reader_account, post=parent).exists()
         )
         response.render()
         html = response.content.decode()
@@ -592,7 +594,7 @@ class TestBoardIgnoreProjection(EvenniaTest):
         self.assertNotIn("SECRET PARENT", html)
         self.assertNotIn("SECRET EXCERPT", html)
         self.assertTrue(
-            PostReadSuppression.objects.filter(account=self.reader_account, post=parent).exists()
+            PostReadReceipt.objects.filter(account=self.reader_account, post=parent).exists()
         )
 
     @requires_social
@@ -619,7 +621,7 @@ class TestBoardIgnoreProjection(EvenniaTest):
 
         from evennia_social import ignore
 
-        root = _post(self.board, self.reader, "Root", "body")
+        root = _post(self.board, _bystander(), "Root", "body")
         reply = _post(self.board, self.author, "SECRET REPLY", "SECRET REPLY BODY", parent=root)
         ignore.clear(self.reader_account)
         ignore.set_entry(self.reader_account, self.author)
@@ -634,17 +636,20 @@ class TestBoardIgnoreProjection(EvenniaTest):
         )
         filtered.render()
         self.assertFalse(
-            PostReadSuppression.objects.filter(account=self.reader_account, post=reply).exists()
+            PostReadReceipt.objects.filter(account=self.reader_account, post=reply).exists()
         )
-        self.assertIsNone(self.reader_account.attributes.get("boards_web_read"))
+        self.assertEqual(read_marks(self.reader_account), {})
         self.assertEqual(Subscription.objects.get().unread_count(), 2)
 
         full = BoardDetailView.as_view()(self._request(), pk=self.board.pk)
         full.render()
         self.assertTrue(
-            PostReadSuppression.objects.filter(account=self.reader_account, post=reply).exists()
+            PostReadReceipt.objects.filter(account=self.reader_account, post=reply).exists()
         )
-        self.assertEqual(Subscription.objects.get().unread_count(), 1)
+        # The full render also raised the board mark, which the login count
+        # now shares, so the root is read too.
+        self.assertEqual(read_marks(self.reader_account), {self.board.pk: reply.post_number})
+        self.assertEqual(Subscription.objects.get().unread_count(), 0)
         list_response = BoardListView.as_view()(self._request())
         list_response.render()
         self.assertIn(">Read</span>", list_response.content.decode())
@@ -663,12 +668,12 @@ class TestBoardIgnoreProjection(EvenniaTest):
             response = PostReplyView.as_view()(request, pk=self.board.pk, post_id=parent.pk)
         self.assertEqual(response.status_code, 200)
         self.assertFalse(
-            PostReadSuppression.objects.filter(account=self.reader_account, post=parent).exists()
+            PostReadReceipt.objects.filter(account=self.reader_account, post=parent).exists()
         )
         response.render()
         self.assertIn("[A post by an ignored player.]", response.content.decode())
         self.assertTrue(
-            PostReadSuppression.objects.filter(account=self.reader_account, post=parent).exists()
+            PostReadReceipt.objects.filter(account=self.reader_account, post=parent).exists()
         )
 
     @requires_social
@@ -677,7 +682,7 @@ class TestBoardIgnoreProjection(EvenniaTest):
 
         for number in range(21):
             _post(self.board, self.author, f"SECRET API {number}", "SECRET API BODY")
-        visible = _post(self.board, self.reader, "Later visible", "body")
+        visible = _post(self.board, _bystander(), "Later visible", "body")
         ignore.clear(self.reader_account)
         ignore.set_entry(self.reader_account, self.author)
         ignore.set_boards_preference(self.reader_account, "hide")
@@ -691,7 +696,7 @@ class TestBoardIgnoreProjection(EvenniaTest):
         self.assertEqual(serialized[0]["id"], visible.pk)
         self.assertIsNone(response.data["next"])
         self.assertEqual(
-            PostReadSuppression.objects.filter(account=self.reader_account).count(),
+            PostReadReceipt.objects.filter(account=self.reader_account).count(),
             21,
         )
 
@@ -706,7 +711,7 @@ class TestBoardIgnoreProjection(EvenniaTest):
         force_authenticate(request, user=self.reader_account)
         response = PostViewSet.as_view({"get": "list"})(request)
         self.assertFalse(
-            PostReadSuppression.objects.filter(account=self.reader_account, post=secret).exists()
+            PostReadReceipt.objects.filter(account=self.reader_account, post=secret).exists()
         )
         response.render()
         rows = response.data["results"]
@@ -716,7 +721,7 @@ class TestBoardIgnoreProjection(EvenniaTest):
         self.assertEqual(placeholder["author_name"], "")
         self.assertNotIn("SECRET API", str(placeholder))
         self.assertTrue(
-            PostReadSuppression.objects.filter(account=self.reader_account, post=secret).exists()
+            PostReadReceipt.objects.filter(account=self.reader_account, post=secret).exists()
         )
 
     @requires_social
@@ -861,9 +866,7 @@ class TestBoardIgnoreCommands(EvenniaCommandTest):
         self.assertIn("Visible reply title", output)
         self.assertNotIn("SECRET ROOT", output)
         self.assertNotIn("SECRET ROOT BODY", output)
-        self.assertTrue(
-            PostReadSuppression.objects.filter(account=self.account, post=root).exists()
-        )
+        self.assertTrue(PostReadReceipt.objects.filter(account=self.account, post=root).exists())
 
         ignore.set_boards_preference(self.reader, "hide")
         with patch.object(commands, "uses_screenreader", return_value=True):

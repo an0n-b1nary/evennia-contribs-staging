@@ -1587,8 +1587,11 @@ refresh works without JavaScript. The poll uses the same privacy checks as the
 initial page; view-private scenes still require an invitation or staff access.
 
 Boards show the latest post and author plus unread counts for the signed-in
-account. Reading a full board marks the displayed posts read independently of
-subscription login notifications. Characters show online state, last seen, and
+account. Game and website share one account read state: reading a full board on
+the website, `+bb/new`, `+bb <board>/<post>` and `+bb/catchup [<board>]` all
+mark posts read, and `+bb` shows the unread count per board. Reading leaves
+Inbox alerts unchanged. The synthetic golden database includes the read-mark
+table. Characters show online state, last seen, and
 their `+finger/set role` concept. Last seen records character puppet/unpuppet
 activity, so a web login alone does not make a character look active. Existing
 characters show **Not recorded** until they next connect; demo speakers have
@@ -2175,8 +2178,9 @@ account-wide delivery setting and does not change source history or read state.
 Boards activity uses account-owned Inbox alerts. Try it by subscribing to a
 sandbox board with `+bb/subscribe <board>` and adding a new post. The Inbox
 shows one alert for that board, with the same read and clear state at character
-select and while playing. Turn Boards off, choose immediate, or use the
-default login summary under Notices preferences.
+select and while playing. Reading the post with `+bb/new` or catching up with
+`+bb/catchup` doesn't clear the alert. Turn Boards off, choose immediate, or use
+the default login summary under Notices preferences.
 
 Calendar is registered as a real Inbox source. `+sandbox/notices` also opts your
 current character into labelled synthetic Calendar selection and invitation

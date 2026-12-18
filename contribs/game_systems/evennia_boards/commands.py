@@ -13,8 +13,9 @@ Add to your CharacterCmdSet and AccountCmdSet::
     self.add(CmdBoard)
 
 Write operations (+bb/post, /reply, /edit) are guarded to require a
-puppeted Character; bare reads (+bb, +bb <board>, +bb <board>/<post>)
-and subscriptions work from Account-level sessions too.
+puppeted Character. Bare reads (+bb, +bb <board>, +bb <board>/<post>),
++bb/new, +bb/catchup and subscriptions work from Account-level sessions too,
+and share one account-wide read state with the website.
 """
 
 from django.conf import settings
@@ -226,7 +227,7 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
 
     Usage:
         +bb                         - List all boards
-        +bb <board>                 - Read posts on a board
+        +bb <board>                 - List a board's posts
         +bb <board>/<post>          - Read a specific post
         +bb/post <board>=<title>    - Create a new post (opens editor)
         +bb/reply <board>/<post>    - Reply to a post (opens editor)
@@ -234,15 +235,32 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
         +bb/subscribe <board>       - Subscribe to a board
         +bb/unsubscribe <board>     - Unsubscribe from a board
         +bb/archive <board>/<post>  - Archive a post (staff only)
+        +bb/new                     - Read your next unread post on your subscribed boards
+        +bb/catchup [<board>]       - Mark a board read, or all your subscribed boards
 
     Boards can be referenced by number (1, 2, 3…) or by name.
     Post numbers are per-board (e.g. +bb General/1).
+
+    The board list shows how many posts on each board you haven't read.
+    Reading a post with +bb/new or +bb <board>/<post> marks that post read.
+    Replies listed under it stay unread. Catching up marks everything now on
+    a board read. Later posts stay unread. In-game and website reading share
+    one read state. Reading doesn't clear Inbox alerts.
 
     Subscribing turns on account alerts for new board activity.
     IC boards (marked [IC]) hold narrative posts that may earn XP.
     """
 
-    switch_options = ("post", "reply", "edit", "subscribe", "unsubscribe", "archive")
+    switch_options = (
+        "post",
+        "reply",
+        "edit",
+        "subscribe",
+        "unsubscribe",
+        "archive",
+        "new",
+        "catchup",
+    )
 
     key = "+bb"
     aliases = ["+board"]  # noqa: RUF012
@@ -290,6 +308,8 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
             "subscribe": self._subscribe,
             "unsubscribe": self._unsubscribe,
             "archive": self._archive,
+            "new": self._read_next,
+            "catchup": self._catch_up,
         }
         handler = dispatch.get(switch)
         if handler:
@@ -303,7 +323,7 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
 
     def _list_boards(self):
         from evennia_boards.models import Board, Post, Subscription
-        from evennia_boards.presentation import PolicyContext, visible_post_count
+        from evennia_boards.presentation import PolicyContext, read_marks, unread_posts
 
         caller = self.caller
         boards = list(Board.objects.all())
@@ -316,18 +336,35 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
             Subscription.objects.filter(account=account).values_list("board_id", flat=True)
         )
         policy = PolicyContext(caller, staff=is_staff(caller))
-
-        def count_posts(board):
-            posts = Post.objects.filter(board=board).select_related(
-                "author", "board", "parent_post", "parent_post__author"
+        marks = read_marks(policy.account)
+        counts = {}
+        for board in boards:
+            rows = list(
+                Post.objects.filter(board=board).select_related(
+                    "author", "board", "parent_post", "parent_post__author"
+                )
             )
-            return visible_post_count(caller, posts, context=policy)
+            projection = policy.project_many(rows, persist_hidden=False)
+            visible = sum(value is not None for value in projection.values())
+            unread = 0
+            if policy.account is not None:
+                # Same result as passing every row: the predicate re-applies the mark.
+                above = [row for row in rows if row.post_number > marks.get(board.pk, 0)]
+                unread = len(
+                    unread_posts(caller, above, context=policy, persist_hidden=False, marks=marks)
+                )
+            counts[board.pk] = (visible, unread)
+        policy.persist_hidden()
+
+        def count_text(board):
+            visible, unread = counts[board.pk]
+            text = f"{visible} post{'s' if visible != 1 else ''}"
+            return f"{text}, {unread} unread" if unread else text
 
         if uses_screenreader(caller):
             count = len(boards)
             lines = [f"Bulletin Boards: {count} board{'s' if count != 1 else ''}"]
             for idx, board in enumerate(boards, start=1):
-                post_count = count_posts(board)
                 tags = []
                 if board.pk in sub_board_ids:
                     tags.append("subscribed")
@@ -337,27 +374,25 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
                     tags.append("read-only")
                 tag_str = f" ({', '.join(tags)})" if tags else ""
                 desc = f": {board.description}" if board.description else ""
-                lines.append(
-                    f"  {idx}. {board.name}{tag_str}"
-                    f" — {post_count} post{'s' if post_count != 1 else ''}{desc}"
-                )
+                lines.append(f"  {idx}. {board.name}{tag_str} — {count_text(board)}{desc}")
             caller.msg("\n".join(lines))
             return
 
         lines = ["|wBulletin Boards|n", "-" * 60]
         for idx, board in enumerate(boards, start=1):
-            post_count = count_posts(board)
             sub_tag = "|g[sub]|n " if board.pk in sub_board_ids else "      "
             type_tag = " |c[IC]|n" if board.board_type == board.BoardType.IC else ""
             ro_tag = " |y[read-only]|n" if board.is_read_only else ""
             lines.append(
-                f"  {idx:2}. {sub_tag}|w{board.name}|n{type_tag}{ro_tag}"
-                f" — {post_count} post{'s' if post_count != 1 else ''}"
+                f"  {idx:2}. {sub_tag}|w{board.name}|n{type_tag}{ro_tag} — {count_text(board)}"
             )
             if board.description:
                 lines.append(f"        {board.description}")
         lines.append("-" * 60)
-        lines.append("Use |w+bb <board>|n to read, |w+bb/subscribe <board>|n to subscribe.")
+        lines.append(
+            "Use |w+bb <board>|n to list a board's posts, |w+bb/subscribe <board>|n to subscribe."
+        )
+        lines.append("Use |w+bb/new|n to read your next unread post on your subscribed boards.")
         caller.msg("\n".join(lines))
 
     def _read_board(self, board):
@@ -421,14 +456,25 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
         caller.msg("\n".join(lines))
         policy.commit_placeholders(post.pk for post in posts if post.is_placeholder)
 
-    def _read_post(self, board, post):
+    def _read_post(self, board, post, *, quiet_missing=False):
+        """Show one post with its reply list and record what was read.
+
+        Returns:
+            bool: True when something was displayed.
+        """
         from evennia_boards.models import Post
         from evennia_boards.presentation import HIDDEN_PARENT_LABEL, PolicyContext
 
         caller = self.caller
-        root = Post.objects.select_related(
-            "author", "board", "parent_post", "parent_post__author"
-        ).get(pk=post.pk)
+        try:
+            root = Post.objects.select_related(
+                "author", "board", "parent_post", "parent_post__author"
+            ).get(pk=post.pk)
+        except Post.DoesNotExist:
+            # Archived or deleted after it was chosen.
+            if not quiet_missing:
+                caller.msg("That post is no longer available.")
+            return False
         replies = list(
             Post.objects.filter(parent_post=root)
             .select_related("author", "board", "parent_post", "parent_post__author")
@@ -440,8 +486,9 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
         reply_views = [projected[row.pk] for row in replies if projected[row.pk] is not None]
         if root_view is None:
             if not reply_views:
-                caller.msg(f"No post #{root.post_number} on {board.name}.")
-                return
+                if not quiet_missing:
+                    caller.msg(f"No post #{root.post_number} on {board.name}.")
+                return False
             lines = [HIDDEN_PARENT_LABEL]
             for reply in reply_views:
                 author = "" if reply.is_placeholder else f" — {reply.author_name}"
@@ -450,8 +497,9 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
                     f" ({reply.created_at.strftime('%Y-%m-%d')})"
                 )
             caller.msg("\n".join(lines))
+            # A hidden root opens nothing. Only shown placeholder replies count as read.
             policy.commit_placeholders(reply.pk for reply in reply_views if reply.is_placeholder)
-            return
+            return True
 
         lines = [
             f"|wPost #{root_view.post_number} — {root_view.title}|n",
@@ -480,9 +528,98 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
                     f" ({reply.created_at.strftime('%Y-%m-%d')})"
                 )
         caller.msg("\n".join(lines))
-        policy.commit_placeholders(
-            row.pk for row in [root_view, *reply_views] if row.is_placeholder
+        # Only the root is opened. Replies listed under it stay unread unless
+        # they were shown as placeholders.
+        policy.commit_read(
+            opened_ids=[] if root_view.is_placeholder else [root.pk],
+            shown_ids=[row.pk for row in [root_view, *reply_views] if row.is_placeholder],
         )
+        return True
+
+    def _reading_account(self):
+        from evennia_boards.presentation import account_for
+
+        account = account_for(self.caller)
+        if account is None:
+            self.caller.msg("Reading needs an account.")
+        return account
+
+    def _unread_on(self, policy, boards):
+        """Yield ``(board, unread rows)`` for each board, in order."""
+        from evennia_boards.models import Post
+        from evennia_boards.presentation import read_marks, unread_posts
+
+        marks = read_marks(policy.account, [board.pk for board in boards])
+        for board in boards:
+            candidates = (
+                Post.objects.filter(board=board, post_number__gt=marks.get(board.pk, 0))
+                .select_related("author", "board", "parent_post", "parent_post__author")
+                .order_by("post_number")
+            )
+            yield board, unread_posts(self.caller, candidates, context=policy, marks=marks)
+
+    def _read_next(self):
+        from evennia_boards.models import Board
+        from evennia_boards.presentation import PolicyContext
+
+        caller = self.caller
+        if self.args.strip():
+            caller.msg("Usage: |w+bb/new|n")
+            return
+        account = self._reading_account()
+        if account is None:
+            return
+        boards = list(Board.objects.filter(subscriptions__account=account))
+        if not boards:
+            caller.msg("You aren't subscribed to any boards. Use |w+bb/subscribe <board>|n first.")
+            return
+        policy = PolicyContext(caller, staff=is_staff(caller), account=account)
+        target = next(
+            ((board, rows[0]) for board, rows in self._unread_on(policy, boards) if rows), None
+        )
+        if target is None:
+            caller.msg("You have no unread posts on your subscribed boards.")
+            return
+        if not self._read_post(*target, quiet_missing=True):
+            caller.msg("That post is no longer available. Use |w+bb/new|n again.")
+            return
+        policy = PolicyContext(caller, staff=is_staff(caller), account=account)
+        remaining = sum(len(rows) for _, rows in self._unread_on(policy, boards))
+        if remaining:
+            verb = "remain" if remaining != 1 else "remains"
+            caller.msg(
+                f"{remaining} unread post{'s' if remaining != 1 else ''} {verb} "
+                "on your subscribed boards."
+            )
+        else:
+            caller.msg("That was your last unread post on your subscribed boards.")
+
+    def _catch_up(self):
+        from evennia_boards.models import Board
+        from evennia_boards.presentation import catch_up
+
+        caller = self.caller
+        account = self._reading_account()
+        if account is None:
+            return
+        if self.args.strip():
+            board, err = _lookup_board(self.args)
+            if err:
+                caller.msg(err)
+                return
+            catch_up(account, [board.pk])
+            caller.msg(f"Marked {board.name} read.")
+            return
+        boards = list(Board.objects.filter(subscriptions__account=account))
+        if not boards:
+            caller.msg(
+                "You aren't subscribed to any boards. "
+                "Use |w+bb/catchup <board>|n to mark one board read."
+            )
+            return
+        catch_up(account, [board.pk for board in boards])
+        count = len(boards)
+        caller.msg(f"Marked {count} subscribed board{'s' if count != 1 else ''} read.")
 
     # -----------------------------------------------------------------------
     # Write operations (require Character puppet)

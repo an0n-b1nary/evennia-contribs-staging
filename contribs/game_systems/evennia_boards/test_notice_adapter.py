@@ -14,16 +14,25 @@ from evennia.utils.test_resources import EvenniaTest
 
 from evennia_boards.models import (
     Board,
+    BoardReadMark,
     Post,
-    PostReadSuppression,
+    PostReadReceipt,
     StandaloneNoticeClaim,
     Subscription,
 )
 from evennia_boards.notice_test_helpers import connected_session
 from evennia_boards.notices import notify_login, post_committed, prepare_account
+from evennia_boards.presentation import catch_up, commit_rendered_state
 from evennia_links.notices import NoticeContext, RouteResult
 
 SOURCE = {"boards": "evennia_boards.integrations.notices.BoardNoticeSource"}
+
+
+def project_for(account):
+    """Read another account's live Inbox projection."""
+    from evennia_notices.services import project
+
+    return project(NoticeContext(account))
 
 
 @override_settings(LINKS_NOTICE_SOURCES=SOURCE, NOTICES_ENABLED=True)
@@ -68,8 +77,8 @@ class BoardsActivityTests(EvenniaTest):
         self.assertEqual([row.events[0].payload["post"] for row in self.alerts()], [second.pk])
         self.subscription.refresh_from_db()
         self.assertEqual(self.subscription.last_notified_at, checkpoint)
-        self.assertFalse(PostReadSuppression.objects.exists())
-        self.assertIsNone(self.account.attributes.get("boards_web_read"))
+        self.assertFalse(PostReadReceipt.objects.filter(reason="ignored").exists())
+        self.assertFalse(BoardReadMark.objects.exists())
 
     @override_settings(
         LINKS_NOTICE_SOURCES={**SOURCE, "topics": "evennia_notices.topics.TopicsSource"}
@@ -109,6 +118,71 @@ class BoardsActivityTests(EvenniaTest):
         self.post(author=self.char1)
         prepare_account(self.account.pk)
         self.assertEqual([row.events[0].payload["post"] for row in self.alerts()], [other.pk])
+
+    def test_own_post_receipt_leaves_inbox_unchanged(self):
+        self.account.characters.add(self.char1)
+        Subscription.objects.create(account=self.account2, board=self.board)
+        prepare_account(self.account.pk)
+        self.subscription.refresh_from_db()
+        before = Subscription.objects.filter(pk=self.subscription.pk).values().get()
+        own = self.post(author=self.char1)
+        prepare_account(self.account.pk)
+        self.assertEqual(self.alerts(), [])
+        self.assertEqual(
+            list(PostReadReceipt.objects.values_list("account_id", "post_id", "reason")),
+            [(self.account.pk, own.pk, "opened")],
+        )
+        after = Subscription.objects.filter(pk=self.subscription.pk).values().get()
+        self.assertEqual(after["inbox_witness_post_id"], before["inbox_witness_post_id"])
+        [entry] = project_for(self.account2)
+        self.assertEqual(entry.events[0].payload["post"], own.pk)
+
+    def test_opened_receipts_and_marks_do_not_suppress_inbox_witness(self):
+        opened = self.post(live=False)
+        commit_rendered_state(self.account, opened_ids=[opened.pk])
+        catch_up(self.account, [self.board.pk])
+        prepare_account(self.account.pk)
+        self.assertEqual([row.events[0].payload["post"] for row in self.alerts()], [opened.pk])
+        ignored = self.post(live=False)
+        PostReadReceipt.objects.create(account=self.account, post=ignored, reason="ignored")
+        prepare_account(self.account.pk)
+        self.assertEqual([row.events[0].payload["post"] for row in self.alerts()], [opened.pk])
+
+    def test_other_accounts_ignore_receipt_does_not_hide_my_witness(self):
+        post = self.post(live=False)
+        commit_rendered_state(self.account, opened_ids=[post.pk])
+        PostReadReceipt.objects.create(account=self.account2, post=post, reason="ignored")
+        prepare_account(self.account.pk)
+        self.assertEqual([row.events[0].payload["post"] for row in self.alerts()], [post.pk])
+
+    def test_reading_leaves_inbox_alert_and_checkpoints(self):
+        from evennia_boards.commands import CmdBoard
+
+        self.post()
+        self.post()
+        alerts = [(row.notice.public_ref, row.events[0].payload) for row in self.alerts()]
+        self.assertTrue(alerts)
+        before = Subscription.objects.filter(pk=self.subscription.pk).values().get()
+        for switch, args in (("new", ""), ("new", ""), ("catchup", "")):
+            command = CmdBoard()
+            command.caller = self.char1
+            command.switches = [switch]
+            command.args = args
+            with patch.object(self.char1, "msg"):
+                command.func()
+        self.assertEqual(
+            set(
+                PostReadReceipt.objects.filter(account=self.account).values_list(
+                    "reason", flat=True
+                )
+            ),
+            {"opened"},
+        )
+        self.assertEqual(
+            [(row.notice.public_ref, row.events[0].payload) for row in self.alerts()], alerts
+        )
+        after = Subscription.objects.filter(pk=self.subscription.pk).values().get()
+        self.assertEqual(after, before)
 
     def test_resubscribe_requires_fresh_inbox_activity(self):
         self.post()
@@ -290,7 +364,7 @@ class BoardsActivityTests(EvenniaTest):
         self.assertIsNone(subscription.last_notified_at)
         self.assertFalse(DeliveryReceipt.objects.filter(recipient__account=guest).exists())
         self.assertFalse(StandaloneNoticeClaim.objects.filter(account=guest).exists())
-        self.assertFalse(PostReadSuppression.objects.filter(account=guest).exists())
+        self.assertFalse(PostReadReceipt.objects.filter(account=guest).exists())
 
     def test_retry_and_ambiguous_legacy_sender(self):
         with patch("evennia_boards.notices.notify", return_value=RouteResult("retry")):
@@ -447,9 +521,9 @@ class StandaloneActivityTests(EvenniaTest):
         changes = {
             "archive": self.post.archive,
             "unsubscribe": lambda: Subscription.objects.filter(pk=self.subscription.pk).delete(),
-            "receipt": lambda: PostReadSuppression.objects.create(
-                account=self.account, post=self.post
-            ),
+            "receipt": lambda: PostReadReceipt.objects.create(account=self.account, post=self.post),
+            "opened": lambda: commit_rendered_state(self.account, opened_ids=[self.post.pk]),
+            "catchup": lambda: catch_up(self.account, [self.board.pk]),
         }
         live = notices._live_session
         for name, mutate in changes.items():
@@ -538,6 +612,49 @@ class StandaloneActivityTests(EvenniaTest):
             second.msg.assert_called_once()
             self.assertEqual(StandaloneNoticeClaim.objects.get().status, "delivered")
 
+    def test_login_count_excludes_posts_read_in_game_or_web(self):
+        second = Post.create_post(self.board, None, "Second", "Prose")
+        Post.create_post(self.board, None, "Third", "Prose")
+        before = Subscription.objects.filter(pk=self.subscription.pk).values().get()
+        commit_rendered_state(self.account, opened_ids=[second.pk])
+        commit_rendered_state(self.account, board_id=self.board.pk, high_water=1)
+        self.assertEqual(
+            Subscription.objects.filter(pk=self.subscription.pk).values().get(), before
+        )
+        with connected_session(self.account) as session:
+            with self.captureOnCommitCallbacks(execute=True):
+                notify_login(self.account, session)
+            session.msg.assert_called_once()
+            self.assertIn("1 new post", session.msg.call_args.args[0])
+            claims = StandaloneNoticeClaim.objects.count()
+            first_checkpoint = Subscription.objects.get(pk=self.subscription.pk).last_notified_at
+            latest = Post.create_post(self.board, None, "Fourth", "Prose")
+            catch_up(self.account, [self.board.pk])
+            self.assertEqual(
+                Subscription.objects.get(pk=self.subscription.pk).last_notified_at,
+                first_checkpoint,
+            )
+            with self.captureOnCommitCallbacks(execute=True):
+                notify_login(self.account, session)
+            session.msg.assert_called_once()
+        self.assertEqual(StandaloneNoticeClaim.objects.count(), claims)
+        self.subscription.refresh_from_db()
+        self.assertGreater(self.subscription.last_notified_at, first_checkpoint)
+        self.assertEqual(self.subscription.discovery_post_id, latest.pk)
+
+    def test_standalone_login_count_excludes_own_new_post(self):
+        self.post.delete()
+        Post.create_post(self.board, self.char1, "Mine", "Prose")
+        with connected_session(self.account) as session:
+            with self.captureOnCommitCallbacks(execute=True):
+                notify_login(self.account, session)
+            session.msg.assert_not_called()
+            Post.create_post(self.board, self.char2, "Theirs", "Prose")
+            with self.captureOnCommitCallbacks(execute=True):
+                notify_login(self.account, session)
+            session.msg.assert_called_once()
+            self.assertIn("1 new post", session.msg.call_args.args[0])
+
     def test_stale_no_write_claim_does_not_starve_newer_activity(self):
         with connected_session(self.account) as session:
             with self.captureOnCommitCallbacks(execute=True):
@@ -564,7 +681,7 @@ class StandaloneActivityTests(EvenniaTest):
             notify_login(self.account, session)
             session.msg.assert_called_once()
         self.assertFalse(StandaloneNoticeClaim.objects.exists())
-        self.assertFalse(PostReadSuppression.objects.exists())
+        self.assertFalse(PostReadReceipt.objects.exists())
         self.subscription.refresh_from_db()
         self.assertIsNone(self.subscription.discovery_post_id)
         self.assertIsNone(self.subscription.last_notified_at)

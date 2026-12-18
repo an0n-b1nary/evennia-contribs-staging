@@ -74,6 +74,8 @@ SHARED_NOTICE_CONTRIBS = {"evennia_links", "evennia_notices"}
 SHARED_NOTICE_UPGRADE_PATHS = (
     # The pre-foundation runner also supplies helpers to the source runners.
     "scripts/ci_run_notices_upgrade.py",
+    # Its source-row snapshot imports the shared table rename map.
+    "scripts/downstream_schema_renames.py",
     "example_game/server/conf/",
     # Social registers a presentation policy used by every notice source.
     "contribs/game_systems/evennia_social/apps.py",
@@ -187,6 +189,7 @@ JOBS = {
             "scripts/ci_economy_partner_tests.py",
             "scripts/ci_run_economy_notices_upgrade.py",
             "scripts/ci_run_notices_upgrade.py",
+            "scripts/downstream_schema_renames.py",
             "example_game/server/conf/settings.py",
         ),
     ),

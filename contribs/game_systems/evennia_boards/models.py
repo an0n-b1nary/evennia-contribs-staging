@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
 """
-Board, Post, Subscription, PostVersion, and PostCalendarLink models.
+Board, Post, read-state, Subscription, PostVersion, and PostCalendarLink models.
 
 Models:
 - Board: named bulletin board with OOC/IC type, ordering, and read-only flag.
 - Post(AbstractArchived): per-board auto-numbered threaded posts with soft-archive
   and XP anti-gaming flags. Archived posts are excluded by the default manager.
+- PostReadReceipt: per-account read receipts for single posts, with a reason
+  (``opened`` or ``ignored``). Only ``ignored`` rows affect Inbox discovery.
+- BoardReadMark: per-account, per-board high-water read mark, only ever raised.
 - Subscription: account-level board subscriptions with last-notified timestamp.
 - PostVersion(AbstractVersion): append-only edit history for posts.
 - PostCalendarLink: optional bridge linking a Post to a calendar event. The
@@ -154,12 +157,19 @@ class Post(AbstractArchived):
         return f"[{self.board.name}/{self.post_number}] {self.title}"
 
     @classmethod
-    def create_post(cls, board, author, title, content, parent_post=None):
+    def create_post(cls, board, author, title, content, parent_post=None, *, author_account=None):
         """
         Create a new post on *board* and fire the ``post_created`` signal.
 
         Uses all_objects for the max-number query so archived posts do not
         create gaps in the numbering sequence.
+
+        A new post is recorded as read for the account that wrote it: the
+        puppeting account in game, the logged-in account on the website,
+        otherwise the character's ``db.account``. A staff member puppeting
+        someone else's character marks it read for the staff account, and a
+        shared character only for the account that posted. System posts and
+        authors with no resolvable account record nothing.
 
         Args:
             board: Board instance.
@@ -167,6 +177,9 @@ class Post(AbstractArchived):
             title: str — post title.
             content: str — post body.
             parent_post: Post instance to reply to, or None for top-level.
+            author_account: AccountDB that wrote the post. Defaults to the
+                author character's account; website views pass the
+                logged-in account.
 
         Returns:
             The newly created Post instance.
@@ -182,8 +195,14 @@ class Post(AbstractArchived):
 
         require_communication(author, "board", board)
 
+        from evennia_boards.presentation import account_for, record_authored
         from evennia_boards.signals import post_created
         from evennia_links.topics import producer_unit
+
+        reader = None
+        if author is not None:
+            reader = author_account or account_for(author)
+        reader_id = getattr(reader, "pk", None) if reader else None
 
         using = router.db_for_write(cls, instance=board)
         with producer_unit(using), transaction.atomic(using=using):
@@ -204,34 +223,81 @@ class Post(AbstractArchived):
                 is_system_post=author is None,
                 parent_post=parent_post,
             )
+            if reader_id is not None:
+                record_authored(reader_id, post.pk, using)
         post_created.send(sender=cls, post=post, board=board)
         return post
 
 
-class PostReadSuppression(models.Model):
-    """Sparse per-account unread exclusions for posts suppressed by ignore.
+class PostReadReceipt(models.Model):
+    """Sparse per-account read receipts for single posts.
 
-    Rows are durable across archive/unarchive and policy changes. They only
-    affect unread state; presentation always follows the current policy.
+    Read receipts are written above the board's mark at read time. An
+    author's own new post is recorded at creation without a mark check. Rows
+    already at or below a later-raised mark stay and are harmless.
+
+    ``reason`` says why the post counts as read:
+
+    - ``ignored``: the post was hidden or shown as a placeholder under the
+      optional ignore policy. These rows also keep the post out of Boards
+      Inbox discovery for the account.
+    - ``opened``: the post was read in game, or written by the account. These
+      rows affect unread state only.
+
+    ``ignored`` wins over ``opened``: an ignore write upgrades an existing
+    ``opened`` row and an ``opened`` write never touches an existing row.
+    Rows are durable across archive/unarchive and policy changes;
+    presentation always follows the current policy.
+    """
+
+    class Reason(models.TextChoices):
+        IGNORED = "ignored", "Ignored"
+        OPENED = "opened", "Opened"
+
+    account = models.ForeignKey(
+        "accounts.AccountDB",
+        on_delete=models.CASCADE,
+        related_name="board_post_read_receipts",
+    )
+    post = models.ForeignKey(
+        Post,
+        on_delete=models.CASCADE,
+        related_name="read_receipts",
+    )
+    reason = models.CharField(max_length=7, choices=Reason.choices, default=Reason.IGNORED)
+
+    class Meta:
+        constraints = [  # noqa: RUF012
+            models.UniqueConstraint(fields=("account", "post"), name="board_read_receipt_unique")
+        ]
+
+
+class BoardReadMark(models.Model):
+    """Account-wide high-water read mark for one board; only ever raised.
+
+    Every active post with ``post_number`` at or below the mark counts as read
+    for the account. Full website board reads and ``+bb/catchup`` raise it.
     """
 
     account = models.ForeignKey(
         "accounts.AccountDB",
         on_delete=models.CASCADE,
-        related_name="board_post_read_suppressions",
+        related_name="board_read_marks",
     )
-    post = models.ForeignKey(
-        Post,
+    board = models.ForeignKey(
+        Board,
         on_delete=models.CASCADE,
-        related_name="read_suppressions",
+        related_name="read_marks",
     )
+    post_number = models.PositiveIntegerField(default=0)
 
     class Meta:
         constraints = [  # noqa: RUF012
-            models.UniqueConstraint(
-                fields=("account", "post"), name="board_read_suppression_unique"
-            )
+            models.UniqueConstraint(fields=("account", "board"), name="board_read_mark_unique")
         ]
+
+    def __str__(self):
+        return f"{self.account} read {self.board.name} to #{self.post_number}"
 
 
 class Subscription(models.Model):
@@ -292,10 +358,12 @@ class Subscription(models.Model):
                 raise
 
     def unread_count(self, context=None):
-        """Count posts on this board created after last_notified_at.
+        """Count posts created after last_notified_at that are still unread.
 
         Uses Post.objects (the ArchivedManager default) so archived posts
         are excluded. A null last_notified_at considers all active posts.
+        Read marks, read receipts and the current ignore policy apply through
+        ``presentation.unread_post_count``; this is the standalone login count.
         """
         qs = Post.objects.filter(board_id=self.board_id)
         if self.last_notified_at:

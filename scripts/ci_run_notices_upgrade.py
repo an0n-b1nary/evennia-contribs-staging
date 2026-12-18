@@ -21,6 +21,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from ci_install_contribs import pip_install_command
+from downstream_schema_renames import RENAMED_TABLES  # recorded rows read from the new table
 
 ROOT = Path(__file__).resolve().parent.parent
 PREFIXES = ("evennia_calendar_", "evennia_lore_", "evennia_moderation_", "evennia_boards_")
@@ -47,15 +48,20 @@ def snapshot(columns=None):
 
     with connection.cursor() as cursor:
         names = [n for n in connection.introspection.table_names() if n.startswith(PREFIXES)]
+        tables = {name: name for name in names}
+        if columns is not None:
+            for old, new in RENAMED_TABLES.items():
+                if old in columns and old not in tables and new in tables:
+                    tables[old] = new
         result = {}
-        for name in names:
-            if columns is not None and name not in columns:
+        for key, name in tables.items():
+            if columns is not None and key not in columns:
                 continue
             selected = (
-                "*" if columns is None else ", ".join(f'"{column}"' for column in columns[name])
+                "*" if columns is None else ", ".join(f'"{column}"' for column in columns[key])
             )
             cursor.execute(f'SELECT {selected} FROM "{name}" ORDER BY rowid')
-            result[name] = cursor.fetchall()
+            result[key] = cursor.fetchall()
     return result
 
 
@@ -170,6 +176,10 @@ def worker(game, phase):
     account = AccountDB.objects.get(pk=state["account"])
     character = ObjectDB.objects.get(pk=state["character"])
     assert deserialize(account.db.boards_web_read) == state["board_read"]
+    from evennia_boards.presentation import read_marks
+
+    # JSON turned the board keys into strings; the Attribute stays as rollback data.
+    assert read_marks(account) == {int(key): value for key, value in state["board_read"].items()}
     for key, value in state["markers"].items():
         assert (
             json.loads(json.dumps(deserialize(character.attributes.get(key)), default=str)) == value

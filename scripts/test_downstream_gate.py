@@ -205,6 +205,68 @@ class PreservationTests(unittest.TestCase):
             verify_database(self.path, self.baseline)
 
 
+class RenamedModelTests(unittest.TestCase):
+    """Boards 0.6.4 renames PostReadSuppression to PostReadReceipt (RenameModel)."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.path = Path(self.temporary.name) / "fixture.db3"
+        self.mutate(
+            "CREATE TABLE evennia_rp_chargen_fixture (id INTEGER PRIMARY KEY)",
+            "INSERT INTO evennia_rp_chargen_fixture VALUES (1)",
+            "CREATE TABLE django_content_type (id INTEGER PRIMARY KEY, app_label TEXT, model TEXT)",
+            "INSERT INTO django_content_type VALUES (7, 'evennia_boards', 'postreadsuppression')",
+            "INSERT INTO django_content_type VALUES (8, 'evennia_boards', 'post')",
+            "CREATE TABLE evennia_boards_postreadsuppression"
+            " (id INTEGER PRIMARY KEY, account_id INTEGER, post_id INTEGER)",
+            "INSERT INTO evennia_boards_postreadsuppression VALUES (1, 2, 3)",
+        )
+        self.baseline = database_snapshot(self.path)
+
+    def mutate(self, *statements):
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            for sql in statements:
+                connection.execute(sql)
+
+    def rename(self):
+        self.mutate(
+            "ALTER TABLE evennia_boards_postreadsuppression RENAME TO evennia_boards_postreadreceipt",
+            "ALTER TABLE evennia_boards_postreadreceipt ADD COLUMN reason TEXT DEFAULT 'ignored'",
+            "UPDATE django_content_type SET model='postreadreceipt' WHERE id=7",
+        )
+
+    def test_rename_model_keeps_rows_under_the_new_table_and_content_type(self):
+        self.rename()
+        counts = verify_database(self.path, json.loads(json.dumps(self.baseline)))
+        self.assertEqual(counts["evennia_boards_postreadsuppression"], 1)
+        self.assertEqual(counts["django_content_type"], 2)
+
+    def test_renamed_rows_must_still_be_preserved(self):
+        self.rename()
+        self.mutate("DELETE FROM evennia_boards_postreadreceipt")
+        with self.assertRaisesRegex(AssertionError, "changed or disappeared"):
+            verify_database(self.path, self.baseline)
+
+    def test_other_content_type_changes_still_fail(self):
+        self.rename()
+        self.mutate("UPDATE django_content_type SET model='renamedpost' WHERE id=8")
+        with self.assertRaisesRegex(AssertionError, "django_content_type"):
+            verify_database(self.path, self.baseline)
+
+    def test_content_type_rename_without_the_table_rename_fails(self):
+        self.mutate("UPDATE django_content_type SET model='postreadreceipt' WHERE id=7")
+        with self.assertRaisesRegex(AssertionError, "django_content_type"):
+            verify_database(self.path, self.baseline)
+
+    def test_unlisted_table_rename_fails(self):
+        self.mutate(
+            "ALTER TABLE evennia_boards_postreadsuppression RENAME TO evennia_boards_elsewhere"
+        )
+        with self.assertRaisesRegex(AssertionError, "columns disappeared"):
+            verify_database(self.path, self.baseline)
+
+
 class RequirementsTests(unittest.TestCase):
     def test_driver_code_changes_invalidate_resume(self):
         with tempfile.TemporaryDirectory() as temporary:

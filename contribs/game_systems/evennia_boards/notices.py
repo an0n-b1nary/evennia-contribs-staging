@@ -8,14 +8,14 @@ import time
 from django.apps import apps
 from django.conf import settings
 from django.db import OperationalError, connection, router, transaction
-from django.db.models import F, Max, Q
+from django.db.models import Exists, F, Max, OuterRef, Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from evennia.accounts.models import AccountDB
 from evennia.objects.models import ObjectDB
 
 from evennia_boards.integrations.notices import POST_FIELDS, SOURCE, event_for, own_character_ids
-from evennia_boards.models import Post, StandaloneNoticeClaim, Subscription
+from evennia_boards.models import Post, PostReadReceipt, StandaloneNoticeClaim, Subscription
 from evennia_links.guests import is_guest
 from evennia_links.ignoring import notice_ignore_status
 from evennia_links.notices import NoticeContext, RouteResult, notify, source_registry, transfer
@@ -132,10 +132,18 @@ def _disposition(result, account):
 
 
 def _eligible_posts(account, subscription, scope, *, floor):
+    # Only this account's ignore receipts keep a post out of Inbox discovery.
+    # Read marks and opened receipts never do (reading leaves alerts alone).
+    # An Exists subquery binds both conditions to one receipt row; a
+    # multi-valued exclude() would not.
+    db = subscription._state.db
+    ignored = PostReadReceipt.objects.using(db).filter(
+        account_id=account.pk, post_id=OuterRef("pk"), reason=PostReadReceipt.Reason.IGNORED
+    )
     return (
-        Post.objects.using(subscription._state.db)
+        Post.objects.using(db)
         .filter(_scope_filter(scope, floor=floor), board_id=subscription.board_id)
-        .exclude(read_suppressions__account_id=account.pk)
+        .exclude(Exists(ignored))
     )
 
 

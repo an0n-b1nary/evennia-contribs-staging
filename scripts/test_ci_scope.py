@@ -273,6 +273,7 @@ class NoticeUpgradeSelectionTests(unittest.TestCase):
             "scripts/ci_install_contribs.py",
             "scripts/ci_profile.py",
             "scripts/ci_run_notices_upgrade.py",
+            "scripts/downstream_schema_renames.py",
             ".github/workflows/ci.yml",
             "requirements.txt",
         ):
