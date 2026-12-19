@@ -24,7 +24,7 @@ Notices; the existing `+bb/unsubscribe` command is still available.
 | `CmdBoard` (`+bb` / `+board`) | Full in-game BBS command, with unread counts, `+bb/new` and `+bb/catchup` |
 | Login listener | Auto-notifies subscribed accounts of unread posts on login |
 | `post_created`, `board_unread_notified` signals | Hookable events |
-| Website surface (`[web]`) | 5 CBVs, accessible forms, Bootstrap 4 templates |
+| Website surface (`[web]`) | 7 views (board list, board, post, mark read, new post, reply, edit), accessible forms, Bootstrap 4 templates |
 | DRF API (`[web]`) | Read-only `BoardViewSet` + `PostViewSet` with cursor pagination |
 | `integrations/xp.py` (`[xp]`) | Cutscene XP collector + anti-gaming sweep |
 
@@ -34,7 +34,7 @@ Notices; the existing `+bb/unsubscribe` command is still available.
 
 **Hard:** `evennia>=6.0`, `evennia-links>=0.8.14` (provides `AbstractArchived`, `AbstractVersion`, `AbstractAuthoredLink`, `connect_soft_ref_cleanup`, the shared web staff predicate, and optional ignore signals)
 
-**Optional `[web]`:** `evennia-accessibility>=0.1`, `djangorestframework>=3.14`, `django-filter>=23`
+**Optional `[web]`:** `evennia-accessibility>=0.3.1`, `djangorestframework>=3.14`, `django-filter>=23`
 
 **Optional `[xp]`:** `evennia-xp>=0.1`
 
@@ -114,10 +114,14 @@ from django.urls import path, include
 
 urlpatterns = [
     # ...
-    path("boards/", include("evennia_boards.urls", namespace="evennia_boards")),
+    path("", include(("evennia_boards.urls", "evennia_boards"))),
     path("api/boards/", include("evennia_boards.api.urls")),
 ]
 ```
+
+The routes are `/boards/` (board list), `/boards/<board>/` (a board's posts),
+`/boards/<board>/posts/<post>/` (one post), `/boards/<board>/mark-read/` (POST
+only), and the new post, reply and edit forms.
 
 ---
 
@@ -265,13 +269,12 @@ BSD 3-Clause. See [LICENSE](LICENSE).
 Game commands and the website share one account-wide read state:
 
 - `BoardReadMark(account, board, post_number)` is a high-water mark: every post
-  at or below it counts as read. Successful full website board renders (with
-  replies shown) raise it to the highest rendered post, and `+bb/catchup` raises
-  it to the newest active post. It is only ever raised. Reading with replies
-  hidden does not mark unseen replies read.
+  at or below it counts as read. Only `+bb/catchup` and the website's Mark board
+  read raise it, to the newest active post; page views never change it. Marks
+  recorded by full website board views before 0.6.5 are kept.
 - `PostReadReceipt(account, post, reason)` records single posts read above the
-  mark at read time: `opened` for a post read with `+bb/new` or
-  `+bb <board>/<post>`, and `ignored` for a post hidden or shown as a placeholder
+  mark at read time: `opened` for a post read with `+bb/new`,
+  `+bb <board>/<post>` or the website's post page, and `ignored` for a post hidden or shown as a placeholder
   under the ignore policy. `ignored` wins: an ignore write upgrades an `opened`
   row and an `opened` write never changes an existing row. Rows already at or
   below a later-raised mark stay and are harmless.
@@ -284,11 +287,18 @@ Game commands and the website share one account-wide read state:
 - `evennia_boards.presentation.unread_posts` (and `unread_post_count`) is the one
   unread predicate: an active post is unread when it is visible under the
   reader's current policy, above the mark and has no receipt. `+bb`, `+bb/new`,
-  the website board index and the standalone login message all use it.
+  the website board index, board page, post page and Mark board read button, and
+  the standalone login message all use it. `unread_on_board` applies it to one
+  board in `+bb <board>` order.
 - Website unread counts use the logged-in account, so they match in-game reading
   whether or not the player is connected.
 - Listing a board's titles with `+bb <board>` marks nothing read, apart from
   shown placeholders. Reading a post doesn't mark the replies listed under it.
+- The website board page lists titles and marks nothing read apart from shown
+  placeholders. The post page marks that post read, as `+bb <board>/<post>`
+  does, and links to the next unread post on the board. Mark board read (a POST
+  form, shown while the board has unread posts) does what `+bb/catchup <board>`
+  does. Anonymous visitors can read both pages and create no read state.
 - Inbox discovery excludes only the account's `ignored` receipts. Marks and
   `opened` receipts never change Inbox alerts.
 
