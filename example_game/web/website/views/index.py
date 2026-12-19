@@ -259,7 +259,7 @@ def _recent_activity(request=None):
                     "kind": "Post",
                     "label": f"{safe.title} ({safe.board.name})",
                     "when": safe.created_at,
-                    "url": _url("evennia_boards:board-detail", safe.board_id),
+                    "url": _url("evennia_boards:post-detail", safe.board_id, safe.pk),
                     "_board_placeholder_id": safe.pk if safe.is_placeholder else None,
                 }
             )

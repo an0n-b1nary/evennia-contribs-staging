@@ -1726,6 +1726,62 @@ class TestEveryWebSurfaceIsMounted(SeededSandboxMixin, EvenniaTest):
                 self.assertIn(response.status_code, (200, 302))
 
 
+class TestBoardsPostPageSeam(EvenniaTest):
+    """Boards' post page and Mark board read under this game's real URLconf.
+
+    The test client posts here because a redirect renders no HTML. The client
+    enforces CSRF only when asked to, so the first POST asks.
+    """
+
+    character_typeclass = Character
+    room_typeclass = Room
+
+    def setUp(self):
+        super().setUp()
+        from evennia_boards.models import Board, Post
+
+        self.board = Board.objects.create(name="Seam board")
+        self.post = Post.create_post(self.board, None, "Seam post title", "Seam post body")
+
+    def test_post_page_and_mark_read_routes_are_mounted(self):
+        from django.urls import reverse
+
+        post_url = reverse("evennia_boards:post-detail", args=[self.board.pk, self.post.pk])
+        mark_url = reverse("evennia_boards:board-mark-read", args=[self.board.pk])
+        self.assertEqual(post_url, f"/boards/{self.board.pk}/posts/{self.post.pk}/")
+        self.assertEqual(mark_url, f"/boards/{self.board.pk}/mark-read/")
+        response = self.client.get(post_url)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Seam post body", response.content.decode())
+        self.assertEqual(self.client.get(mark_url).status_code, 405)
+
+    def test_mark_read_needs_csrf_then_marks_the_board_with_a_message(self):
+        from django.contrib.messages import get_messages
+        from django.test import Client
+        from django.urls import reverse
+
+        from evennia_boards.models import BoardReadMark
+
+        mark_url = reverse("evennia_boards:board-mark-read", args=[self.board.pk])
+        strict = Client(enforce_csrf_checks=True)
+        strict.force_login(self.account)
+        self.assertEqual(strict.post(mark_url).status_code, 403)
+        self.assertFalse(BoardReadMark.objects.exists())
+
+        self.client.force_login(self.account)
+        response = self.client.post(mark_url)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], f"/boards/{self.board.pk}/")
+        self.assertEqual(
+            [str(message) for message in get_messages(response.wsgi_request)],
+            ["Marked Seam board read."],
+        )
+        self.assertEqual(
+            BoardReadMark.objects.get(account=self.account, board=self.board).post_number,
+            self.post.post_number,
+        )
+
+
 class TestLoreReviewSurface(EvenniaTest):
     """The shared review page renders under the reference game's real web shell."""
 
@@ -2432,6 +2488,8 @@ class TestPresentWebSeams(SeededSandboxMixin, EvenniaTest):
         response.render()
         self.assertIn("[A post by an ignored player.]", response.content.decode())
         self.assertNotIn("FEED SECRET SHOWN", response.content.decode())
+        # A post's activity row opens that post's page.
+        self.assertIn(f'href="/boards/{board.pk}/posts/{shown.pk}/"', response.content.decode())
         self.assertTrue(PostReadReceipt.objects.filter(account=self.account, post=shown).exists())
 
     def test_home_and_map_link_to_readable_seeded_live_scene(self):
