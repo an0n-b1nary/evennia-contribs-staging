@@ -56,6 +56,11 @@ from evennia_boards.presentation import (
 LOGIN_URL = "/accounts/login/"
 
 
+def _post_url(post):
+    """The post page for one post."""
+    return reverse("evennia_boards:post-detail", kwargs={"pk": post.board_id, "post_id": post.pk})
+
+
 class BoardListView(ListView):
     """Boards with their latest post and account-specific web unread state."""
 
@@ -320,14 +325,15 @@ class PostCreateView(BoardsAuthoringMixin, FormView):
         character_id = self.get_character()
         board = self._get_board()
         character = get_object_or_404(ObjectDB, pk=character_id)
-        Post.create_post(
+        post = Post.create_post(
             board=board,
             author=character,
             title=form.cleaned_data["title"],
             content=form.cleaned_data["content"],
             author_account=self.request.user,
         )
-        return HttpResponseRedirect(reverse("evennia_boards:board-detail", kwargs={"pk": board.pk}))
+        messages.success(self.request, f"Post created on {board.name}.", fail_silently=True)
+        return HttpResponseRedirect(_post_url(post))
 
 
 class PostReplyView(BoardsAuthoringMixin, FormView):
@@ -374,7 +380,12 @@ class PostReplyView(BoardsAuthoringMixin, FormView):
             if parent_view.is_placeholder:
                 self._placeholder_parent_id = parent.pk
             context["page_title"] = f"Reply to #{parent.post_number}: {parent_view.title}"
-        context["cancel_url"] = reverse("evennia_boards:board-detail", kwargs={"pk": board.pk})
+        # A hidden parent may have no page to go back to.
+        context["cancel_url"] = (
+            _post_url(parent)
+            if parent_view is not None
+            else reverse("evennia_boards:board-detail", kwargs={"pk": board.pk})
+        )
         return context
 
     def render_to_response(self, context, **response_kwargs):
@@ -392,7 +403,7 @@ class PostReplyView(BoardsAuthoringMixin, FormView):
         board = self._get_board()
         parent = self._get_parent_post()
         character = get_object_or_404(ObjectDB, pk=character_id)
-        Post.create_post(
+        reply = Post.create_post(
             board=board,
             author=character,
             title=form.cleaned_data["title"],
@@ -400,7 +411,8 @@ class PostReplyView(BoardsAuthoringMixin, FormView):
             parent_post=parent,
             author_account=self.request.user,
         )
-        return HttpResponseRedirect(reverse("evennia_boards:board-detail", kwargs={"pk": board.pk}))
+        messages.success(self.request, f"Reply posted on {board.name}.", fail_silently=True)
+        return HttpResponseRedirect(_post_url(reply))
 
 
 class PostEditView(BoardsAuthoringMixin, FormView):
@@ -434,7 +446,7 @@ class PostEditView(BoardsAuthoringMixin, FormView):
         context["post"] = post
         context["board"] = post.board
         context["page_title"] = f"Edit Post #{post.post_number}"
-        context["cancel_url"] = reverse("evennia_boards:board-detail", kwargs={"pk": post.board_id})
+        context["cancel_url"] = _post_url(post)
         return context
 
     def form_valid(self, form):
@@ -448,6 +460,5 @@ class PostEditView(BoardsAuthoringMixin, FormView):
         post.title = form.cleaned_data["title"]
         post.content = form.cleaned_data["content"]
         post.save(update_fields=["title", "content", "updated_at"])
-        return HttpResponseRedirect(
-            reverse("evennia_boards:board-detail", kwargs={"pk": post.board_id})
-        )
+        messages.success(self.request, "Post updated.", fail_silently=True)
+        return HttpResponseRedirect(_post_url(post))

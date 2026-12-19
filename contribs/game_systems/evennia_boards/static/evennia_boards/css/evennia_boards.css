@@ -5,7 +5,6 @@
 .evennia-boards-table-scroll:focus-visible { outline: 2px solid var(--evennia-color-accent, #4a90d9); outline-offset: 2px; }
 .evennia-boards-actions { display: flex; flex-wrap: wrap; }
 .evennia-boards-actions > * { margin-right: .5rem; margin-bottom: .5rem; }
-.evennia-boards-gap > * { margin-right: .5rem; margin-bottom: .5rem; }
 .evennia-boards-empty { color: var(--evennia-color-muted, #6c757d); font-style: italic; }
 .evennia-boards-heading,
 .evennia-boards-post-body { overflow-wrap: anywhere; }

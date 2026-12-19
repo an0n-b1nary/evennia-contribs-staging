@@ -1048,12 +1048,14 @@ class TestWebPagesRender(EvenniaTest):
         html = self._render_as_char1(PostReplyView, pk=self.board.pk, post_id=self.post.pk)
         self.assertIn(f"Replying to #{self.post.post_number}", html)
         self.assertIn("Body text.", html)
+        self.assertIn(f'href="/boards/{self.board.pk}/posts/{self.post.pk}/"', html)
 
     def test_post_edit_form_renders_with_the_existing_content(self):
         html = self._render_as_char1(PostEditView, pk=self.board.pk, post_id=self.post.pk)
         self.assertIn(f"Edit Post #{self.post.post_number}", html)
         self.assertIn("Body text.", html)
         self.assertIn("snapshot the current content in version history", html)
+        self.assertIn(f'href="/boards/{self.board.pk}/posts/{self.post.pk}/"', html)
 
 
 class TestWebCharacterWithoutLiveSession(EvenniaTest):

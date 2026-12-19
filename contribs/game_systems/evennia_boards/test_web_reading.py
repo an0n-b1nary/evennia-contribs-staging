@@ -2,6 +2,9 @@
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
 """Reading on the website: the board page, the post page and Mark board read.
 
+Also covers where the website lands after posting, replying and editing, and
+the shared accessible form pieces those forms use.
+
 The website follows ``+bb``: listing a board marks nothing read but the
 placeholders it shows, opening a post marks that post read, and Mark board
 read does what ``+bb/catchup <board>`` does. Like ``test_reading``, this
@@ -26,6 +29,7 @@ from evennia_boards.commands import CmdBoard
 from evennia_boards.models import (
     Board,
     BoardReadMark,
+    Post,
     PostReadReceipt,
     StandaloneNoticeClaim,
     Subscription,
@@ -39,7 +43,14 @@ from evennia_boards.presentation import (
 )
 from evennia_boards.test_reading import PLACEHOLDER, ReadingFixture, _character
 from evennia_boards.test_reading import urlpatterns as urlpatterns
-from evennia_boards.views import BoardDetailView, BoardMarkReadView, PostDetailView
+from evennia_boards.views import (
+    BoardDetailView,
+    BoardMarkReadView,
+    PostCreateView,
+    PostDetailView,
+    PostEditView,
+    PostReplyView,
+)
 
 HIDDEN_LABEL = "[reply to a hidden post]"
 STAFF = "evennia_boards.test_web_reading._always_web_staff"
@@ -671,3 +682,113 @@ class TestWebAndGameAgree(WebReadingFixture, EvenniaCommandTest):
         self.assertEqual(sorted(in_game.values()), ["ignored", "ignored", "opened"])
         self.assertNotIn(elsewhere.pk, in_game)
         self.assertNotIn(elsewhere.pk, on_web)
+
+
+@override_settings(ROOT_URLCONF=__name__)
+class TestWritingRedirects(WebReadingFixture, EvenniaCommandTest):
+    def write(self, view, data, **kwargs):
+        request, response = self.submit(view, self.account, data, **kwargs)
+        return request, response, [str(message) for message in get_messages(request)]
+
+    def test_new_post_goes_to_its_page_with_a_message_and_is_read(self):
+        self.posts(2)
+        before = self.web_unread(self.account)
+        request, response = self.submit(
+            PostCreateView,
+            self.account,
+            {"title": "Fresh", "content": "Fresh words"},
+            pk=self.general.pk,
+        )
+        created = Post.objects.get(title="Fresh")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], self.url(created))
+        self.assertEqual(self.receipts()[created.pk], "opened")
+        follow = self.web_request(self.account, self.url(created))
+        follow._messages = request._messages
+        html = self.post_page(created, request=follow)
+        self.assertIn("Post created on General.", html)
+        self.assertIn("Fresh words", html)
+        board = self.board_page()
+        self.assertIn(self.url(created), board)
+        self.assertFalse(self.unread_badge_on(created, board))
+        self.assertEqual(self.web_unread(self.account), before)
+
+    def test_reply_goes_to_the_reply_page_with_a_message(self):
+        (parent,) = self.posts(1)
+        _request, response, messages = self.write(
+            PostReplyView,
+            {"title": "Re: P1", "content": "Answer"},
+            pk=self.general.pk,
+            post_id=parent.pk,
+        )
+        reply = Post.objects.get(content="Answer")
+        self.assertEqual(response["Location"], self.url(reply))
+        self.assertEqual(messages, ["Reply posted on General."])
+        self.assertEqual(self.receipts(), {reply.pk: "opened"})
+
+    def test_edit_goes_to_the_post_page_with_a_message(self):
+        own = self.post("Mine", author=self.char1)
+        _request, response, messages = self.write(
+            PostEditView,
+            {"title": "Mine, edited", "content": "New words"},
+            pk=self.general.pk,
+            post_id=own.pk,
+        )
+        self.assertEqual(response["Location"], self.url(own))
+        self.assertEqual(messages, ["Post updated."])
+        own.refresh_from_db()
+        self.assertEqual(own.content, "New words")
+
+    def test_invalid_submit_stays_on_the_form(self):
+        _request, response, messages = self.write(
+            PostCreateView, {"title": "Empty", "content": "  "}, pk=self.general.pk
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(messages, [])
+        self.assertFalse(Post.objects.exists())
+
+
+@override_settings(ROOT_URLCONF=__name__)
+class TestAccessibleForms(WebReadingFixture, EvenniaCommandTest):
+    def form_page(self, view, path="/", method="get", data=None, **kwargs):
+        request = self.web_request(self.account, path, method, data)
+        response = view.as_view()(request, **kwargs)
+        response.render()
+        return response.content.decode()
+
+    def test_create_reply_and_edit_forms_use_the_shared_partials(self):
+        own = self.post("Mine", author=self.char1)
+        board_url = reverse("evennia_boards:board-detail", args=[self.general.pk])
+        pages = {
+            "create": (self.form_page(PostCreateView, pk=self.general.pk), board_url, "New Post"),
+            "reply": (
+                self.form_page(PostReplyView, pk=self.general.pk, post_id=own.pk),
+                self.url(own),
+                "Reply",
+            ),
+            "edit": (
+                self.form_page(PostEditView, pk=self.general.pk, post_id=own.pk),
+                self.url(own),
+                "Edit",
+            ),
+        }
+        for name, (html, cancel, crumb) in pages.items():
+            with self.subTest(form=name):
+                self.assertIn('id="id_title_errors"', html)
+                self.assertIn('aria-describedby="id_title_errors', html)
+                self.assertIn("(required)", html)
+                self.assertIn("Posting as", html)
+                self.assertIn('name="csrfmiddlewaretoken"', html)
+                self.assertRegex(html, rf'<a href="{re.escape(cancel)}" class="[^"]*">\s*Cancel')
+                self.assertEqual(html.count('aria-label="Breadcrumb"'), 1)
+                self.assertIn(f'aria-current="page">{crumb}</li>', html)
+        self.assertIn(f'<a href="{self.url(own)}">Post #1</a>', pages["reply"][0])
+        self.assertIn(f'<a href="{self.url(own)}">Post #1</a>', pages["edit"][0])
+
+    def test_field_errors_render_in_the_alert_region(self):
+        html = self.form_page(
+            PostCreateView, method="post", data={"title": "T", "content": ""}, pk=self.general.pk
+        )
+        region = re.search(r'<div id="id_content_errors"(.*?)</div>', html, re.S).group(1)
+        self.assertIn('role="alert"', region)
+        self.assertIn("This field is required.", region)
