@@ -5,18 +5,9 @@
 .evennia-boards-table-scroll:focus-visible { outline: 2px solid var(--evennia-color-accent, #4a90d9); outline-offset: 2px; }
 .evennia-boards-actions { display: flex; flex-wrap: wrap; }
 .evennia-boards-actions > * { margin-right: .5rem; margin-bottom: .5rem; }
-.evennia-boards-gap > * { margin-right: .5rem; margin-bottom: .5rem; }
 .evennia-boards-empty { color: var(--evennia-color-muted, #6c757d); font-style: italic; }
-.evennia-boards-post-heading { display: flex; align-items: baseline; gap: .4rem; min-width: 0; flex: 1 1 0; }
-.evennia-boards-post-heading > strong { flex-shrink: 0; }
-.evennia-boards-post-header { flex-wrap: wrap; }
-.evennia-boards-post-title { min-width: 0; display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; white-space: nowrap; }
-.evennia-boards-post-actions { flex: 0 0 auto; white-space: nowrap; }
-.evennia-boards-post-byline { white-space: nowrap; }
-@media (max-width: 640px) {
-  .evennia-boards-post-heading { flex-basis: 100%; }
-  .evennia-boards-post-actions { width: 100%; flex-wrap: wrap; justify-content: flex-start; }
-}
+.evennia-boards-heading,
+.evennia-boards-post-body { overflow-wrap: anywhere; }
 
 /* Preserve table headers for assistive technology while stacking labelled rows. */
 .evennia-boards-cell-label { display: none; }
@@ -31,4 +22,5 @@
   .evennia-boards-table-stack tbody td,
   .evennia-boards-table-stack tbody th { border: 0; padding: .375rem .75rem; text-align: left !important; overflow-wrap: anywhere; }
   .evennia-boards-table-stack .evennia-boards-cell-label { display: block; font-size: .8rem; font-weight: 600; }
+  .evennia-boards-table-stack .evennia-boards-cell-empty { display: none; }
 }

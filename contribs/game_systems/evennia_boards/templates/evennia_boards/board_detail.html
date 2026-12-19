@@ -7,80 +7,82 @@
 
 {% block titleblock %}Board: {{ board.name }}{% endblock %}
 
-{% block breadcrumbs %}
-<nav aria-label="Breadcrumb" class="evennia-boards-breadcrumb container mt-2">
+{% block content %}
+<nav aria-label="Breadcrumb" class="evennia-boards-breadcrumb">
   <ol class="breadcrumb bg-transparent px-0">
     <li class="breadcrumb-item"><a href="{% url 'evennia_boards:board-list' %}">Bulletin Boards</a></li>
     <li class="breadcrumb-item active" aria-current="page">{{ board.name }}</li>
   </ol>
 </nav>
-{% endblock %}
 
-{% block content %}
-<h1>{{ board.name }}
-  {% if board.board_type == "ic" %}<small class="text-muted">[IC]</small>{% endif %}
-</h1>
-
-{% if board.description %}
-<p class="text-muted">{{ board.description }}</p>
-{% endif %}
-
-<div class="d-flex justify-content-between align-items-center mb-3">
-  <div>
-    {% if show_replies %}
-    <a href="?show_replies=0">Hide replies</a>
-    {% else %}
-    <a href="?show_replies=1">Show all posts</a>
+<div class="mb-3">
+  <h1 class="evennia-boards-heading">{{ board.name }}</h1>
+  <p>
+    {% if board.board_type == "ic" %}<span class="badge badge-info">IC</span>{% else %}<span class="badge badge-secondary">OOC</span>{% endif %}
+    {% if board.is_read_only %}<span class="badge badge-warning">Read-only</span>{% endif %}
+    {% if show_unread and unread_count %}<span class="badge badge-primary">{{ unread_count }} unread</span>{% endif %}
+  </p>
+  {% if board.description %}<p class="text-muted">{{ board.description }}</p>{% endif %}
+  {% if can_post and not post_is_staff_action or can_mark_read %}
+  <div class="evennia-boards-actions" role="group" aria-label="Player actions">
+    {% if can_post and not post_is_staff_action %}
+    <a href="{% url 'evennia_boards:post-create' board.pk %}" class="btn btn-sm btn-primary">New Post</a>
     {% endif %}
-    &nbsp;|&nbsp;
-    <a href="{% url 'evennia_boards:board-list' %}">&larr; All Boards</a>
+    {% if can_mark_read %}
+    <form method="post" action="{% url 'evennia_boards:board-mark-read' board.pk %}" class="d-inline">
+      {% csrf_token %}<button type="submit" class="btn btn-sm btn-outline-secondary">Mark board read</button>
+    </form>
+    {% endif %}
   </div>
-  {% if character_id and not board.is_read_only or is_staff and not board.is_read_only %}
-  <a href="{% url 'evennia_boards:post-create' board.pk %}" class="btn btn-sm btn-primary">New Post</a>
+  {% endif %}
+  {% if can_post and post_is_staff_action %}
+  <div class="evennia-boards-actions" role="group" aria-label="Staff actions">
+    <span class="text-muted small">Staff:</span>
+    <a href="{% url 'evennia_boards:post-create' board.pk %}" class="btn btn-sm btn-outline-warning">New Post</a>
+  </div>
   {% endif %}
 </div>
 
-{% if posts %}
-{% for post in posts %}
-<div id="post-{{ post.post_number }}" class="card mb-3{% if post.parent_post %} ml-4{% endif %}">
-  <div class="card-header d-flex justify-content-between align-items-center evennia-boards-post-header">
-    <span class="evennia-boards-post-heading">
-      <strong>#{{ post.post_number }}</strong>
-      {% if post.parent_post and post.parent_post.is_suppressed %}
-        <span class="text-muted">{{ post.parent_post_label }}</span>
-      {% elif post.parent_post %}
-        <span class="text-muted">Re: #{{ post.parent_post.post_number }}</span>
-      {% endif %}
-      {% if post.is_placeholder %}
-      <span class="evennia-boards-post-title">{{ post.title }}</span>
-      {% else %}
-      <span class="evennia-boards-post-title" title="{{ post.title }}">{{ post.title }}</span>
-      {% endif %}
-    </span>
-    <span class="d-flex align-items-center evennia-boards-gap evennia-boards-post-actions flex-shrink-0">
-      <span class="text-muted small evennia-boards-post-byline text-nowrap flex-shrink-0">{% if not post.is_placeholder %}{{ post.author_name|default:"Unattributed" }} &mdash; {% endif %}{{ post.created_at|date:"Y-m-d" }}</span>
-      {% if character_id and not board.is_read_only or is_staff and not board.is_read_only %}
-      <a href="{% url 'evennia_boards:post-reply' board.pk post.pk %}" class="btn btn-sm btn-outline-secondary">Reply</a>
-      {% endif %}
-      {% if character_id == post.author_id or is_staff %}
-      <a href="{% url 'evennia_boards:post-edit' board.pk post.pk %}" class="btn btn-sm btn-outline-secondary">Edit</a>
-      {% endif %}
-    </span>
-  </div>
-  <div class="card-body">
-    {{ post.content|linebreaksbr }}
-  </div>
-</div>
-{% endfor %}
-{% else %}
-<p class="text-muted">No posts on this board yet.
-  {% if character_id and not board.is_read_only or is_staff and not board.is_read_only %}
-  <a href="{% url 'evennia_boards:post-create' board.pk %}">Write the first post.</a>
+<p>
+  {% if show_replies %}
+  <a href="?show_replies=0">Hide replies</a>
+  {% else %}
+  <a href="?show_replies=1">Show all posts</a>
   {% endif %}
 </p>
-{% endif %}
 
-<div class="mt-4">
-  <a href="{% url 'evennia_boards:board-list' %}">&larr; Back to Boards</a>
+{% if posts %}
+<div class="evennia-boards-table-scroll" role="region" aria-label="Posts on {{ board.name }}" tabindex="0">
+<table role="table" class="evennia-boards-table-stack table table-striped">
+  <thead role="rowgroup">
+    <tr role="row">
+      <th role="columnheader" scope="col">#</th>
+      <th role="columnheader" scope="col">Title</th>
+      <th role="columnheader" scope="col">Author</th>
+      <th role="columnheader" scope="col">Date</th>
+    </tr>
+  </thead>
+  <tbody role="rowgroup">
+    {% for post in posts %}
+    <tr role="row">
+      <td role="cell"><span class="evennia-boards-cell-label" aria-hidden="true">#</span>{{ post.post_number }}</td>
+      <td role="cell"><span class="evennia-boards-cell-label" aria-hidden="true">Title</span>{% if post.parent_post and post.parent_post.is_suppressed %}<span class="text-muted">{{ post.parent_post_label }}</span> {% elif post.parent_post %}<span class="text-muted">Re: #{{ post.parent_post.post_number }}</span> {% endif %}<a href="{% url 'evennia_boards:post-detail' board.pk post.pk %}">{{ post.title }}</a>{% if post.pk in unread_ids %} <span class="badge badge-primary">Unread</span>{% endif %}</td>
+      {% if post.is_placeholder %}
+      <td role="cell" class="evennia-boards-cell-empty"></td>
+      {% else %}
+      <td role="cell"><span class="evennia-boards-cell-label" aria-hidden="true">Author</span>{{ post.author_name|default:"Unattributed" }}</td>
+      {% endif %}
+      <td role="cell"><span class="evennia-boards-cell-label" aria-hidden="true">Date</span>{{ post.created_at|date:"Y-m-d" }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
 </div>
+{% else %}
+{% if board.is_read_only %}
+<p class="text-muted">No posts yet. Only staff post on this board.{% if can_post %} Write the first one with New Post, or <code>+bb/post {{ board.name }}=&lt;title&gt;</code> in game.{% endif %}</p>
+{% else %}
+<p class="text-muted">No posts yet. Write the first one with New Post, or <code>+bb/post {{ board.name }}=&lt;title&gt;</code> in game.</p>
+{% endif %}
+{% endif %}
 {% endblock %}

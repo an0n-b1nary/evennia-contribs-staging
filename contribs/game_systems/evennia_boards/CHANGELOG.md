@@ -9,6 +9,34 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-18
+
+- The website reads one post at a time. A board's page lists post numbers,
+  titles, authors, dates and Unread badges in `+bb <board>` order, without
+  content, and viewing it marks nothing read apart from shown placeholders. It
+  no longer raises the board's read mark; marks recorded before this release
+  are kept.
+- New post page (`evennia_boards:post-detail`, `/boards/<board>/posts/<post>/`)
+  shows one post with its reply headers, like `+bb <board>/<post>`. Opening it
+  marks that post read. Reply and Edit moved here. It links to the next unread
+  post on the board.
+- Mark board read button (`evennia_boards:board-mark-read`, POST only) does what
+  `+bb/catchup <board>` does. It shows only when the board has unread posts.
+- Posting, replying and editing on the website go to the post's page with a
+  confirmation message.
+- Board index: one Last post cell (title, author, date) linking to the post
+  page; IC/OOC and Read-only badges replace the Type column; empty boards show no
+  author or read state and say how to post (only staff, on read-only boards);
+  "N unread", and nothing at zero.
+- Breadcrumbs render inside the page content, with one way back, and player and
+  staff actions sit in separate groups. On read-only boards staff get New Post
+  and Reply in the staff group. Post, reply and edit forms use
+  evennia-accessibility's shared form partials.
+- For integrators: `commit_rendered_state` no longer takes `board_id` or
+  `high_water`; `PolicyContext.commit_read` is replaced by `open_thread` and
+  `commit_thread`; new `unread_on_board`. Only `catch_up` raises a
+  `BoardReadMark`.
+
 ## [0.6.4] - 2026-12-17
 
 - Add `+bb/new`, which reads your next unread post, oldest first, across your

@@ -25,7 +25,13 @@ from evennia_boards.api.views import PostViewSet
 from evennia_boards.models import Board, BoardReadMark, Post, PostReadReceipt, Subscription
 from evennia_boards.notice_test_helpers import connected_session
 from evennia_boards.presentation import PolicyContext, read_marks, visible_post_count
-from evennia_boards.views import BoardDetailView, BoardListView, PostReplyView
+from evennia_boards.views import (
+    BoardDetailView,
+    BoardListView,
+    BoardMarkReadView,
+    PostDetailView,
+    PostReplyView,
+)
 
 try:
     _HAS_SOCIAL = util.find_spec("evennia_social") is not None
@@ -182,8 +188,9 @@ class TestBoardIgnoreProjection(EvenniaTest):
                     ignore_mode_requested.disconnect(dispatch_uid=f"boards-test-hide-{uid}")
                     ignore_mode_requested.disconnect(dispatch_uid=f"boards-test-{uid}")
 
-    def test_old_render_merges_newer_read_marker_and_only_its_displayed_placeholders(self):
-        from evennia_boards.presentation import commit_rendered_state
+    def test_old_render_keeps_newer_read_marker_and_only_its_displayed_placeholders(self):
+        from evennia_boards import presentation
+        from evennia_boards.presentation import catch_up
         from evennia_links.ignoring import ignore_mode_requested
 
         def placeholder(sender, viewer, sender_object, kind, **kwargs):
@@ -199,13 +206,14 @@ class TestBoardIgnoreProjection(EvenniaTest):
             self.assertFalse(
                 PostReadReceipt.objects.filter(account=self.reader_account, post=first).exists()
             )
-            commit_rendered_state(
-                self.reader_account,
-                board_id=self.board.pk,
-                high_water=100,
-            )
-            response.render()
-            self.assertEqual(read_marks(self.reader_account), {other.pk: 7, self.board.pk: 100})
+            with patch.object(
+                presentation, "_raise_marks", wraps=presentation._raise_marks
+            ) as raise_marks:
+                catch_up(self.reader_account, [self.board.pk])
+                response.render()
+            raise_marks.assert_called_once()
+            # The render never moves a mark; catch-up's mark covers both posts.
+            self.assertEqual(read_marks(self.reader_account), {other.pk: 7, self.board.pk: 2})
             self.assertTrue(
                 PostReadReceipt.objects.filter(
                     account=self.reader_account, post=first, reason="ignored"
@@ -576,6 +584,43 @@ class TestBoardIgnoreProjection(EvenniaTest):
         )
 
     @requires_social
+    def test_post_page_with_real_social_placeholder_and_hide(self):
+        from evennia_social import ignore
+
+        placeholder = _post(self.board, self.author, "SECRET ROOT", "SECRET BODY")
+        hidden_root = _post(self.board, self.author, "SECRET HIDDEN", "SECRET HIDDEN BODY")
+        _post(self.board, _bystander(), "Visible reply", "body", parent=hidden_root)
+        ignore.clear(self.reader_account)
+        ignore.set_entry(self.reader_account, self.author)
+
+        page = PostDetailView.as_view()(self._request(), pk=self.board.pk, post_id=placeholder.pk)
+        page.render()
+        html = page.content.decode()
+        self.assertIn("[A post by an ignored player.]", html)
+        self.assertNotIn("SECRET", html)
+        self.assertEqual(
+            PostReadReceipt.objects.get(account=self.reader_account, post=placeholder).reason,
+            "ignored",
+        )
+
+        ignore.set_boards_preference(self.reader_account, "hide")
+        page = PostDetailView.as_view()(self._request(), pk=self.board.pk, post_id=hidden_root.pk)
+        page.render()
+        html = page.content.decode()
+        self.assertIn("[reply to a hidden post]", html)
+        self.assertIn("Visible reply", html)
+        self.assertNotIn("SECRET", html)
+        self.assertEqual(
+            dict(
+                PostReadReceipt.objects.filter(account=self.reader_account).values_list(
+                    "post_id", "reason"
+                )
+            ),
+            {placeholder.pk: "ignored", hidden_root.pk: "ignored"},
+        )
+        self.assertEqual(read_marks(self.reader_account), {})
+
+    @requires_social
     def test_reply_form_shows_placeholder_marker_and_records_only_after_render(self):
         from evennia_social import ignore
 
@@ -646,13 +691,13 @@ class TestBoardIgnoreProjection(EvenniaTest):
         self.assertTrue(
             PostReadReceipt.objects.filter(account=self.reader_account, post=reply).exists()
         )
-        # The full render also raised the board mark, which the login count
-        # now shares, so the root is read too.
-        self.assertEqual(read_marks(self.reader_account), {self.board.pk: reply.post_number})
-        self.assertEqual(Subscription.objects.get().unread_count(), 0)
+        # Listing the board marks nothing but the shown placeholder: the root
+        # stays unread, on the website and in the login count.
+        self.assertEqual(read_marks(self.reader_account), {})
+        self.assertEqual(Subscription.objects.get().unread_count(), 1)
         list_response = BoardListView.as_view()(self._request())
         list_response.render()
-        self.assertIn(">Read</span>", list_response.content.decode())
+        self.assertIn("1 unread", list_response.content.decode())
 
     @requires_social
     def test_invalid_reply_post_renders_placeholder_then_records_receipt(self):
@@ -954,6 +999,18 @@ class TestBoardsWithoutSocial(EvenniaCommandTest):
             page = BoardDetailView.as_view()(request, pk=self.board.pk)
             page.render()
             self.assertIn("No provider title", page.content.decode())
+            post_page = PostDetailView.as_view()(request, pk=self.board.pk, post_id=self.post.pk)
+            post_page.render()
+            self.assertIn("No provider body", post_page.content.decode())
+            index = BoardListView.as_view()(request)
+            index.render()
+            self.assertIn("No provider title", index.content.decode())
+            mark_read = self.factory.post("/")
+            mark_read.user = self.account
+            mark_read.session = request.session
+            response = BoardMarkReadView.as_view()(mark_read, pk=self.board.pk)
+            self.assertEqual(response.status_code, 302)
+            self.assertEqual(read_marks(self.account), {self.board.pk: self.post.post_number})
 
             self.assertEqual(BoardSerializer(self.board).data["post_count"], 1)
             self.assertEqual(PostSerializer(self.post).data["title"], "No provider title")

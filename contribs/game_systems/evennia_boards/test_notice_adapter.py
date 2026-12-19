@@ -617,7 +617,7 @@ class StandaloneActivityTests(EvenniaTest):
         Post.create_post(self.board, None, "Third", "Prose")
         before = Subscription.objects.filter(pk=self.subscription.pk).values().get()
         commit_rendered_state(self.account, opened_ids=[second.pk])
-        commit_rendered_state(self.account, board_id=self.board.pk, high_water=1)
+        BoardReadMark.objects.create(account=self.account, board=self.board, post_number=1)
         self.assertEqual(
             Subscription.objects.filter(pk=self.subscription.pk).values().get(), before
         )

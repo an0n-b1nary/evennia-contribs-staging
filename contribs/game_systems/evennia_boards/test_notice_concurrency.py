@@ -30,6 +30,7 @@ from evennia_boards.presentation import (
     catch_up,
     commit_rendered_state,
     read_marks,
+    unread_posts,
 )
 from evennia_boards.test_notice_adapter import SOURCE
 
@@ -189,20 +190,40 @@ class BoardsWriterTests(TransactionTestCase):
             futures = [self.fork(pool, released(operation)) for operation in operations]
             return [future.result(timeout=15) for future in futures]
 
-    def test_concurrent_catchup_and_full_render_keep_the_highest_mark(self):
+    def test_concurrent_catchup_and_new_post_keep_later_posts_unread(self):
         for _ in range(3):
             self.create_post()
-        for render_mark in (5, 2):
-            with self.subTest(render_mark=render_mark):
-                BoardReadMark.objects.all().delete()
-                self.run_together(
-                    lambda: catch_up(self.account, [self.board.pk]),
-                    lambda render_mark=render_mark: commit_rendered_state(
-                        self.account, board_id=self.board.pk, high_water=render_mark
-                    ),
-                )
-                self.assertEqual(read_marks(self.account), {self.board.pk: max(render_mark, 3)})
-                self.assertEqual(BoardReadMark.objects.count(), 1)
+        for _ in range(3):
+            BoardReadMark.objects.all().delete()
+            tops, post = self.run_together(
+                lambda: catch_up(self.account, [self.board.pk]),
+                self.create_post,
+            )
+            top = Post.objects.filter(board=self.board).count()
+            mark = read_marks(self.account)[self.board.pk]
+            self.assertEqual(
+                [
+                    row.pk
+                    for row in unread_posts(self.account, Post.objects.filter(board=self.board))
+                ],
+                [post.pk] if mark < post.post_number else [],
+            )
+            # Catch-up covers the post only if it saw it inside the account lock.
+            self.assertEqual(mark, tops[self.board.pk])
+            self.assertIn(mark, (post.post_number - 1, post.post_number))
+            self.assertLessEqual(mark, top)
+            self.assertEqual(BoardReadMark.objects.count(), 1)
+
+    def test_concurrent_catchups_keep_a_higher_preserved_mark(self):
+        for _ in range(3):
+            self.create_post()
+        BoardReadMark.objects.create(account=self.account, board=self.board, post_number=9)
+        self.run_together(
+            lambda: catch_up(self.account, [self.board.pk]),
+            lambda: catch_up(self.account, [self.board.pk]),
+        )
+        self.assertEqual(read_marks(self.account), {self.board.pk: 9})
+        self.assertEqual(BoardReadMark.objects.count(), 1)
 
     def test_concurrent_open_and_hide_receipts_end_ignored(self):
         for _ in range(3):

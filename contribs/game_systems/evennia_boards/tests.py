@@ -30,11 +30,12 @@ from evennia.utils.test_resources import EvenniaTest
 from evennia.web.urls import urlpatterns as evennia_default_urlpatterns
 
 from evennia_boards.models import Board, Post, PostCalendarLink, PostVersion, Subscription
-from evennia_boards.presentation import read_marks
+from evennia_boards.presentation import catch_up, read_marks
 from evennia_boards.views import (
     BoardDetailView,
     BoardListView,
     PostCreateView,
+    PostDetailView,
     PostEditView,
     PostReplyView,
 )
@@ -938,7 +939,7 @@ class TestWebPagesRender(EvenniaTest):
         npc = self._repost_without_accounts()
         html = self._render(BoardListView, user=self.account)
         self.assertIn("2 unread", html)
-        self._render(BoardDetailView, user=self.account, pk=self.board.pk)
+        catch_up(self.account, [self.board.pk])
         self.assertNotIn("unread</span>", self._render(BoardListView, user=self.account))
         self.assertIn("2 unread", self._render(BoardListView, user=self.account2))
         new = Post.create_post(board=self.board, author=npc, title="New", content="A new post")
@@ -948,7 +949,7 @@ class TestWebPagesRender(EvenniaTest):
         self.assertNotIn("1 unread", html)
         self.assertIn("Re: First Post", html)
 
-    def test_unrendered_and_filtered_board_views_do_not_mark_replies_read(self):
+    def test_unrendered_filtered_and_full_board_views_never_raise_the_mark(self):
         request = self.factory.get("/boards/")
         request.user = self.account
         request.session = import_module(settings.SESSION_ENGINE).SessionStore()
@@ -961,7 +962,7 @@ class TestWebPagesRender(EvenniaTest):
         filtered.render()
         self.assertEqual(read_marks(self.account), {})
         response.render()
-        self.assertEqual(read_marks(self.account), {self.board.pk: 2})
+        self.assertEqual(read_marks(self.account), {})
         self.assertIsNone(self.account.attributes.get("boards_web_read"))
 
     def test_login_signal_reports_each_board_count_and_no_empty_notification(self):
@@ -989,23 +990,31 @@ class TestWebPagesRender(EvenniaTest):
 
     def test_empty_board_and_anonymous_unread_render(self):
         Post.objects.all().delete()
-        self.assertIn("No posts yet.", self._render(BoardListView))
-        self.assertNotIn("Unread</th>", self._render(BoardListView))
+        html = self._render(BoardListView)
+        self.assertIn("No posts yet.", html)
+        self.assertNotIn("Unattributed", html)
+        self.assertNotIn("Unread</th>", html)
 
     # -- board detail -------------------------------------------------------
 
     def test_board_detail_renders_posts_and_replies(self):
         html = self._render(BoardDetailView, pk=self.board.pk)
         self.assertIn("First Post", html)
-        self.assertIn("Reply text.", html)
         self.assertIn(f"Re: #{self.post.post_number}", html)
+        self.assertNotIn("Reply text.", html)
+        self.assertIn(f'href="/boards/{self.board.pk}/posts/{self.reply.pk}/"', html)
 
-    def test_board_detail_keeps_long_title_and_byline_separate(self):
-        self.post.title = "A very long post title that should truncate before the controls"
+    def test_post_detail_renders_the_post_and_its_replies(self):
+        html = self._render(PostDetailView, pk=self.board.pk, post_id=self.post.pk)
+        self.assertIn("Body text.", html)
+        self.assertIn("Re: First Post", html)
+        self.assertNotIn("Reply text.", html)
+
+    def test_post_detail_wraps_a_long_title(self):
+        self.post.title = "A very long post title that should wrap on a narrow screen"
         self.post.save(update_fields=["title"])
-        html = self._render(BoardDetailView, pk=self.board.pk)
-        self.assertIn("evennia-boards-post-title", html)
-        self.assertIn("evennia-boards-post-byline", html)
+        html = self._render(PostDetailView, pk=self.board.pk, post_id=self.post.pk)
+        self.assertIn(f'<h1 class="evennia-boards-heading">#1 {self.post.title}</h1>', html)
 
     def test_board_detail_offers_no_authoring_links_to_anonymous(self):
         html = self._render(BoardDetailView, pk=self.board.pk)
@@ -1015,11 +1024,19 @@ class TestWebPagesRender(EvenniaTest):
         with patch.object(self.account, "get_all_puppets", return_value=[self.char1]):
             html = self._render(BoardDetailView, user=self.account, pk=self.board.pk)
         self.assertIn(f"/boards/{self.board.pk}/new/", html)
+        self.assertNotIn(f"/boards/{self.board.pk}/posts/{self.post.pk}/edit/", html)
+        with patch.object(self.account, "get_all_puppets", return_value=[self.char1]):
+            html = self._render(
+                PostDetailView, user=self.account, pk=self.board.pk, post_id=self.post.pk
+            )
         self.assertIn(f"/boards/{self.board.pk}/posts/{self.post.pk}/edit/", html)
 
     def test_board_detail_renders_its_empty_state(self):
         empty = _make_board("Silent", order=5)
-        self.assertIn("No posts on this board yet.", self._render(BoardDetailView, pk=empty.pk))
+        self.assertIn(
+            "No posts yet. Write the first one with New Post",
+            self._render(BoardDetailView, pk=empty.pk),
+        )
 
     # -- authoring forms ----------------------------------------------------
 
@@ -1033,12 +1050,14 @@ class TestWebPagesRender(EvenniaTest):
         html = self._render_as_char1(PostReplyView, pk=self.board.pk, post_id=self.post.pk)
         self.assertIn(f"Replying to #{self.post.post_number}", html)
         self.assertIn("Body text.", html)
+        self.assertIn(f'href="/boards/{self.board.pk}/posts/{self.post.pk}/"', html)
 
     def test_post_edit_form_renders_with_the_existing_content(self):
         html = self._render_as_char1(PostEditView, pk=self.board.pk, post_id=self.post.pk)
         self.assertIn(f"Edit Post #{self.post.post_number}", html)
         self.assertIn("Body text.", html)
         self.assertIn("snapshot the current content in version history", html)
+        self.assertIn(f'href="/boards/{self.board.pk}/posts/{self.post.pk}/"', html)
 
 
 class TestWebCharacterWithoutLiveSession(EvenniaTest):
