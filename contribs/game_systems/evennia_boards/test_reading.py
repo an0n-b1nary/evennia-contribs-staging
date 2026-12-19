@@ -8,6 +8,7 @@ Fixtures author with characters no account owns, because a new post is read
 for the account that wrote it, unless the test is about a reader's own posts.
 """
 
+from datetime import UTC, datetime
 from importlib import import_module
 from unittest.mock import patch
 
@@ -129,6 +130,14 @@ class ReadingFixture:
         counts = {row.pk: row.unread_count for row in response.context_data["boards"]}
         return counts[(board or self.general).pk]
 
+    def mark(self, number, board=None, account=None):
+        """Write a board mark preserved from an earlier release or set by catch-up."""
+        BoardReadMark.objects.update_or_create(
+            account=account or self.account,
+            board=board or self.general,
+            defaults={"post_number": number},
+        )
+
     def render_board(self, user, board=None):
         board = board or self.general
         response = BoardDetailView.as_view()(self.request(user), pk=board.pk)
@@ -140,7 +149,7 @@ class TestReadPredicate(ReadingFixture, EvenniaTest):
     def test_unread_needs_visible_post_above_mark_without_receipt(self):
         first, second, third, fourth = self.posts(4)
         hidden = self.post("Hidden", author=self.hidden_author)
-        commit_rendered_state(self.account, board_id=self.general.pk, high_water=1)
+        self.mark(1)
         commit_rendered_state(self.account, opened_ids=[third.pk])
         self.assertEqual(self.unread(), [second.pk, fourth.pk])
         self.assertEqual(self.receipts(), {third.pk: "opened", hidden.pk: "ignored"})
@@ -164,14 +173,13 @@ class TestReadPredicate(ReadingFixture, EvenniaTest):
 
     def test_opened_receipt_not_written_at_or_below_mark(self):
         first, second, third = self.posts(3)
-        commit_rendered_state(self.account, board_id=self.general.pk, high_water=2)
+        self.mark(2)
         commit_rendered_state(self.account, opened_ids=[first.pk, second.pk, third.pk])
         self.assertEqual(self.receipts(), {third.pk: "opened"})
 
-    def test_marks_only_rise_and_repeat_is_idempotent(self):
+    def test_catchup_keeps_a_higher_preserved_mark_and_repeat_is_idempotent(self):
         self.posts(2)
-        commit_rendered_state(self.account, board_id=self.general.pk, high_water=5)
-        commit_rendered_state(self.account, board_id=self.general.pk, high_water=3)
+        self.mark(5)
         self.assertEqual(catch_up(self.account, [self.general.pk]), {self.general.pk: 2})
         catch_up(self.account, [self.general.pk])
         self.assertEqual(read_marks(self.account), {self.general.pk: 5})
@@ -364,6 +372,79 @@ class TestReadNext(ReadingFixture, EvenniaCommandTest):
         self.assertFalse(BoardReadMark.objects.exists())
         self.assertFalse(PostReadReceipt.objects.exists())
 
+    def test_direct_read_output_is_unchanged(self):
+        """Pin the whole ``+bb <board>/<post>`` and ``+bb/new`` output."""
+        self.maxDiff = None
+        root = self.post("Root")
+        middle = self.post("Middle", parent=root)
+        self.post("Visible reply", parent=middle)
+        self.post("SECRET PLACEHOLDER REPLY", author=self.placeholder_author, parent=middle)
+        self.post("SECRET HIDDEN REPLY", author=self.hidden_author, parent=middle)
+        hidden_root = self.post("SECRET HIDDEN ROOT", author=self.hidden_author)
+        self.post("SECRET PLACEHOLDER", author=self.placeholder_author, parent=hidden_root)
+        self.post("Visible under hidden", parent=hidden_root)
+        self.post("SECRET PLACEHOLDER ROOT", author=self.placeholder_author)
+        Post.objects.update(created_at=datetime(2026, 3, 4, 5, 6, tzinfo=UTC))
+        rule = "-" * 60
+        self.assertEqual(
+            self.call(CmdBoard(), "General/2"),
+            "\n".join(
+                [
+                    "Post #2 — Middle",
+                    "  Board:  General",
+                    "  Author: Writer",
+                    "  Date:   2026-03-04 05:06 UTC",
+                    "  Reply to: #1 — Root",
+                    rule,
+                    "Middle body",
+                    rule,
+                    "Replies:",
+                    "  #3 Visible reply — Writer (2026-03-04)",
+                    f"  #4 {PLACEHOLDER} (2026-03-04)",
+                ]
+            ),
+        )
+        self.assertEqual(
+            self.call(CmdBoard(), "General/6"),
+            "\n".join(
+                [
+                    "[reply to a hidden post]",
+                    f"  #7 {PLACEHOLDER} (2026-03-04)",
+                    "  #8 Visible under hidden — Writer (2026-03-04)",
+                ]
+            ),
+        )
+        self.assertEqual(
+            self.call(CmdBoard(), "General/9"),
+            "\n".join(
+                [
+                    f"Post #9 — {PLACEHOLDER}",
+                    "  Board:  General",
+                    "  Date:   2026-03-04 05:06 UTC",
+                    rule,
+                    rule,
+                ]
+            ),
+        )
+        self.subscribe()
+        self.assertEqual(
+            self.call(CmdBoard(), "/new"),
+            "\n".join(
+                [
+                    "Post #1 — Root",
+                    "  Board:  General",
+                    "  Author: Writer",
+                    "  Date:   2026-03-04 05:06 UTC",
+                    rule,
+                    "Root body",
+                    rule,
+                    "Replies:",
+                    "  #2 Middle — Writer (2026-03-04)",
+                    "2 unread posts remain on your subscribed boards.",
+                ]
+            ),
+        )
+
     def test_board_listing_marks_nothing_but_shown_placeholders(self):
         self.subscribe()
         self.post("Readable")
@@ -494,8 +575,8 @@ class TestCatchup(ReadingFixture, EvenniaCommandTest):
 
     def test_catchup_never_lowers_a_higher_web_mark(self):
         posts = self.posts(7)
-        self.render_board(self.account)
-        self.assertEqual(read_marks(self.account), {self.general.pk: 7})
+        # A mark recorded by a full-board web view before 0.6.5.
+        self.mark(7)
         for post in posts[5:]:
             post.archive()
         self.assertEqual(catch_up(self.account, [self.general.pk]), {self.general.pk: 5})
@@ -591,7 +672,7 @@ class TestCountsAgree(ReadingFixture, EvenniaCommandTest):
         self.call(CmdBoard(), "/new")
         self.assertEqual(self.web_unread(self.account), 1)
         self.assertEqual(self.web_unread(self.account2), 2)
-        self.render_board(self.account)
+        self.call(CmdBoard(), "General/2")
         self.call(CmdBoard(), "/new", "You have no unread posts on your subscribed boards.")
         self.post("Fresh")
         self.assertEqual(self.web_unread(self.account), 1)
@@ -604,11 +685,12 @@ class TestCountsAgree(ReadingFixture, EvenniaCommandTest):
         with patch.object(presentation, "_lock_account", wraps=presentation._lock_account) as lock:
             self.assertEqual(self.web_unread(self.account), 2)
             commit_rendered_state(self.account)
-            commit_rendered_state(self.account, board_id=self.general.pk)
+            self.render_board(self.account)
             lock.assert_not_called()
-            commit_rendered_state(self.account, board_id=self.general.pk, high_water=1)
+            commit_rendered_state(self.account, opened_ids=[Post.objects.first().pk])
             lock.assert_called_once()
-        self.assertEqual(self.receipts(), {})
+        self.assertEqual(set(self.receipts().values()), {"opened"})
+        self.assertEqual(read_marks(self.account), {})
 
     def test_offline_roster_visitor_web_count_uses_logged_in_account(self):
         self.offline_roster()
@@ -644,7 +726,7 @@ class TestCountsAgree(ReadingFixture, EvenniaCommandTest):
         posts[7] = self.post("P7", author=self.placeholder_author)
         posts[8] = self.post("P8")
         posts[9] = self.post("P9")
-        commit_rendered_state(self.account, board_id=self.general.pk, high_water=2)
+        self.mark(2)
         commit_rendered_state(self.account, opened_ids=[posts[4].pk])
         _save_receipts(self.account, [posts[5].pk])
         posts[8].archive()

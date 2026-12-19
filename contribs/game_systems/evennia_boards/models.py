@@ -9,7 +9,8 @@ Models:
   and XP anti-gaming flags. Archived posts are excluded by the default manager.
 - PostReadReceipt: per-account read receipts for single posts, with a reason
   (``opened`` or ``ignored``). Only ``ignored`` rows affect Inbox discovery.
-- BoardReadMark: per-account, per-board high-water read mark, only ever raised.
+- BoardReadMark: per-account, per-board high-water read mark. Only ``+bb/catchup``
+  raises it; page views never change it.
 - Subscription: account-level board subscriptions with last-notified timestamp.
 - PostVersion(AbstractVersion): append-only edit history for posts.
 - PostCalendarLink: optional bridge linking a Post to a calendar event. The
@@ -241,8 +242,8 @@ class PostReadReceipt(models.Model):
     - ``ignored``: the post was hidden or shown as a placeholder under the
       optional ignore policy. These rows also keep the post out of Boards
       Inbox discovery for the account.
-    - ``opened``: the post was read in game, or written by the account. These
-      rows affect unread state only.
+    - ``opened``: the post was read in game or on the website's post page, or
+      written by the account. These rows affect unread state only.
 
     ``ignored`` wins over ``opened``: an ignore write upgrades an existing
     ``opened`` row and an ``opened`` write never touches an existing row.
@@ -273,10 +274,11 @@ class PostReadReceipt(models.Model):
 
 
 class BoardReadMark(models.Model):
-    """Account-wide high-water read mark for one board; only ever raised.
+    """Account-wide high-water read mark for one board.
 
     Every active post with ``post_number`` at or below the mark counts as read
-    for the account. Full website board reads and ``+bb/catchup`` raise it.
+    for the account. Only ``+bb/catchup`` raises it; page views never change
+    it. Marks recorded by website board views before 0.6.5 are kept.
     """
 
     account = models.ForeignKey(

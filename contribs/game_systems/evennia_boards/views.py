@@ -128,15 +128,9 @@ class BoardDetailView(DetailView):
         account = self.request.user
         if getattr(account, "is_authenticated", False):
             ids = tuple(getattr(self, "_placeholder_ids", ()))
-            board_id = self.object.pk if context["show_replies"] else None
-            high_water = self._board_high_water if board_id is not None else None
+            # Listing a board marks nothing read but the placeholders it shows.
             response.add_post_render_callback(
-                lambda rendered: commit_rendered_state(
-                    account,
-                    placeholder_ids=ids,
-                    board_id=board_id,
-                    high_water=high_water,
-                )
+                lambda rendered: commit_rendered_state(account, placeholder_ids=ids)
             )
         return response
 
@@ -149,7 +143,6 @@ class BoardDetailView(DetailView):
         if show_replies != "1":
             posts = posts.filter(parent_post__isnull=True)
         rows = list(posts.select_related("author", "board", "parent_post", "parent_post__author"))
-        self._board_high_water = max((row.post_number for row in rows), default=None)
         policy = web_policy(self.request, staff=is_staff_user(self.request))
         projected = policy.project_many(rows)
         context["posts"] = [projected[row.pk] for row in rows if projected[row.pk] is not None]

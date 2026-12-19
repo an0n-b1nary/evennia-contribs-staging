@@ -30,7 +30,7 @@ from evennia.utils.test_resources import EvenniaTest
 from evennia.web.urls import urlpatterns as evennia_default_urlpatterns
 
 from evennia_boards.models import Board, Post, PostCalendarLink, PostVersion, Subscription
-from evennia_boards.presentation import read_marks
+from evennia_boards.presentation import catch_up, read_marks
 from evennia_boards.views import (
     BoardDetailView,
     BoardListView,
@@ -938,7 +938,7 @@ class TestWebPagesRender(EvenniaTest):
         npc = self._repost_without_accounts()
         html = self._render(BoardListView, user=self.account)
         self.assertIn("2 unread", html)
-        self._render(BoardDetailView, user=self.account, pk=self.board.pk)
+        catch_up(self.account, [self.board.pk])
         self.assertNotIn("unread</span>", self._render(BoardListView, user=self.account))
         self.assertIn("2 unread", self._render(BoardListView, user=self.account2))
         new = Post.create_post(board=self.board, author=npc, title="New", content="A new post")
@@ -948,7 +948,7 @@ class TestWebPagesRender(EvenniaTest):
         self.assertNotIn("1 unread", html)
         self.assertIn("Re: First Post", html)
 
-    def test_unrendered_and_filtered_board_views_do_not_mark_replies_read(self):
+    def test_unrendered_filtered_and_full_board_views_never_raise_the_mark(self):
         request = self.factory.get("/boards/")
         request.user = self.account
         request.session = import_module(settings.SESSION_ENGINE).SessionStore()
@@ -961,7 +961,7 @@ class TestWebPagesRender(EvenniaTest):
         filtered.render()
         self.assertEqual(read_marks(self.account), {})
         response.render()
-        self.assertEqual(read_marks(self.account), {self.board.pk: 2})
+        self.assertEqual(read_marks(self.account), {})
         self.assertIsNone(self.account.attributes.get("boards_web_read"))
 
     def test_login_signal_reports_each_board_count_and_no_empty_notification(self):

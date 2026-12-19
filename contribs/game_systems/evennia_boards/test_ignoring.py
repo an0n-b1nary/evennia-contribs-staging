@@ -182,8 +182,8 @@ class TestBoardIgnoreProjection(EvenniaTest):
                     ignore_mode_requested.disconnect(dispatch_uid=f"boards-test-hide-{uid}")
                     ignore_mode_requested.disconnect(dispatch_uid=f"boards-test-{uid}")
 
-    def test_old_render_merges_newer_read_marker_and_only_its_displayed_placeholders(self):
-        from evennia_boards.presentation import commit_rendered_state
+    def test_old_render_keeps_newer_read_marker_and_only_its_displayed_placeholders(self):
+        from evennia_boards.presentation import catch_up
         from evennia_links.ignoring import ignore_mode_requested
 
         def placeholder(sender, viewer, sender_object, kind, **kwargs):
@@ -199,13 +199,10 @@ class TestBoardIgnoreProjection(EvenniaTest):
             self.assertFalse(
                 PostReadReceipt.objects.filter(account=self.reader_account, post=first).exists()
             )
-            commit_rendered_state(
-                self.reader_account,
-                board_id=self.board.pk,
-                high_water=100,
-            )
+            catch_up(self.reader_account, [self.board.pk])
             response.render()
-            self.assertEqual(read_marks(self.reader_account), {other.pk: 7, self.board.pk: 100})
+            # The render never moves a mark; catch-up's mark covers both posts.
+            self.assertEqual(read_marks(self.reader_account), {other.pk: 7, self.board.pk: 2})
             self.assertTrue(
                 PostReadReceipt.objects.filter(
                     account=self.reader_account, post=first, reason="ignored"
@@ -646,13 +643,13 @@ class TestBoardIgnoreProjection(EvenniaTest):
         self.assertTrue(
             PostReadReceipt.objects.filter(account=self.reader_account, post=reply).exists()
         )
-        # The full render also raised the board mark, which the login count
-        # now shares, so the root is read too.
-        self.assertEqual(read_marks(self.reader_account), {self.board.pk: reply.post_number})
-        self.assertEqual(Subscription.objects.get().unread_count(), 0)
+        # Listing the board marks nothing but the shown placeholder: the root
+        # stays unread, on the website and in the login count.
+        self.assertEqual(read_marks(self.reader_account), {})
+        self.assertEqual(Subscription.objects.get().unread_count(), 1)
         list_response = BoardListView.as_view()(self._request())
         list_response.render()
-        self.assertIn(">Read</span>", list_response.content.decode())
+        self.assertIn("1 unread", list_response.content.decode())
 
     @requires_social
     def test_invalid_reply_post_renders_placeholder_then_records_receipt(self):
