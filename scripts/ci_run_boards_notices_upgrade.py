@@ -44,7 +44,9 @@ def worker(game, phase):
     state_path = game / "boards-upgrade-state.json"
     if phase == "before":
         # The base release still names the receipt model PostReadSuppression.
+        from evennia_boards.integrations.notices import POST_FIELDS, event_for
         from evennia_boards.models import PostReadSuppression
+        from evennia_notices.services import route
 
         call_command("migrate", interactive=False, verbosity=0)
         account = create_account("Boards upgrade fixture", None, secrets.token_urlsafe(48))
@@ -62,6 +64,21 @@ def worker(game, phase):
         previously_read = Post.create_post(board, author, "Read title", "Read prose")
         PostReadSuppression.objects.create(account=account, post=previously_read)
         pending = Post.create_post(board, author, "Protected title", "Protected prose")
+        pending_fields = Post.objects.filter(pk=pending.pk).values_list(*POST_FIELDS).get()
+        legacy_result = route(
+            account,
+            source="boards",
+            event=event_for(sub, pending_fields),
+        )
+        assert legacy_result.status in {"retained", "duplicate"}
+        from evennia_notices.models import DeliveryReceipt
+
+        legacy_receipt = DeliveryReceipt.objects.get(
+            recipient__account=account,
+            source="boards",
+            event_id=f"boards-{sub.pk}-{pending.pk}",
+            disposition="retained",
+        )
         Post.create_post(board, None, "Ambiguous title", "Ambiguous prose")
         account.db.boards_web_read = {str(board.pk): 1}
         columns = {
@@ -73,9 +90,11 @@ def worker(game, phase):
             json.dumps(
                 {
                     "account": account.pk,
+                    "author": author.pk,
                     "board": board.pk,
                     "subscription": sub.pk,
                     "pending": pending.pk,
+                    "legacy_receipt": legacy_receipt.pk,
                     "suppression": previously_read.pk,
                     "columns": columns,
                     "source": snapshot(columns),
@@ -105,17 +124,24 @@ def worker(game, phase):
     if phase == "after":
         assert read_marks(account).get(board.pk) == 1
     if phase == "after":
+        from evennia_notices.models import BoardPostActivity, BoardPostDelivery, DeliveryReceipt
         from evennia_notices.services import mutate, project
 
         assert json.loads(json.dumps(snapshot(state["columns"]), default=str)) == state["source"]
         sub = Subscription.objects.get(pk=state["subscription"])
         assert sub.inbox_start_post_id is None and sub.discovery_post_id is None
+        activity = BoardPostActivity.objects.get(account=account, post_id=state["pending"])
+        legacy_delivery = BoardPostDelivery.objects.get(activity=activity, source="boards")
+        assert str(legacy_delivery.receipt_id) == str(state["legacy_receipt"])
+        assert legacy_delivery.state == BoardPostDelivery.State.ACTIVE
+        receipt_count = DeliveryReceipt.objects.filter(source="boards").count()
         context = NoticeContext(account)
         prepare_account(account.pk)
         prepare_account(account.pk)
         [item] = project(context)
         assert item.events[0].payload["post"] == state["pending"]
         assert item.text == "New activity on Upgrade fixture board"
+        assert DeliveryReceipt.objects.filter(source="boards").count() == receipt_count
         mutate(context, item.notice.public_ref, "clear")
         assert not project(context)
         print("Legacy rows preserved, eligible activity transferred quietly once")
@@ -149,18 +175,50 @@ def worker(game, phase):
                 notify_login(account, session)
                 assert session.msg.call_count == 2
         if phase == "absent":
+            from evennia.objects.models import ObjectDB
+
+            from evennia_boards.presentation import commit_rendered_state
+
+            read_while_absent = Post.create_post(
+                board,
+                ObjectDB.objects.get(pk=state["author"]),
+                "Read while Inbox absent",
+                "Restoration must not replay this post",
+            )
+            commit_rendered_state(account, opened_ids=[read_while_absent.pk])
+            assert PostReadReceipt.objects.filter(
+                account=account,
+                post=read_while_absent,
+                reason=PostReadReceipt.Reason.OPENED,
+            ).exists()
+            state["read_while_absent"] = read_while_absent.pk
             Post.create_post(board, None, "Deferred fixture title", "Restoration fixture")
+            state_path.write_text(json.dumps(state))
         print(
             f"{phase}: previously delivered Inbox activity stayed consumed, new standalone sent once"
         )
     else:
-        from evennia_notices.models import DeliveryReceipt
+        from evennia_notices.models import BoardPostActivity, DeliveryReceipt
         from evennia_notices.services import project
 
         prepare_account(account.pk)
         prepare_account(account.pk)
         [item] = project(NoticeContext(account))
         assert item.events[0].payload["post"] == Post.objects.get(title="Deferred fixture title").pk
+        assert not BoardPostActivity.objects.filter(
+            account=account,
+            post_id=state["read_while_absent"],
+        ).exists()
+        assert not any(
+            event.payload.get("post") == state["read_while_absent"]
+            for notice in project(NoticeContext(account))
+            for event in notice.events
+        )
+        assert PostReadReceipt.objects.filter(
+            account=account,
+            post_id=state["read_while_absent"],
+            reason=PostReadReceipt.Reason.OPENED,
+        ).exists()
         assert DeliveryReceipt.objects.filter(source="boards").count() == 2
         print(
             "Restored Inbox: only new pending Boards activity transferred; consumed scopes stayed sealed"

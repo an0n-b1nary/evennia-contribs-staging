@@ -1,0 +1,177 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
+"""Populated Board grant backfill preserves exact legacy Topic provenance."""
+
+from dataclasses import asdict
+from unittest.mock import patch
+from uuid import uuid4
+
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+from django.test import TransactionTestCase
+from django.utils import timezone
+from evennia.utils.create import create_account
+from evennia.utils.test_resources import EvenniaTestMixin
+
+from evennia_boards.integrations.notices import POST_FIELDS, event_for
+from evennia_boards.models import Board, Post, Subscription
+from evennia_links.notices import NoticeEvent
+from evennia_notices.models import (
+    BoardPostActivity,
+    BoardPostDelivery,
+    DeliveryReceipt,
+    Notice,
+    Recipient,
+    TopicEvidence,
+    TopicItemReceipt,
+    TopicOutbox,
+    ViewerSuppression,
+)
+from evennia_notices.models import (
+    NoticeEvent as StoredNoticeEvent,
+)
+from evennia_notices.services import _fingerprint
+
+
+class BoardActivityBackfillTests(EvenniaTestMixin, TransactionTestCase):
+    def store_receipt(self, recipient, source, event, *, hinted=False):
+        notice = Notice.objects.create(recipient=recipient, source=source)
+        stored = StoredNoticeEvent.objects.create(
+            notice=notice,
+            event_id=event.event_id,
+            occurred_at=event.occurred_at,
+            replacement_key=event.replacement_key,
+            subject=asdict(event.subject) if event.subject else None,
+            actors=[asdict(actor) for actor in event.actors],
+            payload=event.payload,
+            action_kind=event.action_kind,
+            hint_attempted_at=timezone.now() if hinted else None,
+        )
+        return DeliveryReceipt.objects.create(
+            recipient=recipient,
+            source=source,
+            event_id=event.event_id,
+            fingerprint=_fingerprint(event),
+            disposition="retained",
+            stored_event=stored,
+        )
+
+    def target_without_board_activity(self, leaves):
+        replace = {
+            ("evennia_notices", "0005_backfill_board_post_activity"): (
+                "evennia_notices",
+                "0003_topicingress_topicorigin_topicitemreceipt_and_more",
+            ),
+            ("evennia_boards", "0007_alter_subscriptionposthandling_reason"): (
+                "evennia_boards",
+                "0005_copy_web_read_marks",
+            ),
+        }
+        return [replace.get(node, node) for node in leaves]
+
+    def test_backfill_uses_original_topic_viewers_and_retained_evidence(self):
+        account = self.account
+        original_suppressed = self.account2
+        appended = create_account("Backfill appended owner", None, "topic-test-password")
+        original_suppressed.characters.add(self.char1)
+        board = Board.objects.create(name="Legacy grant backfill")
+        subscription = Subscription.objects.create(account=account, board=board)
+        with patch("evennia_boards.notices.post_committed"):
+            primary_post = Post.create_post(board, self.char2, "Retained Topic grant", "")
+            pruned_post = Post.create_post(board, self.char2, "Pruned Topic grant", "")
+
+        board_recipient = Recipient.objects.create(account=account)
+        character_recipient = Recipient.objects.create(character=self.char1)
+        board_events = []
+        topic_fixtures = []
+        for post, should_prune in ((primary_post, False), (pruned_post, True)):
+            post_row = Post.objects.filter(pk=post.pk).values_list(*POST_FIELDS).get()
+            board_event = event_for(subscription, post_row)
+            board_receipt = self.store_receipt(board_recipient, "boards", board_event)
+            board_events.append((post.pk, board_receipt.pk))
+
+            subject = f"evennia_boards.post:{post.pk}:{post.created_at.isoformat()}"
+            outbox = TopicOutbox.objects.create(
+                recipient=character_recipient,
+                occurrence=f"plot-follow-{post.pk}",
+                subject=subject,
+                settled_at=timezone.now(),
+            )
+            claim = TopicItemReceipt.objects.create(
+                recipient=character_recipient,
+                subject=subject,
+            )
+            TopicEvidence.objects.create(
+                outbox=outbox,
+                claim=claim,
+                enrollment_id=post.pk,
+                generation=uuid4(),
+                witness={"viewers": [account.pk, original_suppressed.pk]},
+            )
+            topic_event = NoticeEvent(
+                f"topic-follow-{outbox.pk}",
+                outbox.created_at,
+                payload={"claim": claim.pk, "group": "legacy-board-grant"},
+            )
+            topic_receipt = self.store_receipt(
+                character_recipient,
+                "topics",
+                topic_event,
+                hinted=not should_prune,
+            )
+            claim.delivery = topic_receipt
+            claim.save(update_fields=("delivery",))
+            ViewerSuppression.objects.create(
+                receipt=topic_receipt,
+                account=original_suppressed,
+                reason="ignored",
+            )
+            if should_prune:
+                TopicEvidence.objects.filter(outbox=outbox).delete()
+            topic_fixtures.append((post.pk, board_receipt.pk, topic_receipt.pk, should_prune))
+
+        appended.characters.add(self.char1)
+        executor = MigrationExecutor(connection)
+        latest = executor.loader.graph.leaf_nodes()
+        old = self.target_without_board_activity(latest)
+        try:
+            executor.migrate(old)
+            MigrationExecutor(connection).migrate(latest)
+        finally:
+            MigrationExecutor(connection).migrate(latest)
+
+        primary = BoardPostActivity.objects.get(account=account, post_id=primary_post.pk)
+        self.assertEqual(primary.current_source, "topics")
+        self.assertEqual(
+            primary.deliveries.get(source="boards").receipt_id,
+            dict((post_id, receipt_id) for post_id, receipt_id in board_events)[primary_post.pk],
+        )
+        topic_delivery = primary.deliveries.get(
+            source="topics", state=BoardPostDelivery.State.ACTIVE
+        )
+        self.assertEqual(topic_delivery.account_id, account.pk)
+        self.assertEqual(
+            topic_delivery.receipt_id,
+            next(row[2] for row in topic_fixtures if row[0] == primary_post.pk),
+        )
+        self.assertFalse(
+            BoardPostActivity.objects.filter(
+                account=original_suppressed, post_id=primary_post.pk
+            ).exists()
+        )
+        self.assertFalse(
+            BoardPostActivity.objects.filter(account=appended, post_id=primary_post.pk).exists()
+        )
+
+        pruned = BoardPostActivity.objects.get(account=account, post_id=pruned_post.pk)
+        self.assertEqual(pruned.current_source, "boards")
+        self.assertFalse(pruned.deliveries.filter(source="topics").exists())
+        self.assertTrue(pruned.deliveries.filter(source="boards", state="active").exists())
+        self.assertEqual(
+            set(
+                DeliveryReceipt.objects.filter(pk__in=[row[1] for row in board_events]).values_list(
+                    "pk", flat=True
+                )
+            ),
+            {row[1] for row in board_events},
+        )

@@ -676,6 +676,8 @@ IC_REGION_MEMBERSHIPS = {
     "stair": ("commons", ()),
 }
 
+TOPIC_DEMO_BOARD_NAME = "Example Topics Board"
+
 BOARDS = (
     {
         "slug": "general",

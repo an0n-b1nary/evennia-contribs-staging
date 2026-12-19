@@ -21,7 +21,7 @@ from .following import (
     stop_following as stop_following_action,
 )
 from .forms import PreferenceForm
-from .services import UnknownPreference, mutate, project, set_preference
+from .services import UnknownPreference, mutate, project, set_preference, summarize
 
 
 def _page(request, template, **context):
@@ -36,6 +36,7 @@ def inbox(request, history=False):
     page = project(context, "history" if history else "unread", cursor=cursor)
     notices = page if history else [item for item in page if not item.outstanding]
     pending = [] if history else [item for item in page if item.outstanding]
+    unread_count, decision_count = (0, 0) if history else summarize(context)
     return _page(
         request,
         "list",
@@ -44,6 +45,8 @@ def inbox(request, history=False):
         next_cursor=getattr(page, "next_cursor", None),
         history=history,
         selected_character=context.character,
+        unread_count=unread_count,
+        decision_count=decision_count,
     )
 
 

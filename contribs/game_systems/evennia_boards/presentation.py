@@ -16,6 +16,7 @@ change presentation.
 
 from dataclasses import dataclass
 
+from django.apps import apps
 from django.db import transaction
 from django.db.models import F, Max
 from evennia.accounts.models import AccountDB
@@ -99,6 +100,115 @@ def _raise_marks(account_id, marks):
         ).update(post_number=number)
 
 
+def _resolve_notice_activity(
+    account,
+    *,
+    post_ids=(),
+    board_ids=(),
+    using=None,
+    reconcile=True,
+    recipients_locked=False,
+):
+    """Resolve only claimed alert posts B's shared read predicate considers read."""
+    if not account or not account.pk or not apps.is_installed("evennia_notices"):
+        return 0
+    from evennia_notices.board_activity import (
+        activity_post_ids,
+        lock_account_recipients,
+        reconcile_legacy_account,
+        resolve_read,
+        storage_ready,
+    )
+
+    using = using or account._state.db or "default"
+    if not storage_ready(using):
+        return 0
+    if reconcile:
+        reconcile_legacy_account(account, using=using)
+        recipients_locked = True
+    if not recipients_locked:
+        lock_account_recipients(account, using=using)
+    candidates = activity_post_ids(account.pk, board_ids=board_ids, post_ids=post_ids, using=using)
+    if not candidates:
+        return 0
+    from evennia_boards.models import Post, PostReadReceipt
+
+    rows = list(
+        Post.objects.using(using)
+        .filter(pk__in=candidates)
+        .select_related("author", "board", "parent_post", "parent_post__author")
+        .order_by("pk")
+    )
+    if not rows:
+        return 0
+    context = PolicyContext(account)
+    unread = unread_posts(
+        account,
+        rows,
+        context=context,
+        persist_hidden=False,
+        account_locked=True,
+    )
+    unread_ids = {row.pk for row in unread}
+    hidden_ids = set(context.hidden_ids).intersection(candidates)
+    if hidden_ids:
+        PostReadReceipt.objects.using(using).bulk_create(
+            [
+                PostReadReceipt(
+                    account_id=account.pk,
+                    post_id=post_id,
+                    reason=PostReadReceipt.Reason.IGNORED,
+                )
+                for post_id in hidden_ids
+            ],
+            ignore_conflicts=True,
+        )
+        PostReadReceipt.objects.using(using).filter(
+            account_id=account.pk,
+            post_id__in=hidden_ids,
+            reason=PostReadReceipt.Reason.OPENED,
+        ).update(reason=PostReadReceipt.Reason.IGNORED)
+    resolved = [row for row in rows if row.pk not in unread_ids]
+    if not resolved:
+        return 0
+    count = resolve_read(
+        account,
+        [(row.pk, row.created_at) for row in resolved],
+        using=using,
+        recipients_locked=True,
+    )
+    from evennia_boards.models import (
+        Subscription,
+        SubscriptionPostHandling,
+        subscription_post_handling_ready,
+    )
+
+    boards = {row.board_id for row in resolved}
+    subscriptions = list(
+        Subscription.objects.using(using)
+        .filter(account_id=account.pk, board_id__in=boards)
+        .values_list("pk", "board_id")
+    )
+    ids_by_board = {}
+    for row in resolved:
+        ids_by_board.setdefault(row.board_id, []).append(row)
+    if subscription_post_handling_ready(using):
+        SubscriptionPostHandling.objects.using(using).bulk_create(
+            [
+                SubscriptionPostHandling(
+                    subscription_id=subscription_id,
+                    post_id=row.pk,
+                    post_created_at=row.created_at,
+                    reason=SubscriptionPostHandling.Reason.READ,
+                )
+                for subscription_id, board_id in subscriptions
+                for row in ids_by_board.get(board_id, ())
+            ],
+            ignore_conflicts=True,
+        )
+    return count
+
+
 def _save_receipts(account, post_ids, *, reason=None, account_locked=False):
     """Idempotently persist read receipts for an account.
 
@@ -118,25 +228,26 @@ def _save_receipts(account, post_ids, *, reason=None, account_locked=False):
         posts = list(
             Post.all_objects.filter(pk__in=ids).values_list("pk", "board_id", "post_number")
         )
+        resolution_ids = {post_id for post_id, _, _ in posts}
         if reason == PostReadReceipt.Reason.OPENED:
             marks = read_marks(account, {board_id for _, board_id, _ in posts})
             posts = [row for row in posts if row[2] > marks.get(row[1], 0)]
         existing_ids = {post_id for post_id, _, _ in posts}
-        if not existing_ids:
-            return
-        PostReadReceipt.objects.bulk_create(
-            [
-                PostReadReceipt(account_id=account.pk, post_id=post_id, reason=reason)
-                for post_id in existing_ids
-            ],
-            ignore_conflicts=True,
-        )
-        if reason == PostReadReceipt.Reason.IGNORED:
-            PostReadReceipt.objects.filter(
-                account_id=account.pk,
-                post_id__in=existing_ids,
-                reason=PostReadReceipt.Reason.OPENED,
-            ).update(reason=PostReadReceipt.Reason.IGNORED)
+        if existing_ids:
+            PostReadReceipt.objects.bulk_create(
+                [
+                    PostReadReceipt(account_id=account.pk, post_id=post_id, reason=reason)
+                    for post_id in existing_ids
+                ],
+                ignore_conflicts=True,
+            )
+            if reason == PostReadReceipt.Reason.IGNORED:
+                PostReadReceipt.objects.filter(
+                    account_id=account.pk,
+                    post_id__in=existing_ids,
+                    reason=PostReadReceipt.Reason.OPENED,
+                ).update(reason=PostReadReceipt.Reason.IGNORED)
+        _resolve_notice_activity(account, post_ids=resolution_ids)
 
     if account_locked:
         save()
@@ -183,6 +294,7 @@ def commit_rendered_state(
         locked_account = _lock_account(account)
         if board_id is not None and high_water is not None:
             _raise_marks(locked_account.pk, {board_id: high_water})
+            _resolve_notice_activity(locked_account, board_ids={board_id})
         _save_receipts(locked_account, placeholders, account_locked=True)
         _save_receipts(
             locked_account, opened, reason=PostReadReceipt.Reason.OPENED, account_locked=True
@@ -213,6 +325,7 @@ def catch_up(account, board_ids):
             .values_list("board_id", "top")
         )
         _raise_marks(locked_account.pk, tops)
+        _resolve_notice_activity(locked_account, board_ids=ids)
     return tops
 
 

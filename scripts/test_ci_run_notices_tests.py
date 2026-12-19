@@ -61,8 +61,64 @@ class NoticeRunnerTests(unittest.TestCase):
                     self.assertEqual(runner.main([str(game), "--topics-profile", profile]), 0)
                 self.assertEqual(
                     run.call_args.args[1],
-                    [f"{runner.TOPICS_TEST}.{test}", partial_label],
+                    [
+                        f"{runner.TOPICS_TEST}.{test}",
+                        *(
+                            f"{runner.TOPICS_TEST}.{name}"
+                            for name in runner.TOPICS_BOARD_OCCURRENCE_TESTS.get(profile, ())
+                        ),
+                        partial_label,
+                    ],
                 )
+                self.assertTrue(run.call_args.kwargs["reject_skips"])
+
+    def test_board_occurrence_profiles_run_real_provider_arbitration_without_skips(self):
+        selections = {
+            "calendar-boards": [
+                "test_calendar_boards_direct_link_and_post_archive",
+                "test_calendar_linked_post_transfers_board_summary_to_scoped_topic",
+            ],
+            "plots-boards": [
+                "test_plots_board_direct_link",
+                "test_native_plot_winner_does_not_suppress_independent_board_post_alert",
+                "test_topics_winner_transfers_an_unattempted_board_summary_for_linked_post",
+                "test_board_winner_reactivates_the_same_receipt_after_topic_transfer",
+            ],
+        }
+        for profile, expected in selections.items():
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temporary:
+                game = Path(temporary)
+                (game / "server/conf").mkdir(parents=True)
+                (game / "server/conf/settings.py").write_text("")
+                providers, _ = runner.TOPICS_PROFILES[profile]
+                available = {f"evennia_{name}" for name in providers} | {
+                    "evennia_links",
+                    "evennia_notices",
+                    "evennia_boards",
+                }
+                with (
+                    patch.object(
+                        runner,
+                        "find_spec",
+                        side_effect=lambda name, available=available: (
+                            object() if name in available else None
+                        ),
+                    ),
+                    patch.object(
+                        runner.importlib.metadata,
+                        "distribution",
+                        side_effect=runner.importlib.metadata.PackageNotFoundError,
+                    ),
+                    patch.object(runner, "run_suite", return_value=0) as run,
+                ):
+                    self.assertEqual(runner.main([str(game), "--topics-profile", profile]), 0)
+                labels = run.call_args.args[1]
+                expected_labels = [f"{runner.TOPICS_TEST}.{name}" for name in expected]
+                if profile == "calendar-boards":
+                    expected_labels.append(
+                        "evennia_notices.tests.test_following.FollowingPartialTests.test_boards_without_plots"
+                    )
+                self.assertEqual(labels, expected_labels)
                 self.assertTrue(run.call_args.kwargs["reject_skips"])
 
     def test_topics_row_lock_profile_migrates_before_starting_evennia(self):
@@ -209,6 +265,83 @@ class NoticeRunnerTests(unittest.TestCase):
                     self.assertIn(
                         "evennia_social.tests.test_page_notice_concurrency", social_labels
                     )
+
+    def test_breadth_coverage_runs_only_full_host_lore_calendar_moderation(self):
+        full_host = {
+            "evennia_links",
+            "evennia_notices",
+            "evennia_lore",
+            "evennia_calendar",
+            "evennia_moderation",
+            "evennia_boards",
+            "evennia_plots",
+            "evennia_scenes",
+            "evennia_social",
+        }
+        for absent in (None, "evennia_social"):
+            with self.subTest(absent=absent), tempfile.TemporaryDirectory() as temporary:
+                game = Path(temporary)
+                (game / "server/conf").mkdir(parents=True)
+                (game / "server/conf/settings.py").write_text("")
+                available = full_host - ({absent} if absent else set())
+                args = [str(game), "--coverage", "breadth"]
+                if absent:
+                    args.extend(("--absent", absent))
+                with (
+                    patch.object(
+                        runner,
+                        "find_spec",
+                        side_effect=lambda name, available=available: (
+                            object() if name in available else None
+                        ),
+                    ),
+                    patch.object(
+                        runner.importlib.metadata,
+                        "distribution",
+                        side_effect=runner.importlib.metadata.PackageNotFoundError,
+                    ),
+                    patch.object(runner, "run_suite", return_value=0) as run,
+                ):
+                    self.assertEqual(runner.main(args), 0)
+                self.assertEqual(run.call_count, 1)
+                self.assertEqual(
+                    run.call_args.args[1],
+                    ["evennia_lore", "evennia_calendar", "evennia_moderation"],
+                )
+                settings = (game / "server/conf/notices_test_settings.py").read_text()
+                self.assertIn(
+                    "evennia_calendar.integrations.notices.CalendarNoticeSource", settings
+                )
+                self.assertIn("evennia_lore.integrations.notices.LoreNoticeSource", settings)
+                self.assertIn(
+                    "evennia_moderation.integrations.notices.ModerationNoticeSource", settings
+                )
+                self.assertEqual("social-pages" in settings, absent is None)
+                if absent:
+                    self.assertIn("'evennia_social'", settings)
+
+    def test_breadth_coverage_rejects_incomplete_host_without_running_tests(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            game = Path(temporary)
+            (game / "server/conf").mkdir(parents=True)
+            (game / "server/conf/settings.py").write_text("")
+            available = {
+                "evennia_links",
+                "evennia_notices",
+                "evennia_calendar",
+                "evennia_moderation",
+            }
+            with (
+                patch.object(
+                    runner,
+                    "find_spec",
+                    side_effect=lambda name: object() if name in available else None,
+                ),
+                patch.object(runner, "run_suite") as run,
+                self.assertRaises(SystemExit),
+            ):
+                runner.main([str(game), "--coverage", "breadth"])
+            run.assert_not_called()
 
     def test_minimal_lore_collects_only_core_without_web_partners(self):
         with tempfile.TemporaryDirectory() as temporary:

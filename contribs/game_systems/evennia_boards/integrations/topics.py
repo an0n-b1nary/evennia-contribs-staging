@@ -2,7 +2,7 @@
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
 """Topic-linked Board post projection with the viewer's actual account."""
 
-from evennia_boards.models import Post
+from evennia_boards.models import Board, Post
 from evennia_boards.presentation import PolicyContext
 from evennia_links.notices import NoticeAction, RenderedNotice
 from evennia_links.topic_writers import guard_save
@@ -17,7 +17,31 @@ def render(sender, instance, context, **kwargs):
     ]
     if post is None or post.is_placeholder:
         return None
-    return RenderedNotice(post.title, (NoticeAction("Read board", command="+bb"),))
+    board_name = post.board.name
+    if (
+        any(character.isdigit() for character in board_name)
+        or "/" in board_name
+        or "\\" in board_name
+        or board_name != board_name.strip()
+    ):
+        board_ids = list(Board.objects.order_by("order", "name").values_list("pk", flat=True))
+        try:
+            board_selector = str(board_ids.index(post.board_id) + 1)
+        except ValueError:
+            board_selector = board_name
+    else:
+        board_selector = board_name
+    return RenderedNotice(
+        post.title,
+        (
+            NoticeAction(
+                "Read board",
+                command=f"+bb {board_selector}/{post.post_number}",
+                route_name="evennia_boards:post-detail",
+                route_args=(post.board_id, post.pk),
+            ),
+        ),
+    )
 
 
 def post_paths(using, ids):

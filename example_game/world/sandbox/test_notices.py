@@ -51,9 +51,11 @@ class NoticeSeams(EvenniaTest):
         self.assertIn("1 new link", items[0].text)
 
     def test_topic_demo_renders_only_for_selected_character(self):
+        from evennia_links.notices import NoticeContext
         from evennia_lore.models import LoreEntry
         from evennia_notices import views
-        from evennia_notices.models import TopicFollow
+        from evennia_notices.models import BoardPostActivity, BoardPostDelivery, TopicFollow
+        from evennia_notices.services import project
         from world.sandbox.notices_seed import emit_topic_demo
 
         request = RequestFactory().get("/notices/")
@@ -67,7 +69,27 @@ class NoticeSeams(EvenniaTest):
             list(TopicFollow.objects.values_list("character_id", flat=True)), [self.char1.pk]
         )
         self.assertContains(views.inbox(request).render(), "Example Coast Gazette")
+        self.assertContains(views.inbox(request).render(), "Example Coast linked post")
         self.assertContains(views.preferences(request).render(), ">Topics<")
+        activity = BoardPostActivity.objects.get(
+            account=self.account,
+            post_id__in=BoardPostDelivery.objects.filter(
+                account=self.account, source="topics", state="active"
+            ).values("activity__post_id"),
+        )
+        self.assertEqual(activity.current_source, "topics")
+        self.assertEqual(
+            BoardPostDelivery.objects.filter(
+                activity=activity, source="topics", state="active"
+            ).count(),
+            1,
+        )
+        self.assertTrue(
+            any(
+                "Example Coast linked post" in item.text
+                for item in project(NoticeContext(self.account, self.char1), source="topics")
+            )
+        )
         request.user = self.account2
         request.session["puppet"] = self.char2.pk
         self.assertNotContains(views.inbox(request).render(), "Example Coast Gazette")
@@ -229,7 +251,7 @@ class BoardNoticeSeam(EvenniaTest):
         self.assertTrue(Subscription.objects.filter(pk=subscription.pk).exists())
         self.assertFalse(PostReadReceipt.objects.filter(reason="ignored").exists())
 
-    def test_in_game_reading_matches_web_unread_and_keeps_inbox_alert(self):
+    def test_in_game_reading_resolves_inbox_coverage_without_changing_checkpoints(self):
         from evennia_boards.models import Board, Post, Subscription
         from evennia_boards.views import BoardListView
         from evennia_links.notices import NoticeContext
@@ -264,6 +286,8 @@ class BoardNoticeSeam(EvenniaTest):
 
         alerts, fields = inbox(), checkpoints()
         self.assertTrue(alerts)
+        post_ids = set(alerts[0][1])
+        self.assertEqual(len(post_ids), 2)
         self.assertEqual(web_unread(), 2)
         with patch.object(self.char1, "msg") as msg:
             self.char1.execute_cmd("+bb/new")
@@ -272,11 +296,18 @@ class BoardNoticeSeam(EvenniaTest):
         self.assertNotIn("second body", output)
         self.assertIn("1 unread post remains", output)
         self.assertEqual(web_unread(), 1)
+        remaining = inbox()
+        self.assertEqual(len(remaining), 1)
+        self.assertEqual(len(remaining[0][1]), 1)
         with patch.object(self.char1, "msg"):
             self.char1.execute_cmd("+bb/catchup")
         self.assertEqual(web_unread(), 0)
-        self.assertEqual(inbox(), alerts)
+        self.assertEqual(inbox(), [])
         self.assertEqual(checkpoints(), fields)
+        history = project(NoticeContext(self.account), status="history")
+        self.assertEqual(
+            {event.payload["post"] for row in history for event in row.events}, post_ids
+        )
 
     @override_settings(NOTICES_ROUTINE_LIMIT=1)
     def test_real_social_policy_keeps_an_independent_compacted_witness(self):

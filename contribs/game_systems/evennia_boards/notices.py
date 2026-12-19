@@ -15,7 +15,14 @@ from evennia.accounts.models import AccountDB
 from evennia.objects.models import ObjectDB
 
 from evennia_boards.integrations.notices import POST_FIELDS, SOURCE, event_for, own_character_ids
-from evennia_boards.models import Post, PostReadReceipt, StandaloneNoticeClaim, Subscription
+from evennia_boards.models import (
+    Post,
+    PostReadReceipt,
+    StandaloneNoticeClaim,
+    Subscription,
+    SubscriptionPostHandling,
+    subscription_post_handling_ready,
+)
 from evennia_links.guests import is_guest
 from evennia_links.ignoring import notice_ignore_status
 from evennia_links.notices import NoticeContext, RouteResult, notify, source_registry, transfer
@@ -80,10 +87,14 @@ def _scope_filter(scope, *, floor=0):
 
 
 def _checkpoint(subscription, upper, *, acknowledged):
-    fields = {"discovery_post_id": upper}
+    fields = {"discovery_post_id": max(subscription.discovery_post_id or 0, upper)}
     if acknowledged:
         fields["last_notified_at"] = timezone.now()
     Subscription.objects.using(subscription._state.db).filter(pk=subscription.pk).update(**fields)
+    subscription.discovery_post_id = fields["discovery_post_id"]
+    if acknowledged:
+        subscription.last_notified_at = fields["last_notified_at"]
+    _cleanup_handled_markers(subscription)
 
 
 class _StrictPolicy:
@@ -95,12 +106,20 @@ class _StrictPolicy:
 
     def load(self, rows):
         ids = {row[2] for row in rows if row[2] is not None and row[2] not in self.statuses}
-        for author_id, actor in ObjectDB.objects.using(self.account._state.db).in_bulk(ids).items():
-            self.statuses[author_id] = notice_ignore_status(
-                self.account, actor, policy_cache=self.cache
-            )
-        for author_id in ids - self.statuses.keys():
-            self.statuses[author_id] = "suppress"
+        using = self.account._state.db
+        for author_id in sorted(ids):
+            try:
+                with transaction.atomic(using=using):
+                    actor = ObjectDB.objects.using(using).filter(pk=author_id).first()
+                    self.statuses[author_id] = (
+                        notice_ignore_status(self.account, actor, policy_cache=self.cache)
+                        if actor
+                        else "suppress"
+                    )
+            except Exception:
+                # An unavailable author policy is a per-post retry gap. Keep
+                # scanning independent witnesses in the same source range.
+                self.statuses[author_id] = "defer"
 
     def status(self, row):
         if row[2] in self.own:
@@ -132,19 +151,204 @@ def _disposition(result, account):
 
 
 def _eligible_posts(account, subscription, scope, *, floor):
-    # Only this account's ignore receipts keep a post out of Inbox discovery.
-    # Read marks and opened receipts never do (reading leaves alerts alone).
-    # An Exists subquery binds both conditions to one receipt row; a
-    # multi-valued exclude() would not.
+    # Only this account's ignore receipts filter the discovery query directly.
+    # Exact source-handled markers are excluded separately; read marks and
+    # opened receipts are checked by the shared unread predicate per witness.
+    # An Exists subquery binds the ignored reason to one receipt row, avoiding
+    # a multi-valued exclude().
     db = subscription._state.db
     ignored = PostReadReceipt.objects.using(db).filter(
         account_id=account.pk, post_id=OuterRef("pk"), reason=PostReadReceipt.Reason.IGNORED
     )
-    return (
+    posts = (
         Post.objects.using(db)
         .filter(_scope_filter(scope, floor=floor), board_id=subscription.board_id)
         .exclude(Exists(ignored))
     )
+    if subscription_post_handling_ready(db):
+        posts = posts.exclude(
+            Exists(
+                SubscriptionPostHandling.objects.using(db).filter(
+                    subscription_id=subscription.pk,
+                    post_id=OuterRef("pk"),
+                    post_created_at=OuterRef("created_at"),
+                )
+            )
+        )
+    return posts
+
+
+def record_handled(subscription, post, reason):
+    """Persist a source-owned, generation-scoped terminal decision."""
+    post_id, _, _, _, created_at = post
+    if not subscription_post_handling_ready(subscription._state.db):
+        return
+    if reason not in SubscriptionPostHandling.Reason.values:
+        raise ValueError("Unknown subscription post handling reason")
+    SubscriptionPostHandling.objects.using(subscription._state.db).get_or_create(
+        subscription_id=subscription.pk,
+        post_id=post_id,
+        post_created_at=created_at,
+        defaults={"reason": reason},
+    )
+
+
+def _without_handled(subscription, posts):
+    """Exclude exact posts already settled for this subscription generation."""
+    db = subscription._state.db
+    if not subscription_post_handling_ready(db):
+        return posts
+    handled = SubscriptionPostHandling.objects.using(db).filter(
+        subscription_id=subscription.pk,
+        post_id=OuterRef("pk"),
+        post_created_at=OuterRef("created_at"),
+    )
+    return posts.exclude(Exists(handled))
+
+
+def _cleanup_handled_markers(subscription):
+    """Prune markers only after every legacy and frozen reader moved past them."""
+    if subscription.discovery_post_id is None or subscription.last_notified_at is None:
+        return 0
+    db = subscription._state.db
+    if not subscription_post_handling_ready(db):
+        return 0
+    rows = list(
+        SubscriptionPostHandling.objects.using(db)
+        .filter(
+            subscription_id=subscription.pk,
+            post_id__lte=subscription.discovery_post_id,
+            post_created_at__lte=subscription.last_notified_at,
+        )
+        .values_list("pk", "post_id", "post_created_at")
+    )
+    if not rows:
+        return 0
+    active_ranges = list(
+        StandaloneNoticeClaim.objects.using(db)
+        .filter(
+            account_id=subscription.account_id,
+            status__in=(Status.PENDING, Status.ATTEMPTING, Status.UNCERTAIN),
+        )
+        .values_list("ranges", flat=True)
+    )
+    key = str(subscription.pk)
+    keep = set()
+    for claim_ranges in active_ranges:
+        scope = claim_ranges.get(key)
+        if not scope:
+            continue
+        lower, upper, cutoff = scope
+        for marker_id, post_id, created_at in rows:
+            if post_id <= max(lower, subscription.inbox_start_post_id or 0) or post_id > upper:
+                continue
+            if cutoff and created_at.isoformat() <= cutoff:
+                continue
+            keep.add(marker_id)
+    remove = [marker_id for marker_id, _, _ in rows if marker_id not in keep]
+    return SubscriptionPostHandling.objects.using(db).filter(pk__in=remove).delete()[0]
+
+
+def eligible_subscription_event_locked(
+    account,
+    post,
+    *,
+    subscription_id=None,
+    subscription_created_at=None,
+):
+    """Return the exact live Boards contender for one post, if currently eligible.
+
+    The optional generation snapshot lets arbitration recheck a contender
+    after the discovery cursor has moved. It never admits a later
+    subscription generation or skips current policy/read checks.
+    """
+    if not _inbox_enabled():
+        return None
+    from evennia_notices.services import effective_mode
+
+    if effective_mode(account, SOURCE) == "off":
+        return None
+    using = account._state.db
+    if len(post) != len(POST_FIELDS):
+        return None
+    post_id, board_id, _, _, created_at = post
+    current = Post.objects.using(using).filter(pk=post_id).first()
+    if current is None or current.created_at != created_at or current.board_id != board_id:
+        return None
+    subscription = _subscriptions(account.pk, using).filter(board_id=board_id).first()
+    if subscription is None:
+        return None
+    if subscription_id is not None and (
+        subscription.pk != subscription_id
+        or (
+            subscription_created_at is not None
+            and subscription.created_at != subscription_created_at
+        )
+    ):
+        return None
+    floor = subscription.inbox_start_post_id or 0
+    if post_id <= floor:
+        return None
+
+    # A fresh candidate belongs to the current cursor or to a still-frozen
+    # source range. A previously captured generation remains valid after the
+    # cursor moves, subject to the exact live subscription check above.
+    in_scope = False
+    if subscription_id is not None:
+        in_scope = True
+    else:
+        scope = _scope(subscription, inbox=True)
+        in_scope = (
+            Post.objects.using(using).filter(_scope_filter(scope, floor=floor), pk=post_id).exists()
+        )
+        if not in_scope:
+            key = str(subscription.pk)
+            for ranges in (
+                StandaloneNoticeClaim.objects.using(using)
+                .filter(
+                    account_id=account.pk,
+                    status__in=(Status.PENDING, Status.ATTEMPTING, Status.UNCERTAIN),
+                )
+                .values_list("ranges", flat=True)
+            ):
+                pending = ranges.get(key)
+                if (
+                    pending
+                    and Post.objects.using(using)
+                    .filter(_scope_filter(pending, floor=floor), pk=post_id)
+                    .exists()
+                ):
+                    in_scope = True
+                    break
+    if not in_scope:
+        return None
+
+    event = event_for(subscription, post)
+    if event is None:
+        return None
+    policy = _StrictPolicy(account)
+    try:
+        with transaction.atomic(using=using):
+            policy.load([post])
+    except Exception as exc:
+        raise RetryDiscovery("Boards notice policy is unavailable") from exc
+    status = policy.status(post)
+    if status == "defer":
+        raise RetryDiscovery("Boards notice policy is unavailable")
+    if status != "allow":
+        return None
+    from evennia_boards.presentation import PolicyContext, unread_posts
+
+    row = current
+    if not unread_posts(
+        account,
+        [row],
+        context=PolicyContext(account),
+        persist_hidden=False,
+        account_locked=True,
+    ):
+        return None
+    return subscription, event
 
 
 def _witnesses(subscription, posts, *, policy=None):
@@ -166,32 +370,134 @@ def _witnesses(subscription, posts, *, policy=None):
 
 def _route_witness(account, subscription, scopes, *, policy, off, fresh_post, nowait=False):
     floor = max(subscription.inbox_start_post_id or 0, subscription.inbox_witness_post_id or 0)
+    using = subscription._state.db
+    latest_witness = None
+    unresolved = False
+    visited = set()
     for scope in sorted(scopes, key=lambda scope: scope[1], reverse=True):
         posts = _eligible_posts(account, subscription, scope, floor=floor)
-        for row, event in _witnesses(subscription, posts, policy=None if off else policy):
-            witness = (
-                posts.select_for_update(nowait=nowait)
-                .filter(pk=row[0])
-                .order_by()
-                .values_list(*POST_FIELDS)
-                .first()
-            )
-            if witness != row:
-                continue
-            args = {"source": SOURCE, "event": event, "fallback": _fallback}
-            result = (
-                notify(account, **args)
-                if fresh_post == row[0]
-                else transfer(account, transfer_id=f"transfer-{event.event_id}", **args)
-            )
-            status = _disposition(result, account)
-            if status == "retained":
-                return row[0]
-            if status != "suppressed":
-                raise RetryDiscovery("Boards notice was not acknowledged")
-            if off:
-                return None
-    return None
+        for page in _pages(posts):
+            for row in page:
+                post_id = row[0]
+                if post_id in visited:
+                    continue
+                visited.add(post_id)
+                event = event_for(subscription, row)
+                if event is None:
+                    record_handled(subscription, row, SubscriptionPostHandling.Reason.SUPPRESSED)
+                    continue
+                if not off:
+                    try:
+                        policy.load([row])
+                    except Exception:
+                        unresolved = True
+                        continue
+                    status = policy.status(row)
+                    if status == "defer":
+                        unresolved = True
+                        continue
+                    if status != "allow":
+                        record_handled(
+                            subscription, row, SubscriptionPostHandling.Reason.SUPPRESSED
+                        )
+                        continue
+                from evennia_boards.presentation import PolicyContext, unread_posts
+
+                read_context = PolicyContext(account)
+                current = Post.objects.using(using).filter(pk=post_id).first()
+                if current is None:
+                    continue
+                unread = unread_posts(
+                    account,
+                    [current],
+                    context=read_context,
+                    persist_hidden=False,
+                    account_locked=True,
+                )
+                if not unread:
+                    if post_id in read_context.hidden_ids:
+                        read_context.persist_hidden(account_locked=True)
+                    record_handled(subscription, row, SubscriptionPostHandling.Reason.READ)
+                    from evennia_boards.presentation import _resolve_notice_activity
+
+                    _resolve_notice_activity(
+                        account,
+                        post_ids={post_id},
+                        using=using,
+                        reconcile=False,
+                        recipients_locked=True,
+                    )
+                    continue
+
+                if off:
+                    record_handled(subscription, row, SubscriptionPostHandling.Reason.OFF)
+                    continue
+
+                try:
+                    with transaction.atomic(using=using):
+                        witness = (
+                            posts.select_for_update(nowait=nowait)
+                            .filter(pk=post_id)
+                            .order_by()
+                            .values_list(*POST_FIELDS)
+                            .first()
+                        )
+                        if witness != row:
+                            unresolved = True
+                            continue
+                        result = None
+                        if not off and apps.is_installed("evennia_notices"):
+                            try:
+                                from evennia_notices.board_activity import route_board_post
+
+                                result = route_board_post(
+                                    account,
+                                    subscription,
+                                    witness,
+                                    event,
+                                    fresh=fresh_post == post_id,
+                                    using=using,
+                                )
+                            except (ImportError, LookupError):
+                                result = None
+                        if result is None:
+                            args = {"source": SOURCE, "event": event, "fallback": _fallback}
+                            result = (
+                                notify(account, **args)
+                                if fresh_post == post_id
+                                else transfer(
+                                    account,
+                                    transfer_id=f"transfer-{event.event_id}",
+                                    **args,
+                                )
+                            )
+                        status = (
+                            result.status
+                            if result.status == "settled"
+                            else _disposition(result, account)
+                        )
+                        if status in {"retained", "settled"}:
+                            latest_witness = max(latest_witness or 0, post_id)
+                        elif status == "suppressed":
+                            # This exact Boards source identity was consumed;
+                            # it does not suppress another source's receipt.
+                            record_handled(
+                                subscription,
+                                witness,
+                                SubscriptionPostHandling.Reason.SUPPRESSED,
+                            )
+                            continue
+                        else:
+                            unresolved = True
+                except (RetryDiscovery, OperationalError):
+                    unresolved = True
+                    continue
+                except Exception:
+                    logger.warning("Boards post route deferred for post %s", post_id, exc_info=True)
+                    unresolved = True
+                    continue
+
+    return latest_witness, unresolved
 
 
 def _prepare_locked(account, *, board_id=None, fresh_post=None, nowait=False):
@@ -207,11 +513,12 @@ def _prepare_locked(account, *, board_id=None, fresh_post=None, nowait=False):
     if board_id is not None:
         subscriptions = subscriptions.filter(board_id=board_id)
     handled = set()
+    unresolved_keys = set()
     for subscription in subscriptions.iterator(chunk_size=BATCH):
         current = _scope(subscription, ceiling=fresh_post, inbox=True)
         key = str(subscription.pk)
         older = [claim.ranges[key] for claim in pending if key in claim.ranges]
-        witness = _route_witness(
+        witness, unresolved = _route_witness(
             account,
             subscription,
             [current, *older],
@@ -220,9 +527,20 @@ def _prepare_locked(account, *, board_id=None, fresh_post=None, nowait=False):
             fresh_post=fresh_post,
             nowait=nowait,
         )
+        if unresolved:
+            unresolved_keys.add(key)
+            if not any(claim.ranges.get(key) == current for claim in pending):
+                StandaloneNoticeClaim.objects.using(using).create(
+                    account=account,
+                    ranges={key: current},
+                )
+            continue
         if witness is not None:
             Subscription.objects.using(using).filter(pk=subscription.pk).update(
-                inbox_witness_post_id=witness
+                inbox_witness_post_id=max(subscription.inbox_witness_post_id or 0, witness)
+            )
+            subscription.inbox_witness_post_id = max(
+                subscription.inbox_witness_post_id or 0, witness
             )
         if older or current[1] != subscription.discovery_post_id:
             _checkpoint(subscription, current[1], acknowledged=True)
@@ -231,8 +549,14 @@ def _prepare_locked(account, *, board_id=None, fresh_post=None, nowait=False):
     # A live post can cover its own board's pending scopes. A full preparation
     # also seals scopes whose subscription generation has since disappeared.
     for claim in pending:
-        remaining = {key: scope for key, scope in claim.ranges.items() if key not in handled}
-        if not remaining or board_id is None:
+        remaining = {
+            key: scope
+            for key, scope in claim.ranges.items()
+            if key not in handled or key in unresolved_keys
+        }
+        if board_id is None:
+            remaining = {key: scope for key, scope in remaining.items() if key in unresolved_keys}
+        if not remaining:
             _set_status(claim, Status.TRANSFERRED)
         elif len(remaining) != len(claim.ranges):
             # Keep the immutable original claim intact and stage only its
@@ -263,6 +587,12 @@ def prepare_account(account_id, *, board_id=None, fresh_post=None, using=None):
         with transaction.atomic(using=using):
             account = _account_lock(account_id, using)
             if not is_guest(account):
+                try:
+                    from evennia_notices.board_activity import reconcile_legacy_account
+                except (ImportError, LookupError):
+                    pass
+                else:
+                    reconcile_legacy_account(account, using=using)
                 _prepare_locked(
                     account,
                     board_id=board_id,
@@ -301,10 +631,11 @@ def _set_status(claim, status):
 def _legacy_count(account, subscription, scope, policy, *, persist_hidden):
     from evennia_boards.presentation import unread_post_count
 
-    posts = (
+    posts = _without_handled(
+        subscription,
         Post.objects.filter(_scope_filter(scope), board_id=subscription.board_id)
         .select_related("author", "board", "parent_post", "parent_post__author")
-        .order_by("pk")
+        .order_by("pk"),
     )
     return unread_post_count(
         account, posts, context=policy, persist_hidden=persist_hidden, account_locked=persist_hidden

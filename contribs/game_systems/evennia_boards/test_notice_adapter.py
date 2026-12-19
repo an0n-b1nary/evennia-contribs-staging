@@ -19,6 +19,7 @@ from evennia_boards.models import (
     PostReadReceipt,
     StandaloneNoticeClaim,
     Subscription,
+    subscription_post_handling_ready,
 )
 from evennia_boards.notice_test_helpers import connected_session
 from evennia_boards.notices import notify_login, post_committed, prepare_account
@@ -57,6 +58,12 @@ class BoardsActivityTests(EvenniaTest):
         from evennia_notices.services import project
 
         return project(self.context)
+
+    def alerts_for_history(self):
+        """Read retained source history for this account."""
+        from evennia_notices.services import project
+
+        return project(self.context, status="history")
 
     def test_new_activity_replaces_only_its_board_alert(self):
         from evennia_notices.services import mutate
@@ -137,31 +144,82 @@ class BoardsActivityTests(EvenniaTest):
         [entry] = project_for(self.account2)
         self.assertEqual(entry.events[0].payload["post"], own.pk)
 
-    def test_opened_receipts_and_marks_do_not_suppress_inbox_witness(self):
+    def test_reads_before_discovery_do_not_create_board_inbox_alerts(self):
         opened = self.post(live=False)
         commit_rendered_state(self.account, opened_ids=[opened.pk])
         catch_up(self.account, [self.board.pk])
         prepare_account(self.account.pk)
-        self.assertEqual([row.events[0].payload["post"] for row in self.alerts()], [opened.pk])
+        self.assertFalse(self.alerts())
         ignored = self.post(live=False)
         PostReadReceipt.objects.create(account=self.account, post=ignored, reason="ignored")
         prepare_account(self.account.pk)
-        self.assertEqual([row.events[0].payload["post"] for row in self.alerts()], [opened.pk])
+        self.assertFalse(self.alerts())
 
     def test_other_accounts_ignore_receipt_does_not_hide_my_witness(self):
         post = self.post(live=False)
-        commit_rendered_state(self.account, opened_ids=[post.pk])
         PostReadReceipt.objects.create(account=self.account2, post=post, reason="ignored")
         prepare_account(self.account.pk)
         self.assertEqual([row.events[0].payload["post"] for row in self.alerts()], [post.pk])
 
-    def test_reading_leaves_inbox_alert_and_checkpoints(self):
+    def test_handled_marker_waits_for_timestamp_readers_and_unrelated_frozen_ranges(self):
+        from evennia_boards.models import StandaloneNoticeClaim, SubscriptionPostHandling
+        from evennia_boards.notices import _cleanup_handled_markers, _legacy_activity
+
+        now = timezone.now()
+        older = self.post(live=False)
+        handled = self.post(live=False)
+        Post.objects.filter(pk=older.pk).update(created_at=now - timedelta(minutes=2))
+        Post.objects.filter(pk=handled.pk).update(created_at=now - timedelta(minutes=1))
+        older.refresh_from_db()
+        handled.refresh_from_db()
+        SubscriptionPostHandling.objects.create(
+            subscription=self.subscription,
+            post_id=handled.pk,
+            post_created_at=handled.created_at,
+            reason=SubscriptionPostHandling.Reason.TOPICS,
+        )
+        old_timestamp = now - timedelta(minutes=3)
+        Subscription.objects.filter(pk=self.subscription.pk).update(
+            discovery_post_id=handled.pk,
+            last_notified_at=old_timestamp,
+        )
+        self.subscription.refresh_from_db()
+        StandaloneNoticeClaim.objects.create(
+            account=self.account,
+            ranges={str(self.subscription.pk): [0, older.pk, None]},
+        )
+
+        self.assertEqual(self.subscription.unread_count(), 1)
+        self.assertEqual(_cleanup_handled_markers(self.subscription), 0)
+        self.assertTrue(
+            SubscriptionPostHandling.objects.filter(
+                subscription=self.subscription, post_id=handled.pk
+            ).exists()
+        )
+        self.assertEqual(
+            _legacy_activity(self.account, {str(self.subscription.pk): [0, older.pk, None]}),
+            [(self.board, 1)],
+        )
+
+        Subscription.objects.filter(pk=self.subscription.pk).update(
+            last_notified_at=handled.created_at
+        )
+        self.subscription.refresh_from_db()
+        self.assertEqual(_cleanup_handled_markers(self.subscription), 1)
+        self.assertFalse(
+            SubscriptionPostHandling.objects.filter(
+                subscription=self.subscription, post_id=handled.pk
+            ).exists()
+        )
+
+    def test_reading_resolves_inbox_alert_without_advancing_checkpoints(self):
         from evennia_boards.commands import CmdBoard
 
         self.post()
         self.post()
         alerts = [(row.notice.public_ref, row.events[0].payload) for row in self.alerts()]
         self.assertTrue(alerts)
+        post_ids = {event.payload["post"] for row in self.alerts() for event in row.events}
         before = Subscription.objects.filter(pk=self.subscription.pk).values().get()
         for switch, args in (("new", ""), ("new", ""), ("catchup", "")):
             command = CmdBoard()
@@ -178,11 +236,107 @@ class BoardsActivityTests(EvenniaTest):
             ),
             {"opened"},
         )
-        self.assertEqual(
-            [(row.notice.public_ref, row.events[0].payload) for row in self.alerts()], alerts
-        )
+        self.assertFalse(self.alerts())
+        [history] = self.alerts_for_history()
+        self.assertEqual({event.payload["post"] for event in history.events}, post_ids)
         after = Subscription.objects.filter(pk=self.subscription.pk).values().get()
         self.assertEqual(after, before)
+        later = self.post()
+        [alert] = self.alerts()
+        self.assertEqual([event.payload["post"] for event in alert.events], [later.pk])
+
+    def test_clearing_alert_preserves_board_unread_state_and_never_replays(self):
+        from evennia_boards.presentation import unread_posts
+        from evennia_notices.models import BoardPostActivity, BoardPostDelivery
+        from evennia_notices.services import mutate
+
+        post = self.post()
+        [alert] = self.alerts()
+        checkpoint = Subscription.objects.get(pk=self.subscription.pk).last_notified_at
+        self.assertTrue(unread_posts(self.account, [post]))
+
+        mutate(self.context, alert.notice.public_ref, "clear")
+
+        self.assertFalse(self.alerts())
+        self.assertTrue(unread_posts(self.account, [post]))
+        self.assertFalse(BoardReadMark.objects.filter(account=self.account).exists())
+        self.assertFalse(PostReadReceipt.objects.filter(account=self.account, post=post).exists())
+        self.assertEqual(
+            Subscription.objects.get(pk=self.subscription.pk).last_notified_at,
+            checkpoint,
+        )
+        post_committed(self.board.pk, post.pk)
+        prepare_account(self.account.pk)
+        self.assertFalse(self.alerts())
+        self.assertEqual(
+            BoardPostActivity.objects.get(account=self.account, post_id=post.pk).state,
+            BoardPostActivity.State.ACKNOWLEDGED,
+        )
+        self.assertEqual(
+            BoardPostDelivery.objects.get(account=self.account, activity__post_id=post.pk).state,
+            BoardPostDelivery.State.ACKNOWLEDGED,
+        )
+        [history] = self.alerts_for_history()
+        self.assertTrue(history.events[0].cleared_at)
+
+    def test_rendered_hidden_placeholder_resolves_its_post_alert(self):
+        from evennia_notices.models import BoardPostActivity
+
+        post = self.post()
+        self.assertEqual(self.alerts()[0].events[0].payload["post"], post.pk)
+        commit_rendered_state(self.account, placeholder_ids={post.pk})
+        self.assertFalse(self.alerts())
+        self.assertEqual(
+            PostReadReceipt.objects.get(account=self.account, post=post).reason,
+            PostReadReceipt.Reason.IGNORED,
+        )
+        self.assertEqual(
+            BoardPostActivity.objects.get(account=self.account, post_id=post.pk).state,
+            BoardPostActivity.State.RESOLVED,
+        )
+
+    def test_per_post_read_resolves_only_that_accounts_covered_constituent(self):
+        from evennia_notices.models import BoardPostActivity, BoardPostDelivery
+
+        Subscription.objects.create(account=self.account2, board=self.board)
+        older = self.post()
+        newer = self.post()
+
+        [account_alert] = self.alerts()
+        self.assertEqual(
+            {event.payload["post"] for event in account_alert.events}, {older.pk, newer.pk}
+        )
+        self.assertEqual(
+            set(
+                BoardPostActivity.objects.filter(account=self.account).values_list(
+                    "post_id", "state"
+                )
+            ),
+            {(older.pk, "active"), (newer.pk, "active")},
+        )
+
+        commit_rendered_state(self.account, opened_ids={newer.pk})
+
+        [account_alert] = self.alerts()
+        self.assertEqual([event.payload["post"] for event in account_alert.events], [older.pk])
+        self.assertEqual(
+            BoardPostActivity.objects.get(account=self.account, post_id=newer.pk).state,
+            BoardPostActivity.State.RESOLVED,
+        )
+        self.assertEqual(
+            BoardPostActivity.objects.get(account=self.account, post_id=older.pk).state,
+            BoardPostActivity.State.ACTIVE,
+        )
+        self.assertEqual(
+            BoardPostDelivery.objects.filter(account=self.account, state="resolved").count(), 1
+        )
+        self.assertEqual(len(project_for(self.account2)[0].events), 2)
+
+        commit_rendered_state(self.account, opened_ids={older.pk})
+
+        self.assertFalse(self.alerts())
+        [history] = self.alerts_for_history()
+        self.assertEqual({event.payload["post"] for event in history.events}, {older.pk, newer.pk})
 
     def test_resubscribe_requires_fresh_inbox_activity(self):
         self.post()
@@ -211,14 +365,23 @@ class BoardsActivityTests(EvenniaTest):
         self.assertEqual(self.alerts()[0].events[0].payload["post"], older.pk)
 
     def test_off_precedes_provider_failure(self):
+        from evennia_boards import notices
+        from evennia_boards.models import SubscriptionPostHandling
         from evennia_notices.models import DeliveryReceipt
         from evennia_notices.services import set_preference
 
         set_preference(self.context, "boards", "off")
-        with patch("evennia_links.ignoring.notice_ignore_status", return_value="defer"):
+        self.assertTrue(notices.subscription_post_handling_ready())
+        with (
+            patch("evennia_links.ignoring.notice_ignore_status", return_value="defer"),
+            patch.object(notices, "record_handled", wraps=notices.record_handled) as handled,
+        ):
             post = self.post(author=self.char2)
+            prepare_account(self.account.pk)
+        self.assertTrue(handled.called, handled.call_args_list)
+        self.assertEqual(handled.call_args_list[0].args[2], SubscriptionPostHandling.Reason.OFF)
         self.assertEqual(self.alerts(), [])
-        self.assertEqual(DeliveryReceipt.objects.get(source="boards").disposition, "suppressed")
+        self.assertFalse(DeliveryReceipt.objects.filter(source="boards").exists())
         set_preference(self.context, "boards", "summary")
         prepare_account(self.account.pk)
         self.assertEqual(self.alerts(), [])
@@ -245,18 +408,32 @@ class BoardsActivityTests(EvenniaTest):
 
     def test_previously_suppressed_duplicate_does_not_consume_older_valid_post(self):
         from evennia_boards.integrations.notices import POST_FIELDS, event_for
+        from evennia_boards.models import SubscriptionPostHandling
         from evennia_links.notices import notify
         from evennia_notices.services import set_preference
 
         first = self.post(live=False)
         second = self.post(live=False)
+        self.assertTrue(subscription_post_handling_ready())
         row = Post.objects.values_list(*POST_FIELDS).get(pk=second.pk)
         set_preference(self.context, "boards", "off")
         result = notify(self.account, source="boards", event=event_for(self.subscription, row))
         self.assertEqual(result.status, "suppressed")
         set_preference(self.context, "boards", "summary")
-        prepare_account(self.account.pk)
+        from evennia_boards import notices
+
+        with patch.object(notices, "record_handled", wraps=notices.record_handled) as handled:
+            prepare_account(self.account.pk)
+        self.assertTrue(handled.called, handled.call_args_list)
         self.assertEqual(self.alerts()[0].events[0].payload["post"], first.pk)
+        self.assertTrue(
+            any(
+                call.args[1][0] == second.pk
+                and call.args[2] == SubscriptionPostHandling.Reason.SUPPRESSED
+                for call in handled.call_args_list
+            ),
+            handled.call_args_list,
+        )
 
     def test_malformed_configured_source_does_not_fall_back(self):
         with (

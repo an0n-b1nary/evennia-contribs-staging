@@ -67,6 +67,28 @@ class BoardNoticeSource:
         """Verify provenance and live subscription ownership; skip the account's own posts."""
         if not authorize_context(NoticeContext(context.account, session=context.session)):
             return {event.event_id: Evaluation("invalid") for event in events}
+        # A positive account grant keeps authorized history visible after the
+        # post is archived or its subscription generation ends.
+        grants = {}
+        from django.apps import apps
+
+        if apps.is_installed("evennia_notices"):
+            try:
+                from evennia_notices.board_activity import storage_ready
+                from evennia_notices.models import BoardPostDelivery
+
+                using = context.account._state.db or "default"
+                if storage_ready(using):
+                    grants = {
+                        row.event_id: row.state
+                        for row in BoardPostDelivery.objects.using(using).filter(
+                            account_id=context.account.pk,
+                            source="boards",
+                            event_id__in=[event.event_id for event in events],
+                        )
+                    }
+            except (ImportError, LookupError):
+                grants = {}
         subscriptions = (
             Subscription.objects.using(context.account._state.db)
             .filter(pk__in=_ids(events, "subscription"), account_id=context.account.pk)
@@ -84,6 +106,9 @@ class BoardNoticeSource:
         outcomes = {}
         for event in events:
             payload = event.payload
+            if event.event_id in grants:
+                outcomes[event.event_id] = Evaluation("visible")
+                continue
             expected = None
             if all(
                 type(payload.get(key)) is int
@@ -108,10 +133,10 @@ class BoardNoticeSource:
         """Show only current public board names or generic Boards navigation."""
         if any(outcome.status != "visible" for outcome in self.evaluate(events, context).values()):
             raise ValueError("Board activity changed before presentation")
-        if len(events) > 1:
+        board_ids = {event.payload.get("board") for event in events}
+        if len(board_ids) != 1 or not all(type(board_id) is int for board_id in board_ids):
             return RenderedNotice("New activity on your subscribed boards.", (_board_action(),))
-        [event] = events
-        board_id = event.payload["board"]
+        board_id = next(iter(board_ids))
         name = (
             Board.objects.using(context.account._state.db)
             .values_list("name", flat=True)

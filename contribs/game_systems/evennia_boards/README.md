@@ -181,7 +181,7 @@ and when nothing is left no message is sent. Reading never moves the checkpoint.
 The login signal is wired automatically. A subscription belongs to the account
 across characters and sessions.
 
-To use the shared Inbox, install `evennia-notices>=0.1.1`, migrate, and add
+To use the shared Inbox, install `evennia-notices>=0.1.7`, migrate, and add
 Boards to the host's `LINKS_NOTICE_SOURCES`:
 
 ```python
@@ -191,10 +191,14 @@ LINKS_NOTICE_SOURCES["boards"] = "evennia_boards.integrations.notices.BoardNotic
 The default is a quiet Inbox alert and a short login summary. Players can choose
 immediate or off in Notices preferences. A newly eligible post renews the board's
 alert. Posts by the account's own characters do not create or renew an alert.
-Each alert shows the public board name and a link or `+bb` navigation. Clearing
-it leaves the board's read marks and read receipts alone, and reading posts or
-catching up leaves Inbox alerts, acknowledgements and delivery checkpoints
-alone. The strict Links notice policy uses the Social provider when installed.
+Each alert shows the public board name and a link or `+bb` navigation. Reading a
+post, catching up a board, or seeing an ignored-post placeholder resolves only
+that post's part of the alert; the alert remains until every covered post is
+read or hidden. Clearing the alert leaves board read marks, receipts and unread
+counts alone. Board posts that also qualify through a followed Plot or Calendar
+topic produce one account alert: immediate delivery wins over summary, and
+Boards wins ties. A topic follow still works without a Board subscription. The
+strict Links notice policy uses the Social provider when installed.
 
 Existing subscriptions import their eligible outstanding activity quietly, using
 their last-notified timestamp. A null timestamp considers all active posts.
@@ -289,8 +293,9 @@ Game commands and the website share one account-wide read state:
   whether or not the player is connected.
 - Listing a board's titles with `+bb <board>` marks nothing read, apart from
   shown placeholders. Reading a post doesn't mark the replies listed under it.
-- Inbox discovery excludes only the account's `ignored` receipts. Marks and
-  `opened` receipts never change Inbox alerts.
+- Subscription discovery excludes `ignored` receipts and exact per-generation
+  posts already handled by a winning Inbox source or resolved as read/hidden.
+  Marks and `opened` receipts alone never change Inbox alerts.
 
 The read state is separate from subscription `last_notified_at`, which is only
 the login alert checkpoint.

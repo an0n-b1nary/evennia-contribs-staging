@@ -81,7 +81,7 @@ STABLE_ROOM_SLUGS = (content.ARRIVAL_SLUG, "drafting")
 
 # Names used to purge the plain-Django rows. Derived from content.py rather
 # than restated, so renaming something there cannot leave an orphan here.
-BOARD_NAMES = [board["name"] for board in content.BOARDS]
+BOARD_NAMES = [board["name"] for board in content.BOARDS] + [content.TOPIC_DEMO_BOARD_NAME]
 LORE_TITLES = [entry["title"] for entry in content.LORE_ENTRIES]
 SCENE_TITLES = [scene["title"] for scene in content.SCENES]
 PLOT_ARC_NAME = content.PLOT_ARC["name"]

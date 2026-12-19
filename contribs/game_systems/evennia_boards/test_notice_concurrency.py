@@ -252,6 +252,81 @@ class BoardsWriterTests(TransactionTestCase):
 )
 class BoardsRowLockTests(TransactionTestCase):
     @skipUnlessDBFeature("has_select_for_update_nowait")
+    def test_handled_marker_serializes_with_native_unsubscribe_and_reenrollment(self):
+        from evennia.utils.create import create_account, create_object
+
+        from evennia_boards.subscriptions import unsubscribe
+        from evennia_links.notices import NoticeContext
+        from evennia_notices.models import NoticeEvent, SubscriptionPostHandling
+        from evennia_notices.services import set_preference
+
+        account = create_account("Marker unsubscribe race", "", "synthetic-marker-unsubscribe")
+        reader = create_object("evennia.DefaultCharacter", key="Marker race reader", nohome=True)
+        author = create_object("evennia.DefaultCharacter", key="Marker race author", nohome=True)
+        account.characters.add(reader)
+        board = Board.objects.create(name="Marker race board")
+        old = Subscription.objects.create(account=account, board=board)
+        set_preference(NoticeContext(account, reader), "boards", "off")
+        with patch.object(notices, "post_committed"):
+            post = Post.create_post(board, author, "Consumed old generation", "")
+
+        marker_written = Event()
+        release_marker = Event()
+        unsubscribe_started = Event()
+        write_marker = notices.record_handled
+
+        def pause_after_marker(subscription, witness, reason):
+            result = write_marker(subscription, witness, reason)
+            marker_written.set()
+            if not release_marker.wait(timeout=10):
+                raise AssertionError("Native unsubscribe did not release the marker writer")
+            return result
+
+        def prepare():
+            try:
+                with connections["default"].cursor() as cursor:
+                    cursor.execute("SET lock_timeout = '10s'")
+                notices.prepare_account(account.pk)
+            finally:
+                connections.close_all()
+
+        def unsubscribe_and_resubscribe():
+            unsubscribe_started.set()
+            try:
+                with connections["default"].cursor() as cursor:
+                    cursor.execute("SET lock_timeout = '10s'")
+                removed = unsubscribe(account, board)
+                replacement = Subscription.objects.create(account=account, board=board)
+                return removed, replacement
+            finally:
+                connections.close_all()
+
+        with (
+            ThreadPoolExecutor(max_workers=2) as pool,
+            patch.object(notices, "record_handled", side_effect=pause_after_marker),
+        ):
+            writer = pool.submit(prepare)
+            self.assertTrue(marker_written.wait(timeout=10))
+            remover = pool.submit(unsubscribe_and_resubscribe)
+            self.assertTrue(unsubscribe_started.wait(timeout=10))
+            release_marker.set()
+            writer.result(timeout=15)
+            removed, replacement = remover.result(timeout=15)
+
+        self.assertTrue(removed)
+        self.assertFalse(Subscription.objects.filter(pk=old.pk).exists())
+        self.assertNotEqual(old.created_at, replacement.created_at)
+        self.assertFalse(SubscriptionPostHandling.objects.filter(subscription_id=old.pk).exists())
+        self.assertFalse(
+            SubscriptionPostHandling.objects.filter(
+                subscription=replacement, post_id=post.pk
+            ).exists()
+        )
+        set_preference(NoticeContext(account, reader), "boards", "summary")
+        notices.prepare_account(account.pk)
+        self.assertFalse(NoticeEvent.objects.filter(payload__post=post.pk).exists())
+
+    @skipUnlessDBFeature("has_select_for_update_nowait")
     def test_compound_edit_and_link_defers_contending_discovery(self):
         from evennia.utils.create import create_account, create_object
 

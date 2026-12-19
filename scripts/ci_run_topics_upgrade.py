@@ -6,12 +6,14 @@ import argparse
 import io
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import tomllib
+from datetime import timedelta
 from importlib.metadata import version
 from importlib.util import find_spec
 from pathlib import Path
@@ -62,6 +64,174 @@ def worker(game, phase):
     )
     from evennia_regions.models import Region
     from evennia_scenes.models import Scene
+
+    if phase.startswith("modern-"):
+        from evennia_boards.models import Board, Post, Subscription
+
+        modern_state_path = game / "modern-wheel-state.json"
+        if phase == "modern-prepare":
+            from evennia.utils.create import create_account, create_object
+
+            from evennia_links.notices import NoticeContext
+            from evennia_links.topics import make_topic
+            from evennia_notices.services import set_preference
+            from evennia_notices.topics import change_follow
+            from evennia_plots.models import PlotTag, PlotThread
+
+            call_command("migrate", interactive=False, verbosity=0)
+            viewer_account = create_account("Modern wheel viewer", None, secrets.token_urlsafe(48))
+            author_account = create_account("Modern wheel author", None, secrets.token_urlsafe(48))
+            room = create_object(
+                "evennia.objects.objects.DefaultRoom", key="Modern wheel room", nohome=True
+            )
+            viewer = create_object(
+                "evennia.objects.objects.DefaultCharacter",
+                key="Modern wheel viewer character",
+                location=room,
+                home=room,
+            )
+            author = create_object(
+                "evennia.objects.objects.DefaultCharacter",
+                key="Modern wheel author character",
+                location=room,
+                home=room,
+            )
+            viewer_account.characters.add(viewer)
+            author_account.characters.add(author)
+            board = Board.objects.create(name="Modern wheel linked board")
+            subscription = Subscription.objects.create(
+                account=viewer_account,
+                board=board,
+                last_notified_at=timezone.now() - timedelta(days=1),
+            )
+            plot = PlotThread.create_thread("Modern wheel linked plot", author)
+            plot.activate()
+            topic_name = "Modern wheel unique topic"
+            plot.tags.add(PlotTag.objects.create(name=topic_name, is_major=True))
+            context = NoticeContext(viewer_account, viewer)
+            change_follow(context, make_topic("tag", topic_name).key)
+            set_preference(NoticeContext(viewer_account), "boards", "summary")
+            set_preference(NoticeContext(viewer_account), "topics", "immediate")
+            modern_state_path.write_text(
+                json.dumps(
+                    {
+                        "account": viewer_account.pk,
+                        "author_account": author_account.pk,
+                        "viewer": viewer.pk,
+                        "author": author.pk,
+                        "board": board.pk,
+                        "subscription": subscription.pk,
+                        "plot": plot.pk,
+                        "topic_name": topic_name,
+                    }
+                )
+            )
+            print("Prepared modern prior-wheel Board and Topic fixture")
+            return
+
+        state = json.loads(modern_state_path.read_text())
+        account = AccountDB.objects.get(pk=state["account"])
+        viewer = ObjectDB.objects.get(pk=state["viewer"])
+        author = ObjectDB.objects.get(pk=state["author"])
+        board = Board.objects.get(pk=state["board"])
+
+        if phase == "modern-old-boards":
+            from evennia_notices.models import DeliveryReceipt
+
+            assert version("evennia-boards") == "0.6.4"
+            assert version("evennia-notices") == checkout_distribution_version("evennia-notices")
+            post = Post.create_post(
+                board, author, "Modern prior Boards receipt", "Retained legacy source event"
+            )
+            receipt = DeliveryReceipt.objects.get(
+                recipient__account=account,
+                source="boards",
+                event_id=f"boards-{state['subscription']}-{post.pk}",
+                disposition="retained",
+            )
+            state.update(board_post=post.pk, board_receipt=receipt.pk)
+            modern_state_path.write_text(json.dumps(state))
+            print("Prior Boards wheel wrote one retained Board receipt")
+            return
+
+        if phase == "modern-boards-restored":
+            from evennia_boards.notices import prepare_account
+            from evennia_notices.models import BoardPostActivity, BoardPostDelivery
+
+            assert version("evennia-boards") == checkout_distribution_version("evennia-boards")
+            prepare_account(account.pk)
+            activity = BoardPostActivity.objects.get(account=account, post_id=state["board_post"])
+            delivery = BoardPostDelivery.objects.get(activity=activity, source="boards")
+            assert activity.current_source == "boards"
+            assert str(delivery.receipt_id) == str(state["board_receipt"])
+            state["board_activity"] = activity.pk
+            modern_state_path.write_text(json.dumps(state))
+            print("Restored Boards wheel reconciled the retained prior receipt")
+            return
+
+        if phase == "modern-old-notices":
+            from evennia_links.notices import NoticeContext
+            from evennia_notices.models import DeliveryReceipt
+            from evennia_notices.topics import drain
+            from evennia_plots.models import PlotBoardLink, PlotThread
+
+            assert version("evennia-boards") == checkout_distribution_version("evennia-boards")
+            assert version("evennia-notices") == "0.1.6"
+            post = Post.objects.get(pk=state["board_post"])
+            plot = PlotThread.objects.get(pk=state["plot"])
+            PlotBoardLink.create_link(plot, post, linked_by=author)
+            drain(viewer)
+            receipt = DeliveryReceipt.objects.get(
+                recipient__character=viewer,
+                source="topics",
+                event_id__startswith="topic-follow-",
+                disposition="retained",
+            )
+            assert receipt.stored_event.hint_attempted_at is not None
+            state.update(topic_receipt=receipt.pk, topic_event=receipt.event_id)
+            modern_state_path.write_text(json.dumps(state))
+            print("Prior Notices wheel wrote a hinted Topic receipt with exact link provenance")
+            return
+
+        if phase == "modern-notices-restored":
+            from evennia_boards.notices import prepare_account
+            from evennia_links.notices import NoticeContext
+            from evennia_notices.models import BoardPostActivity, BoardPostDelivery, DeliveryReceipt
+            from evennia_notices.services import project
+
+            assert version("evennia-notices") == checkout_distribution_version("evennia-notices")
+            before = DeliveryReceipt.objects.filter(
+                event_id__in=(
+                    f"boards-{state['subscription']}-{state['board_post']}",
+                    state["topic_event"],
+                )
+            ).count()
+            prepare_account(account.pk)
+            prepare_account(account.pk)
+            activity = BoardPostActivity.objects.get(pk=state["board_activity"])
+            board_delivery = BoardPostDelivery.objects.get(activity=activity, source="boards")
+            topic_delivery = BoardPostDelivery.objects.get(activity=activity, source="topics")
+            assert activity.current_source == "topics"
+            assert board_delivery.state == BoardPostDelivery.State.TRANSFERRED
+            assert topic_delivery.state == BoardPostDelivery.State.ACTIVE
+            assert str(topic_delivery.receipt_id) == str(state["topic_receipt"])
+            assert (
+                DeliveryReceipt.objects.filter(
+                    event_id__in=(
+                        f"boards-{state['subscription']}-{state['board_post']}",
+                        state["topic_event"],
+                    )
+                ).count()
+                == before
+            )
+            context = NoticeContext(account, viewer)
+            assert any(
+                "Modern prior Boards receipt" in item.text
+                for item in project(context, source="topics")
+            )
+            assert not project(context, source="boards")
+            print("Restored Notices reconciled and replayed neither modern prior-wheel receipt")
+            return
 
     if phase in {"before", "after"}:
         call_command("migrate", interactive=False, verbosity=0)
@@ -286,6 +456,11 @@ def main():
             "old-notices",
             "old-plots",
             "managed-restored",
+            "modern-prepare",
+            "modern-old-boards",
+            "modern-boards-restored",
+            "modern-old-notices",
+            "modern-notices-restored",
         ),
     )
     args = parser.parse_args()
@@ -298,6 +473,14 @@ def main():
         archive = subprocess.check_output(["git", "archive", "--format=tar", args.base], cwd=ROOT)
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             tar.extractall(base, filter="data")
+        modern_base = Path(temporary) / "modern-prior"
+        modern_base.mkdir()
+        modern_archive = subprocess.check_output(
+            ["git", "archive", "--format=tar", "8848cf4074199b20fbbe10add85ec93f112a1695"],
+            cwd=ROOT,
+        )
+        with tarfile.open(fileobj=io.BytesIO(modern_archive)) as tar:
+            tar.extractall(modern_base, filter="data")
         shutil.copytree(
             base / "example_game",
             game,
@@ -372,6 +555,15 @@ def main():
                 run(f"old-{name}")
                 partner(ROOT, name)
                 run("managed-restored")
+            run("modern-prepare")
+            partner(modern_base, "boards")
+            run("modern-old-boards")
+            partner(ROOT, "boards")
+            run("modern-boards-restored")
+            partner(modern_base, "notices")
+            run("modern-old-notices")
+            partner(ROOT, "notices")
+            run("modern-notices-restored")
         finally:
             install(ROOT)
 

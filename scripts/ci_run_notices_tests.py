@@ -71,6 +71,14 @@ TOPICS_PROFILES = {
         "test_social_profile_theme_offers_private_topic_follow_action",
     ),
 }
+TOPICS_BOARD_OCCURRENCE_TESTS = {
+    "calendar-boards": ("test_calendar_linked_post_transfers_board_summary_to_scoped_topic",),
+    "plots-boards": (
+        "test_native_plot_winner_does_not_suppress_independent_board_post_alert",
+        "test_topics_winner_transfers_an_unattempted_board_summary_for_linked_post",
+        "test_board_winner_reactivates_the_same_receipt_after_topic_transfer",
+    ),
+}
 TOPICS_TEST = "evennia_notices.tests.test_topic_routing.TopicRoutingTests"
 TOPICS_SOURCE = "evennia_notices.topics.TopicsSource"
 
@@ -129,9 +137,9 @@ def main(argv=None):
     selection.add_argument("--legacy-plot-partner", choices=MIXED_VERSIONS)
     selection.add_argument(
         "--coverage",
-        choices=("broad", "focused"),
+        choices=("broad", "focused", "breadth"),
         default="broad",
-        help="suite for the three full-host profiles",
+        help="suite for full-host partner profiles",
     )
     selection.add_argument("--topics-profile", choices=TOPICS_PROFILES)
     selection.add_argument("--topics-row-locks", action="store_true")
@@ -163,6 +171,19 @@ def main(argv=None):
     settings = game / "server/conf/settings.py"
     if not settings.is_file():
         parser.error("Supply an initialized disposable game")
+    if args.coverage == "breadth":
+        required = {
+            "evennia_links",
+            "evennia_notices",
+            "evennia_lore",
+            "evennia_calendar",
+            "evennia_moderation",
+        }
+        missing = required - {name for name in required if find_spec(name) is not None}
+        if missing:
+            parser.error(
+                "--coverage breadth requires the full-host partners: " + ", ".join(sorted(missing))
+            )
     if args.topics_row_locks:
         return run_topics_row_locks(game)
     if args.minimal_xp:
@@ -234,8 +255,14 @@ def main(argv=None):
         + "PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']\n"
         + f"LINKS_NOTICE_SOURCES = {sources!r}\n"
     )
+    if args.coverage == "breadth":
+        return run_suite(game, ["evennia_lore", "evennia_calendar", "evennia_moderation"])
     if args.topics_profile:
         labels = [f"{TOPICS_TEST}.{test}"]
+        labels.extend(
+            f"{TOPICS_TEST}.{test}"
+            for test in TOPICS_BOARD_OCCURRENCE_TESTS.get(args.topics_profile, ())
+        )
         if args.topics_profile == "plots":
             labels.append(
                 "evennia_notices.tests.test_following.FollowingPartialTests.test_plots_without_boards"
@@ -265,17 +292,20 @@ def main(argv=None):
         ):
             parser.error("--legacy-plot-partner requires a fresh ci_profile.py environment")
         return run_mixed(game, args.legacy_plot_partner)
-    if all(
-        find_spec(app) is not None
-        for app in (
-            "evennia_notices",
-            "evennia_lore",
-            "evennia_plots",
-            "evennia_scenes",
-            "evennia_calendar",
-            "evennia_boards",
-            "evennia_social",
+    if (
+        all(
+            find_spec(app) is not None
+            for app in (
+                "evennia_notices",
+                "evennia_lore",
+                "evennia_plots",
+                "evennia_scenes",
+                "evennia_calendar",
+                "evennia_boards",
+                "evennia_social",
+            )
         )
+        and args.coverage != "breadth"
     ):
         race = run_suite(game, ["evennia_notices.tests.test_topic_concurrency"], reject_skips=True)
         if race:

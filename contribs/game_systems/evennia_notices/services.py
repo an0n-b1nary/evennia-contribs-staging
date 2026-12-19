@@ -7,6 +7,7 @@ import json
 import logging
 import time
 from contextlib import suppress
+from copy import copy
 from dataclasses import asdict, dataclass
 from datetime import timedelta
 
@@ -120,6 +121,19 @@ def _recipient(kind, pk, *, using="default"):
     return recipients.select_for_update().get(**fields)
 
 
+def _lock_recipients(identities, *, using="default"):
+    """Acquire recipient rows in account-first public identity order."""
+    owners = []
+    for kind, pk in sorted(
+        identities, key=lambda item: (0 if item[0] == "account" else 1, item[1])
+    ):
+        fields = {f"{kind}_id": pk}
+        rows = Recipient.objects.using(using)
+        rows.filter(**fields).update(revision=F("revision"))
+        owners.append(rows.select_for_update().get(**fields))
+    return owners
+
+
 def _scope(context):
     query = Q(pk__in=[])
     for kind, pk in ownerships(context):
@@ -181,6 +195,146 @@ def _group_envelope(owner, source, key, now):
             window.envelope = envelope
             window.save(update_fields=["envelope"])
     return envelope, is_first
+
+
+def _topic_group_envelope(owner, key, now, eligible_accounts):
+    """Open a fixed Topics window and return accounts eligible for its first hint."""
+    from .models import RoutineGroupEpoch, RoutineGroupViewer
+
+    using = owner._state.db
+    window = (
+        owner.routine_groups.using(using)
+        .select_for_update()
+        .filter(source="topics", key=key)
+        .first()
+    )
+    opened = window is None or window.expires_at <= now
+    if opened:
+        envelope = Notice.objects.using(using).create(recipient=owner, source="topics")
+        if window is None:
+            from .models import RoutineGroupWindow
+
+            window = RoutineGroupWindow.objects.using(using).create(
+                recipient=owner,
+                source="topics",
+                key=key,
+                opened_at=now,
+                expires_at=now + _ROUTINE_GROUP_WINDOW,
+                envelope=envelope,
+            )
+        else:
+            window.scoped_epochs.all().delete()
+            window.opened_at = now
+            window.expires_at = now + _ROUTINE_GROUP_WINDOW
+            window.envelope = envelope
+            window.save(update_fields=("opened_at", "expires_at", "envelope"))
+    else:
+        envelope = window.envelope
+        if envelope is None or envelope.retired_at is not None:
+            envelope = Notice.objects.using(using).create(recipient=owner, source="topics")
+            window.envelope = envelope
+            window.save(update_fields=("envelope",))
+
+    epoch = (
+        RoutineGroupEpoch.objects.using(using)
+        .filter(window=window, opened_at=window.opened_at)
+        .first()
+    )
+    if epoch is None:
+        # An unexpired window made by an older Notices wheel had one global
+        # hint. Its unknown account occupancy cannot safely justify replay.
+        epoch = RoutineGroupEpoch.objects.using(using).create(
+            window=window,
+            opened_at=window.opened_at,
+            legacy=not opened,
+        )
+    if epoch.legacy or not eligible_accounts:
+        return envelope, set()
+
+    occupied = set(
+        RoutineGroupViewer.objects.using(using)
+        .filter(epoch=epoch, account_id__in=eligible_accounts)
+        .values_list("account_id", flat=True)
+    )
+    first_accounts = set(eligible_accounts) - occupied
+    if first_accounts:
+        RoutineGroupViewer.objects.using(using).bulk_create(
+            [
+                RoutineGroupViewer(epoch=epoch, account_id=account_id)
+                for account_id in first_accounts
+            ],
+            ignore_conflicts=True,
+        )
+    return envelope, first_accounts
+
+
+def _consume_open_topic_group(owner, key, now, eligible_accounts):
+    """Record quiet occupancy for a duplicate only in an already-open window."""
+    from .models import RoutineGroupEpoch, RoutineGroupViewer
+
+    using = owner._state.db
+    window = (
+        owner.routine_groups.using(using)
+        .select_for_update()
+        .filter(source="topics", key=key, expires_at__gt=now)
+        .first()
+    )
+    if window is None or not eligible_accounts:
+        return
+    epoch = (
+        RoutineGroupEpoch.objects.using(using)
+        .filter(window=window, opened_at=window.opened_at)
+        .first()
+    )
+    if epoch is None:
+        epoch = RoutineGroupEpoch.objects.using(using).create(
+            window=window,
+            opened_at=window.opened_at,
+            legacy=True,
+        )
+    if epoch.legacy:
+        return
+    RoutineGroupViewer.objects.using(using).bulk_create(
+        [
+            RoutineGroupViewer(epoch=epoch, account_id=account_id)
+            for account_id in eligible_accounts
+        ],
+        ignore_conflicts=True,
+    )
+
+
+def _consume_duplicate_topic_occupancy(
+    owner, recipient, event, policy_accounts, *, grants=None, context=None
+):
+    """Keep a retained duplicate quiet while honoring current account visibility."""
+    if event.action_kind:
+        return
+    adapter = source_registry().get("topics")
+    group_key = getattr(adapter, "routine_group_key", None)
+    if group_key is None:
+        return
+    kind, owner_pk = owner.identity
+    stored = StoredEvent(**event.__dict__, recipient_kind=kind, recipient_id=owner_pk)
+    key = group_key(stored)
+    if key is None:
+        return
+    eligible = set()
+    for account in policy_accounts:
+        if grants is not None and account.pk not in grants:
+            continue
+        if effective_mode(account, "topics") == "off":
+            continue
+        current = (
+            context
+            if context and context.account.pk == account.pk
+            else NoticeContext(account, recipient if kind == "character" else None)
+        )
+        outcome = evaluate(adapter, [stored], current)[event.event_id]
+        if outcome.status == "visible":
+            eligible.add(account.pk)
+        elif outcome.status == "defer" and outcome.reason != "context":
+            raise RetryRouting
+    _consume_open_topic_group(owner, key, timezone.now(), eligible)
 
 
 def route(recipient, *, source, event, context=None, transfer_id=None):
@@ -265,6 +419,15 @@ def _route_locked(
         if transfer_id and existing.transfer_id is None:
             existing.transfer_id = transfer_id
             existing.save(update_fields=["transfer_id"])
+        if source == "topics" and existing.disposition == "retained":
+            _consume_duplicate_topic_occupancy(
+                owner,
+                recipient,
+                event,
+                policy_accounts,
+                grants=grants,
+                context=context,
+            )
         return RouteResult("duplicate", str(existing.pk))
     if not getattr(settings, "NOTICES_ENABLED", True):
         return RouteResult("unavailable")
@@ -298,6 +461,7 @@ def _route_locked(
         viewer_outcomes[account.pk] = (outcome, current, mode)
     suppressed = len(viewer_suppressed) == len(policy_accounts)
     row = None
+    board_constituent = source == "boards" and event.replacement_key is not None
     if not suppressed:
         sources = set(
             owner.notices.filter(
@@ -332,7 +496,7 @@ def _route_locked(
                 outcomes = evaluate(adapter, [_stored(e) for e in old_actions], old_context)
                 if any(o.outstanding or o.status == "defer" for o in outcomes.values()):
                     raise RetryRouting
-        if prior_events:
+        if prior_events and not board_constituent:
             now = timezone.now()
             NoticeEvent.objects.using(using).filter(pk__in=[e.pk for e in prior_events]).update(
                 inactive_at=now, inactive_reason="replaced"
@@ -344,7 +508,7 @@ def _route_locked(
                     .exists()
                 ):
                     Notice.objects.using(using).filter(pk=parent_id).update(retired_at=now)
-        if event.replacement_key:
+        if event.replacement_key and not board_constituent:
             # A slot whose constituents all went inactive (e.g. a decision that
             # maintenance resolved) still holds the active-slot key; free it.
             Notice.objects.using(using).filter(
@@ -361,15 +525,40 @@ def _route_locked(
             if key is not None and (not isinstance(key, str) or not 0 < len(key) <= 128):
                 raise RetryRouting
         is_first = True
+        grouped_hint_accounts = set()
         if key is not None:
-            if not any(
-                outcome.status == "visible"
+            visible_accounts = {
+                aid
                 for aid, (outcome, _, _) in viewer_outcomes.items()
-                if aid not in viewer_suppressed
-            ):
+                if outcome.status == "visible" and aid not in viewer_suppressed
+            }
+            if not visible_accounts:
                 raise RetryRouting
-            envelope, is_first = _group_envelope(owner, source, key, timezone.now())
+            if source == "topics":
+                envelope, first_accounts = _topic_group_envelope(
+                    owner, key, timezone.now(), visible_accounts
+                )
+                grouped_hint_accounts = {
+                    aid for aid in first_accounts if viewer_outcomes[aid][2] == "immediate"
+                }
+                is_first = bool(first_accounts)
+            else:
+                envelope, is_first = _group_envelope(owner, source, key, timezone.now())
+        elif board_constituent and prior_events:
+            # A Boards source slot is an envelope of independent post
+            # constituents. Adding a post never replaces an earlier one.
+            envelope = prior_events[0].notice
         else:
+            if board_constituent and event.replacement_key:
+                # A slot whose former constituents are all settled must be
+                # retired before a genuinely new post reopens that board.
+                Notice.objects.using(using).filter(
+                    recipient=owner,
+                    source=source,
+                    replacement_key=event.replacement_key,
+                    retired_at__isnull=True,
+                    is_compacted=False,
+                ).exclude(events__inactive_at__isnull=True).update(retired_at=timezone.now())
             for collision_attempt in range(3):
                 try:
                     with transaction.atomic(using=using):
@@ -393,20 +582,33 @@ def _route_locked(
             action_kind=event.action_kind,
             routine_grouped=key is not None,
         )
-        if (
-            is_first
-            and transfer_id is None
-            and any(
-                o.status == "visible" and mode == "immediate"
-                for aid, (o, _, mode) in viewer_outcomes.items()
-                if aid not in viewer_suppressed
-            )
-        ):
+        immediate_accounts = {
+            aid
+            for aid, (outcome, _, mode) in viewer_outcomes.items()
+            if outcome.status == "visible" and mode == "immediate" and aid not in viewer_suppressed
+        }
+        should_hint = (
+            bool(grouped_hint_accounts & immediate_accounts)
+            if source == "topics"
+            else (is_first and bool(immediate_accounts))
+        )
+        if transfer_id is None and should_hint:
             row.hint_attempted_at = timezone.now()
             row.save(update_fields=["hint_attempted_at"])
             if key is None:
                 transaction.on_commit(
                     lambda: _immediate(recipient, source, event.event_id), using=using
+                )
+            elif source == "topics":
+                transaction.on_commit(
+                    lambda: _grouped_immediate(
+                        recipient,
+                        source,
+                        row.pk,
+                        account_ids=grouped_hint_accounts & immediate_accounts,
+                    ),
+                    using=using,
+                    robust=True,
                 )
             else:
                 transaction.on_commit(
@@ -488,6 +690,11 @@ def project(
     if not getattr(settings, "NOTICES_ENABLED", True):
         return []
     using = notice_db(context)
+    scoped_history_ids = _scoped_board_event_ids(
+        context,
+        using=using,
+        historical=True,
+    )
     owners = Recipient.objects.using(using).filter(_scope(context))
     envelopes = (
         Notice.objects.using(using).filter(recipient__in=owners).order_by("created_at", "pk")
@@ -508,6 +715,7 @@ def project(
             | Q(events__read_at__isnull=False)
             | Q(events__cleared_at__isnull=False)
             | Q(events__inactive_at__isnull=False)
+            | Q(events__pk__in=scoped_history_ids)
         )
     elif status == "pending":
         envelopes = envelopes.filter(events__action_kind__isnull=False)
@@ -520,6 +728,7 @@ def project(
             | Q(read_at__isnull=False)
             | Q(cleared_at__isnull=False)
             | Q(inactive_at__isnull=False)
+            | Q(pk__in=scoped_history_ids)
         )
     elif status not in {"all"}:
         legacy_rows = legacy_rows.filter(inactive_at__isnull=True, cleared_at__isnull=True)
@@ -587,12 +796,38 @@ def _project_rows(candidates, context, status, render, event_ids):
         .select_related("notice__recipient")
         .order_by("occurred_at", "pk")
     )
+    scoped_states = _scoped_board_event_states(
+        context,
+        {row.pk for row in rows},
+        using=using,
+    )
     outcomes, registry = _evaluate_rows(rows, context)
     grouped = {}
     for row in rows:
         outcome = outcomes[row.pk]
         if outcome.status != "visible":
             continue
+        scoped_state = scoped_states.get(row.pk)
+        if scoped_state is not None:
+            if status == "history":
+                if scoped_state.state == "transferred":
+                    continue
+                if scoped_state.state == "active" and not (
+                    row.inactive_at is not None
+                    or row.cleared_at is not None
+                    or row.read_at is not None
+                ):
+                    continue
+            elif status != "all" and scoped_state.state != "active":
+                continue
+            row = copy(row)
+            row.read_at = row.read_at or scoped_state.read_at
+            if scoped_state.cleared_at is not None:
+                row.cleared_at = row.cleared_at or scoped_state.cleared_at
+            elif scoped_state.acknowledged_at is not None:
+                row.read_at = row.read_at or scoped_state.acknowledged_at
+            if scoped_state.resolved_at is not None:
+                row.inactive_at = row.inactive_at or scoped_state.resolved_at
         historical = (
             row.inactive_at is not None
             or row.cleared_at is not None
@@ -647,6 +882,44 @@ def _project_rows(candidates, context, status, render, event_ids):
     return result
 
 
+def _scoped_board_event_ids(context, *, using, historical=False):
+    """Return Board-topic event ids with a positive per-account grant."""
+    if not getattr(context, "account", None):
+        return []
+    from .board_activity import storage_ready
+
+    if not storage_ready(using):
+        return []
+    from .models import BoardPostDelivery
+
+    rows = BoardPostDelivery.objects.using(using).filter(account_id=context.account.pk)
+    if historical:
+        rows = rows.exclude(state=BoardPostDelivery.State.ACTIVE)
+    return rows.filter(receipt__stored_event_id__isnull=False).values_list(
+        "receipt__stored_event_id", flat=True
+    )
+
+
+def _scoped_board_event_states(context, event_ids, *, using):
+    if not event_ids or not getattr(context, "account", None):
+        return {}
+    from .board_activity import storage_ready
+
+    if not storage_ready(using):
+        return {}
+    from .models import BoardPostDelivery
+
+    return {
+        row.receipt.stored_event_id: row
+        for row in BoardPostDelivery.objects.using(using)
+        .filter(
+            account_id=context.account.pk,
+            receipt__stored_event_id__in=event_ids,
+        )
+        .select_related("receipt")
+    }
+
+
 def mutate(context, public_ref, operation):
     """Recheck read/clear under the same writer lock as replacement and compaction."""
     if operation not in {"read", "clear"}:
@@ -674,17 +947,26 @@ def mutate(context, public_ref, operation):
             from .topics import sibling_rows
 
             ids.extend(sibling_rows(item.events))
+            from .board_activity import acknowledge_events
+
+            scoped_ids = acknowledge_events(
+                context.account,
+                ids,
+                operation,
+                using=using,
+            )
+            ordinary_ids = set(ids) - scoped_ids
             if operation == "read":
-                NoticeEvent.objects.using(using).filter(pk__in=ids, read_at__isnull=True).update(
-                    read_at=now
-                )
+                NoticeEvent.objects.using(using).filter(
+                    pk__in=ordinary_ids, read_at__isnull=True
+                ).update(read_at=now)
             else:
-                NoticeEvent.objects.using(using).filter(pk__in=ids, read_at__isnull=True).update(
-                    read_at=now
-                )
-                NoticeEvent.objects.using(using).filter(pk__in=ids, cleared_at__isnull=True).update(
-                    cleared_at=now
-                )
+                NoticeEvent.objects.using(using).filter(
+                    pk__in=ordinary_ids, read_at__isnull=True
+                ).update(read_at=now)
+                NoticeEvent.objects.using(using).filter(
+                    pk__in=ordinary_ids, cleared_at__isnull=True
+                ).update(cleared_at=now)
             Recipient.objects.using(using).filter(pk=item.notice.recipient_id).update(
                 revision=F("revision") + 1
             )
@@ -798,10 +1080,12 @@ def _immediate(recipient, source, event_id):
         logger.warning("Notice immediate hint failed; durable inbox retained")
 
 
-def _grouped_immediate(recipient, source, row_id):
+def _grouped_immediate(recipient, source, row_id, *, account_ids=None):
     """Attempt each authorized exact-character session once, after reprojection."""
     seen = set()
     for context in connected_contexts(recipient):
+        if account_ids is not None and context.account.pk not in account_ids:
+            continue
         session = context.session
         if id(session) in seen:
             continue

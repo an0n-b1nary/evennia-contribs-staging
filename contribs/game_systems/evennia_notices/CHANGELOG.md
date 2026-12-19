@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.7 — 2026-12-18
+
+- Add per-account canonical Board post claims, retained read/grant history and
+  late-link Boards-versus-Topics arbitration for linked posts.
+- Resolve Board-topic alerts from the shared Board read state, and preserve
+  account-specific Topic group hint occupancy across a fixed activity window.
+- Conservatively backfill only Board receipts and Topic paths with exact
+  retained source evidence; do not create retrospective alerts.
+
 ## 0.1.6 — 2026-12-13
 
 - Summarize login and puppet activity with unread counts by source and a separate outstanding-decision count.
