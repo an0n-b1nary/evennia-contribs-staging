@@ -30,6 +30,7 @@ from evennia_boards.presentation import (
     catch_up,
     commit_rendered_state,
     read_marks,
+    unread_posts,
 )
 from evennia_boards.test_notice_adapter import SOURCE
 
@@ -200,6 +201,13 @@ class BoardsWriterTests(TransactionTestCase):
             )
             top = Post.objects.filter(board=self.board).count()
             mark = read_marks(self.account)[self.board.pk]
+            self.assertEqual(
+                [
+                    row.pk
+                    for row in unread_posts(self.account, Post.objects.filter(board=self.board))
+                ],
+                [post.pk] if mark < post.post_number else [],
+            )
             # Catch-up covers the post only if it saw it inside the account lock.
             self.assertEqual(mark, tops[self.board.pk])
             self.assertIn(mark, (post.post_number - 1, post.post_number))

@@ -189,6 +189,7 @@ class TestBoardIgnoreProjection(EvenniaTest):
                     ignore_mode_requested.disconnect(dispatch_uid=f"boards-test-{uid}")
 
     def test_old_render_keeps_newer_read_marker_and_only_its_displayed_placeholders(self):
+        from evennia_boards import presentation
         from evennia_boards.presentation import catch_up
         from evennia_links.ignoring import ignore_mode_requested
 
@@ -205,8 +206,12 @@ class TestBoardIgnoreProjection(EvenniaTest):
             self.assertFalse(
                 PostReadReceipt.objects.filter(account=self.reader_account, post=first).exists()
             )
-            catch_up(self.reader_account, [self.board.pk])
-            response.render()
+            with patch.object(
+                presentation, "_raise_marks", wraps=presentation._raise_marks
+            ) as raise_marks:
+                catch_up(self.reader_account, [self.board.pk])
+                response.render()
+            raise_marks.assert_called_once()
             # The render never moves a mark; catch-up's mark covers both posts.
             self.assertEqual(read_marks(self.reader_account), {other.pk: 7, self.board.pk: 2})
             self.assertTrue(
