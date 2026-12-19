@@ -80,7 +80,7 @@
 </div>
 {% else %}
 {% if board.is_read_only %}
-<p class="text-muted">No posts yet. Only staff post on this board.</p>
+<p class="text-muted">No posts yet. Only staff post on this board.{% if can_post %} Write the first one with New Post, or <code>+bb/post {{ board.name }}=&lt;title&gt;</code> in game.{% endif %}</p>
 {% else %}
 <p class="text-muted">No posts yet. Write the first one with New Post, or <code>+bb/post {{ board.name }}=&lt;title&gt;</code> in game.</p>
 {% endif %}

@@ -234,6 +234,12 @@ class TestBoardPage(WebReadingFixture, EvenniaCommandTest):
         staff = self.actions(html, "Staff actions")
         self.assertIn(reverse("evennia_boards:post-create", args=[news.pk]), staff)
         self.assertNotIn("New Post", self.actions(html, "Player actions") or "")
+        quiet = Board.objects.create(name="Quiet news", order=3, is_read_only=True)
+        self.assertIn(
+            "No posts yet. Only staff post on this board. Write the first one with New Post, "
+            "or <code>+bb/post Quiet news=&lt;title&gt;</code> in game.",
+            self.board_page(board=quiet),
+        )
 
     def test_players_see_no_new_post_on_a_read_only_board(self):
         news = Board.objects.create(name="News", order=2, is_read_only=True)
@@ -432,13 +438,13 @@ class TestPostPage(WebReadingFixture, EvenniaCommandTest):
         own = self.post("Mine", author=self.char1)
         theirs = self.post("Theirs")
         html = self.post_page(own)
-        player = self.actions(html, "Post actions")
+        player = self.actions(html, "Player actions")
         self.assertIn(reverse("evennia_boards:post-reply", args=[own.board_id, own.pk]), player)
         self.assertIn(reverse("evennia_boards:post-edit", args=[own.board_id, own.pk]), player)
         self.assertIsNone(self.actions(html, "Staff actions"))
         html = self.post_page(theirs)
         self.assertNotIn("Edit</a>", html)
-        self.assertIn("Reply</a>", self.actions(html, "Post actions"))
+        self.assertIn("Reply</a>", self.actions(html, "Player actions"))
 
         with override_settings(EVENNIA_WEB_STAFF_PREDICATE=STAFF):
             staff = self.actions(self.post_page(theirs), "Staff actions")
@@ -453,7 +459,12 @@ class TestPostPage(WebReadingFixture, EvenniaCommandTest):
         self.assertIn("No replies yet. Only staff reply on this board.", html)
         with override_settings(EVENNIA_WEB_STAFF_PREDICATE=STAFF):
             html = self.post_page(notice)
-        self.assertIsNone(self.actions(html, "Post actions"))
+        self.assertIsNone(self.actions(html, "Player actions"))
+        self.assertIn(
+            "No replies yet. Only staff reply on this board. Use Reply, or "
+            "<code>+bb/reply News/1</code> in game.",
+            html,
+        )
         self.assertIn(
             reverse("evennia_boards:post-reply", args=[news.pk, notice.pk]),
             self.actions(html, "Staff actions"),

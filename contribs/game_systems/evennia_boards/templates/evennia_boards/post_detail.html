@@ -23,7 +23,7 @@
     {% if board.is_read_only %}<span class="badge badge-warning">Read-only</span>{% endif %}
   </p>
   {% if can_reply and not reply_is_staff_action or can_edit and not edit_is_staff_action %}
-  <div class="evennia-boards-actions" role="group" aria-label="Post actions">
+  <div class="evennia-boards-actions" role="group" aria-label="Player actions">
     {% if can_reply and not reply_is_staff_action %}
     <a href="{% url 'evennia_boards:post-reply' board.pk post.pk %}" class="btn btn-sm btn-primary">Reply</a>
     {% endif %}
@@ -70,8 +70,8 @@
   {% for reply in replies %}
   <li class="mb-1"><a href="{% url 'evennia_boards:post-detail' board.pk reply.pk %}">#{{ reply.post_number }} {{ reply.title }}</a>{% if not reply.is_placeholder %} <span class="text-muted">&mdash; {{ reply.author_name|default:"Unattributed" }}</span>{% endif %} <span class="text-muted">({{ reply.created_at|date:"Y-m-d" }})</span>{% if reply.pk in reply_unread_ids %} <span class="badge badge-primary">Unread</span>{% endif %}</li>
   {% empty %}
-  {% if can_reply and not reply_is_staff_action %}
-  <li class="text-muted">No replies yet. Use Reply, or <code>+bb/reply {{ board.name }}/{{ post.post_number }}</code> in game.</li>
+  {% if can_reply %}
+  <li class="text-muted">No replies yet.{% if reply_is_staff_action %} Only staff reply on this board.{% endif %} Use Reply, or <code>+bb/reply {{ board.name }}/{{ post.post_number }}</code> in game.</li>
   {% elif board.is_read_only and character_id %}
   <li class="text-muted">No replies yet. Only staff reply on this board.</li>
   {% else %}
