@@ -1,0 +1,86 @@
+{% extends "website/base.html" %}
+
+{% block header_ext %}
+  {{ block.super }}
+  {% include "evennia_boards/_styles.html" %}
+{% endblock %}
+
+{% block titleblock %}{{ page_title }}{% endblock %}
+
+{% block content %}
+<nav aria-label="Breadcrumb" class="evennia-boards-breadcrumb">
+  <ol class="breadcrumb bg-transparent px-0">
+    <li class="breadcrumb-item"><a href="{% url 'evennia_boards:board-list' %}">Bulletin Boards</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'evennia_boards:board-detail' board.pk %}">{{ board.name }}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{% if post %}Post #{{ post.post_number }}{% else %}{{ hidden_root_label }}{% endif %}</li>
+  </ol>
+</nav>
+
+<div class="mb-3">
+  <h1 class="evennia-boards-heading">{% if post %}#{{ post.post_number }} {{ post.title }}{% else %}{{ hidden_root_label }}{% endif %}</h1>
+  <p>
+    {% if board.board_type == "ic" %}<span class="badge badge-info">IC</span>{% else %}<span class="badge badge-secondary">OOC</span>{% endif %}
+    {% if board.is_read_only %}<span class="badge badge-warning">Read-only</span>{% endif %}
+  </p>
+  {% if can_reply and not reply_is_staff_action or can_edit and not edit_is_staff_action %}
+  <div class="evennia-boards-actions" role="group" aria-label="Post actions">
+    {% if can_reply and not reply_is_staff_action %}
+    <a href="{% url 'evennia_boards:post-reply' board.pk post.pk %}" class="btn btn-sm btn-primary">Reply</a>
+    {% endif %}
+    {% if can_edit and not edit_is_staff_action %}
+    <a href="{% url 'evennia_boards:post-edit' board.pk post.pk %}" class="btn btn-sm btn-outline-secondary">Edit</a>
+    {% endif %}
+  </div>
+  {% endif %}
+  {% if can_reply and reply_is_staff_action or edit_is_staff_action %}
+  <div class="evennia-boards-actions" role="group" aria-label="Staff actions">
+    <span class="text-muted small">Staff:</span>
+    {% if can_reply and reply_is_staff_action %}
+    <a href="{% url 'evennia_boards:post-reply' board.pk post.pk %}" class="btn btn-sm btn-outline-warning">Reply</a>
+    {% endif %}
+    {% if edit_is_staff_action %}
+    <a href="{% url 'evennia_boards:post-edit' board.pk post.pk %}" class="btn btn-sm btn-outline-warning">Edit</a>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+
+{% if post %}
+<dl class="row">
+  <dt class="col-sm-2">Board</dt>
+  <dd class="col-sm-10">{{ board.name }}</dd>
+  {% if not post.is_placeholder %}
+  <dt class="col-sm-2">Author</dt>
+  <dd class="col-sm-10">{{ post.author_name|default:"Unattributed" }}</dd>
+  {% endif %}
+  <dt class="col-sm-2">Date</dt>
+  <dd class="col-sm-10">{{ post.created_at|date:"Y-m-d H:i" }} UTC</dd>
+  {% if post.parent_post %}
+  <dt class="col-sm-2">Reply to</dt>
+  <dd class="col-sm-10">{% if post.parent_post.is_suppressed %}{{ post.parent_post_label }}{% elif parent_linkable %}<a href="{% url 'evennia_boards:post-detail' board.pk post.parent_post.pk %}">#{{ post.parent_post.post_number }} &mdash; {{ post.parent_post.title }}</a>{% else %}#{{ post.parent_post.post_number }} &mdash; {{ post.parent_post.title }}{% endif %}</dd>
+  {% endif %}
+</dl>
+{% if not post.is_placeholder %}
+<div class="evennia-boards-post-body mb-4">{{ post.content|linebreaksbr }}</div>
+{% endif %}
+{% endif %}
+
+<h2 class="h5">Replies</h2>
+<ul class="list-unstyled">
+  {% for reply in replies %}
+  <li class="mb-1"><a href="{% url 'evennia_boards:post-detail' board.pk reply.pk %}">#{{ reply.post_number }} {{ reply.title }}</a>{% if not reply.is_placeholder %} <span class="text-muted">&mdash; {{ reply.author_name|default:"Unattributed" }}</span>{% endif %} <span class="text-muted">({{ reply.created_at|date:"Y-m-d" }})</span>{% if reply.pk in reply_unread_ids %} <span class="badge badge-primary">Unread</span>{% endif %}</li>
+  {% empty %}
+  {% if can_reply and not reply_is_staff_action %}
+  <li class="text-muted">No replies yet. Use Reply, or <code>+bb/reply {{ board.name }}/{{ post.post_number }}</code> in game.</li>
+  {% elif board.is_read_only and character_id %}
+  <li class="text-muted">No replies yet. Only staff reply on this board.</li>
+  {% else %}
+  <li class="text-muted">No replies yet.</li>
+  {% endif %}
+  {% endfor %}
+</ul>
+
+{% if show_unread %}
+<p class="mt-4">{% if next_unread %}Next unread on this board: <a href="{% url 'evennia_boards:post-detail' board.pk next_unread.pk %}">#{{ next_unread.post_number }} {{ next_unread.title }}</a>{% else %}No more unread posts on this board.{% endif %}</p>
+{% endif %}
+{% endblock %}

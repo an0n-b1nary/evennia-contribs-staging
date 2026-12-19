@@ -8,12 +8,14 @@ Fixtures author with characters no account owns, because a new post is read
 for the account that wrote it, unless the test is about a reader's own posts.
 """
 
+import re
 from datetime import UTC, datetime
 from importlib import import_module
 from unittest.mock import patch
 
 from django.conf import settings
 from django.contrib import admin
+from django.contrib.auth.models import AnonymousUser
 from django.test import RequestFactory, override_settings
 from django.urls import include, path
 from evennia.utils import create
@@ -39,7 +41,13 @@ from evennia_boards.presentation import (
     read_marks,
     unread_posts,
 )
-from evennia_boards.views import BoardDetailView, BoardListView, PostCreateView, PostReplyView
+from evennia_boards.views import (
+    BoardDetailView,
+    BoardListView,
+    PostCreateView,
+    PostDetailView,
+    PostReplyView,
+)
 from evennia_links.ignoring import ignore_mode_requested
 
 urlpatterns = [
@@ -137,6 +145,11 @@ class ReadingFixture:
             board=board or self.general,
             defaults={"post_number": number},
         )
+
+    def render_post(self, user, post):
+        response = PostDetailView.as_view()(self.request(user), pk=post.board_id, post_id=post.pk)
+        response.render()
+        return response
 
     def render_board(self, user, board=None):
         board = board or self.general
@@ -672,7 +685,7 @@ class TestCountsAgree(ReadingFixture, EvenniaCommandTest):
         self.call(CmdBoard(), "/new")
         self.assertEqual(self.web_unread(self.account), 1)
         self.assertEqual(self.web_unread(self.account2), 2)
-        self.call(CmdBoard(), "General/2")
+        self.render_post(self.account, Post.objects.get(post_number=2))
         self.call(CmdBoard(), "/new", "You have no unread posts on your subscribed boards.")
         self.post("Fresh")
         self.assertEqual(self.web_unread(self.account), 1)
@@ -686,6 +699,7 @@ class TestCountsAgree(ReadingFixture, EvenniaCommandTest):
             self.assertEqual(self.web_unread(self.account), 2)
             commit_rendered_state(self.account)
             self.render_board(self.account)
+            self.render_post(AnonymousUser(), Post.objects.first())
             lock.assert_not_called()
             commit_rendered_state(self.account, opened_ids=[Post.objects.first().pk])
             lock.assert_called_once()
@@ -743,6 +757,27 @@ class TestCountsAgree(ReadingFixture, EvenniaCommandTest):
         self.assertEqual(
             notices._legacy_count(self.account, subscription, scope, policy, persist_hidden=False),
             3,
+        )
+        # The board page shows P7 as a placeholder, so it counts as read once
+        # shown, like the index's latest placeholder. ``rendered_content``
+        # renders without the post-render write.
+        board_page = BoardDetailView.as_view()(self.request(self.account), pk=self.general.pk)
+        html = board_page.rendered_content
+        self.assertIn('<span class="badge badge-primary">2 unread</span>', html)
+        badged = re.findall(
+            r'/posts/(\d+)/">[^<]*</a> <span class="badge badge-primary">Unread', html
+        )
+        self.assertEqual([int(pk) for pk in badged], [posts[3].pk, posts[9].pk])
+        self.assertIn(PLACEHOLDER, html)
+        post_page = PostDetailView.as_view()(
+            self.request(self.account), pk=self.general.pk, post_id=posts[1].pk
+        )
+        self.assertIn(
+            f'Next unread on this board: <a href="/boards/{self.general.pk}/posts/{posts[3].pk}/">',
+            post_page.rendered_content,
+        )
+        self.assertEqual(
+            self.receipts(), {posts[4].pk: "opened", posts[5].pk: "ignored", posts[6].pk: "ignored"}
         )
         opened = []
         while "You have no unread posts" not in (output := self.call(CmdBoard(), "/new")):

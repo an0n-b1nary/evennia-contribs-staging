@@ -3,14 +3,21 @@
 """
 Web views for evennia_boards. Requires [web] extra.
 
-Read-only:
+Reading:
     /boards/                            BoardListView
     /boards/<pk>/                       BoardDetailView
+    /boards/<pk>/posts/<post_id>/       PostDetailView
+    /boards/<pk>/mark-read/             BoardMarkReadView (POST only)
 
 Authoring (login + active puppet required):
     /boards/<pk>/new/                   PostCreateView
     /boards/<pk>/posts/<post_id>/reply/ PostReplyView
     /boards/<pk>/posts/<post_id>/edit/  PostEditView
+
+Read state follows ``+bb``: listing a board marks nothing read but the
+placeholders it shows, opening a post marks that post read, and Mark board
+read does what ``+bb/catchup <board>`` does. Every write goes through
+``evennia_boards.presentation``.
 
 Permission rules:
     - Read-only boards: non-staff cannot post or reply.
@@ -20,14 +27,16 @@ Permission rules:
 Wire into your game's URLconf::
 
     from django.urls import include, path
-    urlpatterns += [path("", include("evennia_boards.urls"))]
+    urlpatterns += [path("", include(("evennia_boards.urls", "evennia_boards")))]
 """
 
+from django.contrib import messages
+from django.contrib.auth.views import redirect_to_login
 from django.core.exceptions import PermissionDenied
-from django.http import HttpResponseRedirect
+from django.http import Http404, HttpResponseRedirect
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
-from django.views.generic import DetailView, FormView, ListView
+from django.views.generic import DetailView, FormView, ListView, TemplateView, View
 from evennia.objects.models import ObjectDB
 
 from evennia_boards.authoring import BoardsAuthoringMixin
@@ -36,11 +45,15 @@ from evennia_boards.models import Board, Post, PostVersion
 from evennia_boards.permissions import get_character_id, is_staff_user
 from evennia_boards.presentation import (
     HIDDEN_PARENT_LABEL,
+    catch_up,
     commit_rendered_state,
     read_marks,
+    unread_on_board,
     unread_post_count,
     web_policy,
 )
+
+LOGIN_URL = "/accounts/login/"
 
 
 class BoardListView(ListView):
@@ -116,7 +129,13 @@ class BoardListView(ListView):
 
 
 class BoardDetailView(DetailView):
-    """Board detail showing posts. Supports ?show_replies=0 to hide replies."""
+    """A board's posts by number, title, author and date, without content.
+
+    Supports ``?show_replies=0`` to list top-level posts only. Listing marks
+    nothing read except the placeholders it shows, and never moves the board
+    mark. Unread badges, the unread count and the Mark board read button use
+    ``unread_on_board`` over the whole board.
+    """
 
     model = Board
     template_name = "evennia_boards/board_detail.html"
@@ -143,14 +162,132 @@ class BoardDetailView(DetailView):
         if show_replies != "1":
             posts = posts.filter(parent_post__isnull=True)
         rows = list(posts.select_related("author", "board", "parent_post", "parent_post__author"))
-        policy = web_policy(self.request, staff=is_staff_user(self.request))
+        is_staff = is_staff_user(self.request)
+        policy = web_policy(self.request, staff=is_staff)
         projected = policy.project_many(rows)
         context["posts"] = [projected[row.pk] for row in rows if projected[row.pk] is not None]
         self._placeholder_ids = tuple(post.pk for post in context["posts"] if post.is_placeholder)
-        context["show_replies"] = show_replies == "1"
-        context["is_staff"] = is_staff_user(self.request)
-        context["character_id"] = get_character_id(self.request.user)
+        show_unread = self.request.user.is_authenticated
+        # The count and the button cover the whole board, replies included.
+        unread = (
+            unread_on_board(policy, board.pk, will_show_ids=self._placeholder_ids)
+            if show_unread
+            else []
+        )
+        character_id = get_character_id(self.request.user)
+        context.update(
+            show_replies=show_replies == "1",
+            show_unread=show_unread,
+            unread_ids={row.pk for row in unread},
+            unread_count=len(unread),
+            can_mark_read=bool(unread),
+            is_staff=is_staff,
+            character_id=character_id,
+            can_post=bool(character_id) and (not board.is_read_only or is_staff),
+            post_is_staff_action=board.is_read_only,
+        )
         return context
+
+
+class PostDetailView(TemplateView):
+    """One post with its reply headers, as ``+bb <board>/<post>`` shows it.
+
+    Opening the page marks that post read for the logged-in account after it
+    renders. Replies listed under it stay unread unless they are shown as
+    placeholders. A placeholder root is read, not opened, and a hidden root
+    with visible replies opens nothing. Archived posts, posts from another
+    board, and hidden roots with no visible reply are 404, as in game.
+
+    The next-unread link names the post ``+bb/new`` would open next if this
+    board were your only subscription, after this one is read. The
+    next-unread link points at a post and does not show it. A placeholder
+    named there stays unread until opened, like ``+bb/new`` choosing it.
+    """
+
+    template_name = "evennia_boards/post_detail.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        board = get_object_or_404(Board, pk=self.kwargs["pk"])
+        root = get_object_or_404(
+            Post.objects.select_related("author", "board", "parent_post", "parent_post__author"),
+            pk=self.kwargs["post_id"],
+            board=board,
+        )
+        is_staff = is_staff_user(self.request)
+        policy = web_policy(self.request, staff=is_staff)
+        thread = policy.open_thread(root)
+        if not thread.found:
+            raise Http404("No such post.")
+        self._policy, self._thread = policy, thread
+        post = thread.root
+        character_id = get_character_id(self.request.user)
+        can_edit = (
+            post is not None and bool(character_id) and (character_id == post.author_id or is_staff)
+        )
+        context.update(
+            board=board,
+            thread=thread,
+            post=post,
+            replies=thread.replies,
+            hidden_root_label=HIDDEN_PARENT_LABEL if post is None else None,
+            parent_linkable=bool(root.parent_post_id)
+            and root.parent_post is not None
+            and not root.parent_post.is_archived,
+            is_staff=is_staff,
+            character_id=character_id,
+            can_reply=bool(character_id)
+            and post is not None
+            and (not board.is_read_only or is_staff),
+            reply_is_staff_action=board.is_read_only,
+            can_edit=can_edit,
+            edit_is_staff_action=can_edit and character_id != post.author_id,
+            page_title=(
+                HIDDEN_PARENT_LABEL if post is None else f"Post #{post.post_number}: {post.title}"
+            ),
+        )
+        show_unread = self.request.user.is_authenticated
+        rows = []
+        if show_unread:
+            will_show = (*thread.opened_ids, *thread.placeholder_ids)
+            rows = unread_on_board(policy, board.pk, will_show_ids=will_show, persist_hidden=False)
+        context["show_unread"] = show_unread
+        # Like +bb <board>/<post>, persist hides only for the thread shown here.
+        next_row = rows[0] if rows else None
+        context["next_unread"] = (
+            policy.project_many([next_row], persist_hidden=False)[next_row.pk] if next_row else None
+        )
+        context["reply_unread_ids"] = {row.pk for row in rows}
+        return context
+
+    def render_to_response(self, context, **response_kwargs):
+        response = super().render_to_response(context, **response_kwargs)
+        response["Cache-Control"] = "private, no-store"
+        if getattr(self.request.user, "is_authenticated", False):
+            policy, thread = self._policy, self._thread
+            response.add_post_render_callback(lambda rendered: policy.commit_thread(thread))
+        return response
+
+
+class BoardMarkReadView(View):
+    """Mark a board read, as ``+bb/catchup <board>`` does. POST only.
+
+    GET and HEAD get 405. Django's CSRF middleware checks the token. Catch-up
+    takes the account lock and reads the newest active post inside it, so a
+    post created after that read stays unread, the same as typing
+    ``+bb/catchup <board>``.
+    """
+
+    http_method_names = ("post",)
+
+    def post(self, request, pk):
+        board = get_object_or_404(Board, pk=pk)
+        board_url = reverse("evennia_boards:board-detail", kwargs={"pk": board.pk})
+        if not getattr(request.user, "is_authenticated", False):
+            return redirect_to_login(board_url, login_url=LOGIN_URL)
+        catch_up(request.user, [board.pk])
+        messages.success(request, f"Marked {board.name} read.", fail_silently=True)
+        return HttpResponseRedirect(board_url)
 
 
 class PostCreateView(BoardsAuthoringMixin, FormView):

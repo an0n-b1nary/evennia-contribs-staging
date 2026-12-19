@@ -35,6 +35,7 @@ from evennia_boards.views import (
     BoardDetailView,
     BoardListView,
     PostCreateView,
+    PostDetailView,
     PostEditView,
     PostReplyView,
 )
@@ -997,15 +998,21 @@ class TestWebPagesRender(EvenniaTest):
     def test_board_detail_renders_posts_and_replies(self):
         html = self._render(BoardDetailView, pk=self.board.pk)
         self.assertIn("First Post", html)
-        self.assertIn("Reply text.", html)
         self.assertIn(f"Re: #{self.post.post_number}", html)
+        self.assertNotIn("Reply text.", html)
+        self.assertIn(f'href="/boards/{self.board.pk}/posts/{self.reply.pk}/"', html)
 
-    def test_board_detail_keeps_long_title_and_byline_separate(self):
-        self.post.title = "A very long post title that should truncate before the controls"
+    def test_post_detail_renders_the_post_and_its_replies(self):
+        html = self._render(PostDetailView, pk=self.board.pk, post_id=self.post.pk)
+        self.assertIn("Body text.", html)
+        self.assertIn("Re: First Post", html)
+        self.assertNotIn("Reply text.", html)
+
+    def test_post_detail_wraps_a_long_title(self):
+        self.post.title = "A very long post title that should wrap on a narrow screen"
         self.post.save(update_fields=["title"])
-        html = self._render(BoardDetailView, pk=self.board.pk)
-        self.assertIn("evennia-boards-post-title", html)
-        self.assertIn("evennia-boards-post-byline", html)
+        html = self._render(PostDetailView, pk=self.board.pk, post_id=self.post.pk)
+        self.assertIn(f'<h1 class="evennia-boards-heading">#1 {self.post.title}</h1>', html)
 
     def test_board_detail_offers_no_authoring_links_to_anonymous(self):
         html = self._render(BoardDetailView, pk=self.board.pk)
@@ -1015,11 +1022,19 @@ class TestWebPagesRender(EvenniaTest):
         with patch.object(self.account, "get_all_puppets", return_value=[self.char1]):
             html = self._render(BoardDetailView, user=self.account, pk=self.board.pk)
         self.assertIn(f"/boards/{self.board.pk}/new/", html)
+        self.assertNotIn(f"/boards/{self.board.pk}/posts/{self.post.pk}/edit/", html)
+        with patch.object(self.account, "get_all_puppets", return_value=[self.char1]):
+            html = self._render(
+                PostDetailView, user=self.account, pk=self.board.pk, post_id=self.post.pk
+            )
         self.assertIn(f"/boards/{self.board.pk}/posts/{self.post.pk}/edit/", html)
 
     def test_board_detail_renders_its_empty_state(self):
         empty = _make_board("Silent", order=5)
-        self.assertIn("No posts on this board yet.", self._render(BoardDetailView, pk=empty.pk))
+        self.assertIn(
+            "No posts yet. Write the first one with New Post",
+            self._render(BoardDetailView, pk=empty.pk),
+        )
 
     # -- authoring forms ----------------------------------------------------
 

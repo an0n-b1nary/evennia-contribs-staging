@@ -10,7 +10,7 @@ Models:
 - PostReadReceipt: per-account read receipts for single posts, with a reason
   (``opened`` or ``ignored``). Only ``ignored`` rows affect Inbox discovery.
 - BoardReadMark: per-account, per-board high-water read mark. Only ``+bb/catchup``
-  raises it; page views never change it.
+  and the website's Mark board read raise it; page views never change it.
 - Subscription: account-level board subscriptions with last-notified timestamp.
 - PostVersion(AbstractVersion): append-only edit history for posts.
 - PostCalendarLink: optional bridge linking a Post to a calendar event. The
@@ -277,8 +277,9 @@ class BoardReadMark(models.Model):
     """Account-wide high-water read mark for one board.
 
     Every active post with ``post_number`` at or below the mark counts as read
-    for the account. Only ``+bb/catchup`` raises it; page views never change
-    it. Marks recorded by website board views before 0.6.5 are kept.
+    for the account. Only ``+bb/catchup`` and Mark board read raise it; page
+    views never change it. Marks recorded by website board views before 0.6.5
+    are kept.
     """
 
     account = models.ForeignKey(
