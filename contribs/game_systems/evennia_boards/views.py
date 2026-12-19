@@ -91,7 +91,8 @@ class BoardListView(ListView):
         marks = read_marks(account) if account.is_authenticated else {}
         boards = list(context["boards"])
         context["boards"] = boards
-        policy = web_policy(self.request, staff=is_staff_user(self.request))
+        context["is_staff"] = is_staff_user(self.request)
+        policy = web_policy(self.request, staff=context["is_staff"])
         rows = list(
             Post.objects.filter(board_id__in=[board.pk for board in boards])
             .select_related("author", "board", "parent_post", "parent_post__author")

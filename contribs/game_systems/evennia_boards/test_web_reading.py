@@ -268,7 +268,7 @@ class TestBoardPage(WebReadingFixture, EvenniaCommandTest):
         )
         news = Board.objects.create(name="News", order=2, is_read_only=True)
         html = self.board_page(board=news)
-        self.assertIn("No posts yet. Only staff post on this board.", html)
+        self.assertIn("No posts yet. Only staff post on this board.</p>", html)
         self.assertIn('<span class="badge badge-warning">Read-only</span>', html)
 
     def test_anonymous_sees_titles_without_badges_button_or_writes(self):
@@ -456,7 +456,7 @@ class TestPostPage(WebReadingFixture, EvenniaCommandTest):
         notice = self.post("Notice", board=news)
         html = self.post_page(notice)
         self.assertNotIn("Reply</a>", html)
-        self.assertIn("No replies yet. Only staff reply on this board.", html)
+        self.assertIn("No replies yet. Only staff reply on this board.</li>", html)
         with override_settings(EVENNIA_WEB_STAFF_PREDICATE=STAFF):
             html = self.post_page(notice)
         self.assertIsNone(self.actions(html, "Player actions"))
@@ -857,8 +857,15 @@ class TestBoardIndex(WebReadingFixture, EvenniaCommandTest):
         news = Board.objects.create(name="News", order=2, is_read_only=True)
         row = self.row(self.index(), news)
         self.assertIn('<span class="badge badge-warning">Read-only</span>', row)
-        self.assertIn("No posts yet. Only staff post on this board.", row)
+        self.assertIn("No posts yet. Only staff post on this board.</span>", row)
         self.assertNotIn("Read-only", self.row(self.index(), self.general))
+        with override_settings(EVENNIA_WEB_STAFF_PREDICATE=STAFF):
+            staff_row = self.row(self.index(), news)
+        self.assertIn(
+            "No posts yet. Only staff post on this board. Write one with New Post on the "
+            "board's page, or <code>+bb/post</code> in game.</span>",
+            staff_row,
+        )
 
     def test_board_type_badge_ic_and_ooc(self):
         scenes = Board.objects.create(name="Scenes", order=2, board_type=Board.BoardType.IC)
