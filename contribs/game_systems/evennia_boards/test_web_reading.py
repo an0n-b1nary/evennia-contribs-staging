@@ -13,6 +13,7 @@ Links ``ignore_mode_requested`` receiver.
 """
 
 import re
+from pathlib import Path
 from unittest.mock import patch
 
 from django.contrib.auth.models import AnonymousUser
@@ -21,7 +22,7 @@ from django.contrib.messages.storage.fallback import FallbackStorage
 from django.http import Http404
 from django.middleware.csrf import CsrfViewMiddleware
 from django.test import override_settings
-from django.urls import reverse
+from django.urls import resolve, reverse
 from evennia.utils.test_resources import EvenniaCommandTest
 
 from evennia_boards import presentation
@@ -45,6 +46,7 @@ from evennia_boards.test_reading import PLACEHOLDER, ReadingFixture, _character
 from evennia_boards.test_reading import urlpatterns as urlpatterns
 from evennia_boards.views import (
     BoardDetailView,
+    BoardListView,
     BoardMarkReadView,
     PostCreateView,
     PostDetailView,
@@ -792,3 +794,112 @@ class TestAccessibleForms(WebReadingFixture, EvenniaCommandTest):
         region = re.search(r'<div id="id_content_errors"(.*?)</div>', html, re.S).group(1)
         self.assertIn('role="alert"', region)
         self.assertIn("This field is required.", region)
+
+
+@override_settings(ROOT_URLCONF=__name__)
+class TestBoardIndex(WebReadingFixture, EvenniaCommandTest):
+    def index(self, user="account"):
+        user = self.account if user == "account" else user
+        return self.render(BoardListView, user, path="/boards/").content.decode()
+
+    def row(self, html, board):
+        """The index row for one board."""
+        link = reverse("evennia_boards:board-detail", args=[board.pk])
+        start = html.index(f'<a href="{link}">')
+        return html[html.rindex("<tr", 0, start) : html.index("</tr>", start)]
+
+    def test_last_post_cell_merges_title_author_and_date_and_links_the_post_page(self):
+        self.post("Older")
+        latest = self.post("Newest")
+        html = self.index()
+        self.assertNotIn("Last author", html)
+        self.assertNotIn('scope="col">Type</th>', html)
+        row = self.row(html, self.general)
+        self.assertIn(f'<a href="{self.url(latest)}">Newest</a>', row)
+        self.assertIn(f"Writer &middot; {latest.created_at:%Y-%m-%d %H:%M}", row)
+
+    def test_last_post_link_opens_and_marks_the_post_read(self):
+        self.posts(2)
+        latest = self.post("Newest")
+        html = self.index()
+        self.assertIn("3 unread", html)
+        href = re.search(r'<a href="(/boards/\d+/posts/\d+/)">Newest</a>', html).group(1)
+        match = resolve(href)
+        request = self.web_request(self.account, href)
+        match.func(request, **match.kwargs).render()
+        self.assertEqual(self.receipts(), {latest.pk: "opened"})
+        self.assertIn("2 unread", self.index())
+
+    def test_empty_board_shows_no_unattributed_or_read_and_names_new_post_and_bb_post(self):
+        html = self.index()
+        row = self.row(html, self.general)
+        self.assertNotIn("Unattributed", row)
+        self.assertNotIn(">Read<", row)
+        self.assertNotIn("unread", row)
+        self.assertIn(
+            "No posts yet. Write one with New Post on the board's page, or "
+            "<code>+bb/post</code> in game.",
+            row,
+        )
+
+    def test_read_only_board_has_badge_and_staff_only_empty_state(self):
+        news = Board.objects.create(name="News", order=2, is_read_only=True)
+        row = self.row(self.index(), news)
+        self.assertIn('<span class="badge badge-warning">Read-only</span>', row)
+        self.assertIn("No posts yet. Only staff post on this board.", row)
+        self.assertNotIn("Read-only", self.row(self.index(), self.general))
+
+    def test_board_type_badge_ic_and_ooc(self):
+        scenes = Board.objects.create(name="Scenes", order=2, board_type=Board.BoardType.IC)
+        html = self.index()
+        self.assertIn(
+            '<span class="badge badge-secondary">OOC</span>', self.row(html, self.general)
+        )
+        self.assertIn('<span class="badge badge-info">IC</span>', self.row(html, scenes))
+
+    def test_unread_badge_only_when_count_is_positive(self):
+        self.posts(2)
+        html = self.index()
+        self.assertIn('<span class="badge badge-primary">2 unread</span>', html)
+        catch_up(self.account, [self.general.pk])
+        html = self.index()
+        self.assertNotIn("unread</span>", html)
+        self.assertNotIn(">Read<", html)
+        self.assertNotIn("unread", self.index(user=None).lower())
+
+    def test_stacked_mobile_markup_keeps_headers_and_labels_every_shown_cell(self):
+        Board.objects.create(name="Empty", order=2)
+        self.posts(1)
+        html = self.index()
+        self.assertIn(
+            '<div class="evennia-boards-table-scroll" role="region" '
+            'aria-label="Bulletin boards" tabindex="0">',
+            html,
+        )
+        self.assertEqual(html.count('role="columnheader" scope="col"'), 4)
+        body = html[html.index("<tbody") : html.index("</tbody>")]
+        cells = re.findall(r"<td([^>]*)>(.*?)</td>", body, re.S)
+        self.assertEqual(len(cells), 8)
+        for attrs, content in cells:
+            if "evennia-boards-cell-empty" in attrs:
+                self.assertEqual(content, "")
+            else:
+                self.assertTrue(
+                    content.startswith(
+                        '<span class="evennia-boards-cell-label" aria-hidden="true">'
+                    ),
+                    content,
+                )
+        self.assertEqual(sum("evennia-boards-cell-empty" in attrs for attrs, _ in cells), 1)
+
+    def test_stylesheet_stacks_rows_and_hides_empty_cells_below_640px(self):
+        css = (
+            Path(presentation.__file__).parent / "static/evennia_boards/css/evennia_boards.css"
+        ).read_text()
+        blocks = re.findall(r"@media \(max-width: 640px\) \{(.*?)\n\}", css, re.S)
+        stack = next(block for block in blocks if "evennia-boards-table-stack" in block)
+        self.assertIn(".evennia-boards-table-stack td", stack)
+        self.assertIn("display: block", stack)
+        self.assertIn(
+            ".evennia-boards-table-stack .evennia-boards-cell-empty { display: none; }", stack
+        )

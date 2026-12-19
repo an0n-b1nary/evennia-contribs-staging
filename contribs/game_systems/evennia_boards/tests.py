@@ -990,8 +990,10 @@ class TestWebPagesRender(EvenniaTest):
 
     def test_empty_board_and_anonymous_unread_render(self):
         Post.objects.all().delete()
-        self.assertIn("No posts yet.", self._render(BoardListView))
-        self.assertNotIn("Unread</th>", self._render(BoardListView))
+        html = self._render(BoardListView)
+        self.assertIn("No posts yet.", html)
+        self.assertNotIn("Unattributed", html)
+        self.assertNotIn("Unread</th>", html)
 
     # -- board detail -------------------------------------------------------
 

@@ -49,7 +49,6 @@ from evennia_boards.presentation import (
     commit_rendered_state,
     read_marks,
     unread_on_board,
-    unread_post_count,
     web_policy,
 )
 
@@ -108,27 +107,14 @@ class BoardListView(ListView):
         placeholder_ids = []
         for board in boards:
             latest = latest_by_board.get(board.pk)
-            board.latest_title = latest.title if latest else None
-            board.latest_author = latest.author_name if latest else ""
-            board.latest_number = latest.post_number if latest else None
-            board.latest_time = latest.created_at if latest else None
-            board.latest_placeholder = bool(latest and latest.is_placeholder)
-            board.has_posts = any(row.board_id == board.pk for row in rows)
+            board.latest = latest
             if latest and latest.is_placeholder:
                 placeholder_ids.append(latest.pk)
-            if account.is_authenticated:
-                candidates = Post.objects.filter(
-                    board=board,
-                    post_number__gt=marks.get(board.pk, 0),
-                ).select_related("author", "board", "parent_post", "parent_post__author")
-                board.unread_count = unread_post_count(
-                    policy.viewer,
-                    candidates,
-                    context=policy,
-                    placeholder_ids=placeholder_ids,
-                )
-            else:
-                board.unread_count = 0
+            board.unread_count = (
+                len(unread_on_board(policy, board.pk, marks=marks, will_show_ids=placeholder_ids))
+                if account.is_authenticated
+                else 0
+            )
         self._placeholder_ids = tuple(placeholder_ids)
         return context
 
