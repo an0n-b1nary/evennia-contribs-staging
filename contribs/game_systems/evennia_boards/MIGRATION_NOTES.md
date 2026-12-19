@@ -38,9 +38,11 @@ upgrade are lost; the retained Attribute holds the pre-upgrade marks) and
 renames the table back.
 
 The standalone login message and `board_unread_notified.unread_count` now count
-only posts that are new since the checkpoint and still unread. Login
-checkpoints, claims and Inbox state are untouched by reading. The golden schema
-snapshot was regenerated from the synthetic builder after this migration.
+only posts that are new since the checkpoint and still unread. Reading leaves
+login checkpoints and standalone claims alone. With Notices installed, the
+shared read transition resolves only covered Inbox activity for that account.
+The golden schema snapshot was regenerated from the synthetic builder after
+this migration.
 
 ## 0.6.0 — optional ignore presentation and unread receipts (2026-11-06)
 

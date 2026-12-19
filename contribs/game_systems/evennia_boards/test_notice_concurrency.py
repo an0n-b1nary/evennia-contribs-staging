@@ -6,7 +6,7 @@ import sqlite3
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Barrier, Event
+from threading import Barrier, Event, Lock, local
 from unittest.mock import patch
 
 from django.apps import apps
@@ -251,6 +251,144 @@ class BoardsWriterTests(TransactionTestCase):
     }
 )
 class BoardsRowLockTests(TransactionTestCase):
+    @skipUnlessDBFeature("has_select_for_update_nowait")
+    def test_shared_character_readers_lock_retained_recipients_in_identity_order(self):
+        from evennia.utils.create import create_account, create_object
+
+        from evennia_notices import services as notice_services
+        from evennia_notices.board_activity import post_key
+        from evennia_notices.models import BoardPostActivity, BoardPostDelivery, Recipient
+
+        first = create_account("Reverse recipient reader one", "", "synthetic-reverse-lock")
+        second = create_account("Reverse recipient reader two", "", "synthetic-reverse-lock")
+        old_character = create_object(
+            "evennia.DefaultCharacter", key="Retained old roster character", nohome=True
+        )
+        current_character = create_object(
+            "evennia.DefaultCharacter", key="Current shared character", nohome=True
+        )
+        author_account = create_account("Reverse recipient author", "", "synthetic-reverse-lock")
+        author = create_object(
+            "evennia.DefaultCharacter", key="Reverse recipient author", nohome=True
+        )
+        author_account.characters.add(author)
+        first.characters.add(old_character, current_character)
+        second.characters.add(old_character, current_character)
+
+        board = Board.objects.create(name="Reverse recipient lock board")
+        with patch.object(notices, "post_committed"):
+            old_post = Post.create_post(board, author, "Old retained grant", "")
+            current_post = Post.create_post(board, author, "Current shared grant", "")
+
+        # Deliberately make recipient primary-key order disagree with character
+        # order. Account one later drops the character whose grant it retains.
+        current_recipient = Recipient.objects.create(character=current_character)
+        old_recipient = Recipient.objects.create(character=old_character)
+        first_owner = Recipient.objects.create(account=first)
+        second_owner = Recipient.objects.create(account=second)
+        self.assertGreater(old_recipient.pk, current_recipient.pk)
+        first.characters.remove(old_character)
+
+        old_activity = BoardPostActivity.objects.create(
+            account=first,
+            post_key=post_key(old_post.pk, old_post.created_at),
+            post_id=old_post.pk,
+            board_id=board.pk,
+            post_created_at=old_post.created_at,
+            current_source="topics",
+            state=BoardPostActivity.State.ACTIVE,
+            delivery_mode="summary",
+        )
+        old_delivery = BoardPostDelivery.objects.create(
+            activity=old_activity,
+            account=first,
+            recipient=old_recipient,
+            source="topics",
+            event_id="retained-character-topic-event",
+            state=BoardPostDelivery.State.ACTIVE,
+        )
+        old_activity.current_delivery = old_delivery
+        old_activity.save(update_fields=("current_delivery",))
+        current_activity = BoardPostActivity.objects.create(
+            account=second,
+            post_key=post_key(current_post.pk, current_post.created_at),
+            post_id=current_post.pk,
+            board_id=board.pk,
+            post_created_at=current_post.created_at,
+            current_source="topics",
+            state=BoardPostActivity.State.ACTIVE,
+            delivery_mode="summary",
+        )
+        current_delivery = BoardPostDelivery.objects.create(
+            activity=current_activity,
+            account=second,
+            recipient=current_recipient,
+            source="topics",
+            event_id="current-character-topic-event",
+            state=BoardPostDelivery.State.ACTIVE,
+        )
+        current_activity.current_delivery = current_delivery
+        current_activity.save(update_fields=("current_delivery",))
+
+        lock_barrier = Barrier(2)
+        observation_lock = Lock()
+        trace = local()
+        orders = {first.pk: [], second.pk: []}
+        lock_recipients = notice_services._lock_recipients
+
+        def record_lock_order(identities, *, using):
+            order = tuple(
+                sorted(
+                    identities,
+                    key=lambda identity: (0 if identity[0] == "account" else 1, identity[1]),
+                )
+            )
+            with observation_lock:
+                orders[trace.account_id].append(order)
+            lock_barrier.wait(timeout=10)
+            return lock_recipients(identities, using=using)
+
+        def read_activity(account_id, post_id):
+            try:
+                trace.account_id = account_id
+                with connections["default"].cursor() as cursor:
+                    cursor.execute("SET lock_timeout = '10s'")
+                account = AccountDB.objects.get(pk=account_id)
+                commit_rendered_state(account, opened_ids={post_id})
+            finally:
+                connections.close_all()
+
+        expected = (
+            ("account", first.pk),
+            ("character", old_character.pk),
+            ("character", current_character.pk),
+        )
+        second_expected = (
+            ("account", second.pk),
+            ("character", old_character.pk),
+            ("character", current_character.pk),
+        )
+        with (
+            patch.object(notice_services, "_lock_recipients", side_effect=record_lock_order),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            first_read = pool.submit(read_activity, first.pk, old_post.pk)
+            second_read = pool.submit(read_activity, second.pk, current_post.pk)
+            first_read.result(timeout=20)
+            second_read.result(timeout=20)
+
+        self.assertEqual(old_delivery.__class__.objects.get(pk=old_delivery.pk).state, "resolved")
+        self.assertEqual(
+            current_delivery.__class__.objects.get(pk=current_delivery.pk).state,
+            "resolved",
+        )
+        self.assertTrue(orders[first.pk])
+        self.assertTrue(orders[second.pk])
+        self.assertTrue(all(order == expected for order in orders[first.pk]))
+        self.assertTrue(all(order == second_expected for order in orders[second.pk]))
+        self.assertEqual(first_owner.pk, Recipient.objects.get(account=first).pk)
+        self.assertEqual(second_owner.pk, Recipient.objects.get(account=second).pk)
+
     @skipUnlessDBFeature("has_select_for_update_nowait")
     def test_handled_marker_serializes_with_native_unsubscribe_and_reenrollment(self):
         from evennia.utils.create import create_account, create_object

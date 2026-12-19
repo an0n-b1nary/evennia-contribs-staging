@@ -354,10 +354,11 @@ def _flush(work, using):
         callback(by_character, managed)
     fresh_board_subjects = defaultdict(set)
     for (character_id, subject, occurrence), paths in grouped.items():
+        canonical_subject = subject if isinstance(subject, str) else subject_key(subject)
         outbox = TopicOutbox.objects.using(using).create(
             recipient=owners[character_id],
             occurrence=occurrence or "",
-            subject=subject_key(subject),
+            subject=canonical_subject,
         )
         TopicEvidence.objects.using(using).bulk_create(
             [
@@ -376,8 +377,8 @@ def _flush(work, using):
                 for (path, follow, actor), viewers in paths.items()
             ]
         )
-        if isinstance(subject, str) and subject.startswith("evennia_boards.post:"):
-            fresh_board_subjects[subject].add(outbox.pk)
+        if canonical_subject.startswith("evennia_boards.post:"):
+            fresh_board_subjects[canonical_subject].add(outbox.pk)
         else:
             transaction.on_commit(
                 lambda row=outbox: _dispatch(row.pk, using, fresh=True),
@@ -562,10 +563,15 @@ def _visible_path(paths, context, using, *, pending=False, witnessed_account=Non
     cache = {}
     deferred = False
     for path in paths:
-        if (pending or witnessed_account is not None) and context.account.pk not in path.witness[
-            "viewers"
-        ]:
-            continue
+        if pending or witnessed_account is not None:
+            witness_data = path.witness if isinstance(path.witness, dict) else {}
+            viewers = witness_data.get("viewers")
+            if (
+                not isinstance(viewers, list)
+                or any(type(viewer) is not int for viewer in viewers)
+                or context.account.pk not in viewers
+            ):
+                continue
         policy = _actor_policy(path, context.account, using, cache)
         if policy == "defer":
             deferred = True
@@ -611,11 +617,28 @@ class TopicsSource:
         if event.recipient_kind != "character" or event.recipient_id != context.character.pk:
             return None
         using = context.character._state.db or DEFAULT_DB_ALIAS
-        if event.payload.get("scope") == "board-post-v1":
-            if event.payload.get("claim") is not None:
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        claim = None
+        managed_board_event = payload.get("scope") == "board-post-v1"
+        if managed_board_event:
+            if payload.get("claim") is not None:
                 return None
+        elif type(payload.get("claim")) is int:
+            claim = (
+                TopicItemReceipt.objects.using(using)
+                .filter(pk=payload["claim"], recipient__character=context.character)
+                .first()
+            )
+            managed_board_event = bool(claim and claim.subject.startswith("evennia_boards.post:"))
+        elif payload.get("scope"):
+            return None
+
+        if managed_board_event:
+            from .board_activity import storage_ready
             from .models import BoardPostDelivery
 
+            if not storage_ready(using):
+                return None
             grant = (
                 BoardPostDelivery.objects.using(using)
                 .filter(
@@ -624,22 +647,47 @@ class TopicsSource:
                     source="topics",
                     event_id=event.event_id,
                 )
+                .select_related("receipt", "item_receipt")
                 .first()
             )
-            if grant is None:
+            if (
+                grant is None
+                or (claim is not None and grant.item_receipt_id != claim.pk)
+                or (
+                    grant.receipt is None
+                    and not (
+                        payload.get("scope") == "board-post-v1"
+                        and event.event_id.startswith("board-topic-")
+                    )
+                )
+            ):
                 return None
-            paths = grant.evidence.order_by("pk")
+            from .services import _fingerprint
+
+            source_event = NoticeEvent(
+                event.event_id,
+                event.occurred_at,
+                event.subject,
+                event.actors,
+                event.payload,
+                event.replacement_key,
+                event.action_kind,
+            )
+            if grant.fingerprint != _fingerprint(source_event):
+                return None
+            if claim is not None and (
+                grant.receipt_id != claim.delivery_id
+                or grant.receipt.event_id != event.event_id
+                or grant.receipt.fingerprint != grant.fingerprint
+            ):
+                return None
             return _visible_path(
-                paths,
+                grant.evidence.order_by("pk"),
                 context,
                 using,
                 witnessed_account=context.account.pk,
             )
-        claim = (
-            TopicItemReceipt.objects.using(using)
-            .filter(pk=event.payload["claim"], recipient__character=context.character)
-            .first()
-        )
+
         return _visible_path(claim.paths.order_by("pk"), context, using) if claim else None
 
     def evaluate(self, events, context):
@@ -683,9 +731,14 @@ def _group_key(topic):
 def _bind_scoped_topic_receipt(
     activity, account, recipient, outbox, evidence, witness, using, *, state
 ):
-    """Bind a retained legacy occurrence receipt to this exact Board grant."""
+    """Bind an immutable retained Topics receipt to this exact Board grant."""
     from .board_activity import reactivate_transferred_delivery
-    from .models import BoardPostDelivery, BoardPostGrantEvidence, ViewerSuppression
+    from .models import (
+        BoardPostDelivery,
+        BoardPostGrantEvidence,
+        TopicOccurrenceReceipt,
+        ViewerSuppression,
+    )
 
     receipt = (
         DeliveryReceipt.objects.using(using)
@@ -707,6 +760,12 @@ def _bind_scoped_topic_receipt(
     ):
         return None
     event = receipt.stored_event
+    occurrence = None
+    if outbox.occurrence:
+        occurrence, _ = TopicOccurrenceReceipt.objects.using(using).get_or_create(
+            recipient=recipient,
+            occurrence=outbox.occurrence,
+        )
     claim_id = event.payload.get("claim") if isinstance(event.payload, dict) else None
     claim = (
         TopicItemReceipt.objects.using(using).filter(pk=claim_id, recipient=recipient).first()
@@ -721,6 +780,7 @@ def _bind_scoped_topic_receipt(
         defaults={
             "receipt": receipt,
             "item_receipt": claim,
+            "occurrence": occurrence,
             "source": "topics",
             "fingerprint": receipt.fingerprint,
             "state": state,
@@ -741,8 +801,11 @@ def _bind_scoped_topic_receipt(
             )
         ):
             return None
+        if delivery.occurrence_id not in (None, getattr(occurrence, "pk", None)):
+            return None
         delivery.receipt = receipt
         delivery.item_receipt = claim
+        delivery.occurrence = occurrence
         delivery.fingerprint = receipt.fingerprint
         delivery.hint_attempted_at = event.hint_attempted_at
         delivery.save(
@@ -750,6 +813,7 @@ def _bind_scoped_topic_receipt(
             update_fields=(
                 "receipt",
                 "item_receipt",
+                "occurrence",
                 "fingerprint",
                 "hint_attempted_at",
             ),
@@ -765,12 +829,6 @@ def _bind_scoped_topic_receipt(
         [BoardPostGrantEvidence(delivery=delivery, evidence=path) for path in evidence],
         ignore_conflicts=True,
     )
-    event.payload = {
-        "claim": None,
-        "group": _group_key(witness.topic),
-        "scope": "board-post-v1",
-    }
-    event.save(using=using, update_fields=("payload",))
     return delivery
 
 
@@ -830,6 +888,256 @@ def _retain_topic_deliveries(
     return deliveries
 
 
+def _compare_native_plot(owner, outbox, accounts, topic_account_ids, paths, using, *, fresh):
+    """Compare native Plot and Topics eligibility without creating a Topic receipt.
+
+    The caller commits any Plot winners immediately, then compares only the
+    returned Topic survivors with the independent Boards candidate.
+    """
+    info = {
+        "row": None,
+        "plots": set(),
+        "topics": set(),
+        "deferred": set(),
+        "plot_receipt_id": None,
+        "fresh": fresh,
+        "settled": False,
+    }
+    if not outbox.occurrence:
+        info["topics"] = set(topic_account_ids)
+        return info
+
+    from django.apps import apps
+
+    if not apps.is_installed("evennia_plots"):
+        if "plots" not in source_registry():
+            info["topics"] = set(topic_account_ids)
+        else:
+            info["deferred"] = set(topic_account_ids)
+        return info
+
+    try:
+        row, adapter = _plot_route(owner, outbox, using)
+    except (LookupError, RetryRouting):
+        info["deferred"] = set(topic_account_ids)
+        return info
+    info["row"] = row
+    if row is None:
+        info["topics"] = set(topic_account_ids)
+        return info
+
+    native = row.State
+    if row.state in {native.PENDING, native.INBOX}:
+        info["deferred"] = set(topic_account_ids)
+        return info
+    if row.state == native.MANAGED_ATTEMPTING:
+        if row.last_attempt and row.last_attempt > timezone.now() - timedelta(minutes=5):
+            info["deferred"] = set(topic_account_ids)
+            return info
+        row.state = native.MANAGED_UNCERTAIN
+        row.claim = None
+        row.save(update_fields=("state", "claim"))
+    existing = (
+        DeliveryReceipt.objects.using(using)
+        .filter(recipient=owner, source="plots", event_id=outbox.occurrence)
+        .first()
+    )
+    existing_occurrence = (
+        TopicOccurrenceReceipt.objects.using(using)
+        .filter(recipient=owner, occurrence=outbox.occurrence)
+        .first()
+    )
+    if existing is not None:
+        info["plot_receipt_id"] = existing.pk
+    if row.state in {native.MANAGED_FALLBACK_DELIVERED, native.MANAGED_UNCERTAIN} or existing:
+        info["settled"] = True
+        # A prior native occurrence is a terminal decision. It must not be
+        # followed by a fresh Topics delivery for the same occurrence.
+        return info
+    if row.state == native.MANAGED_OFFLINE:
+        info["fresh"] = False
+        info["topics"] = set(topic_account_ids)
+        return info
+    if row.state == native.SUPPRESSED:
+        # Native Plot evaluation already denied this account. A separately
+        # witnessed Topics path may still compete with Boards; do not defer
+        # that path or try to create a native fallback.
+        info["topics"] = set(topic_account_ids)
+        return info
+    if row.state != native.MANAGED_PENDING:
+        info["deferred"] = set(topic_account_ids)
+        return info
+
+    from evennia_plots.integrations.notices import _managed_route, event_for, stored_event
+
+    plot_event = stored_event(row)
+    token = _managed_route.set((row._state.db, row.character_id, row.event_key))
+    try:
+        for account in accounts:
+            if account.pk not in topic_account_ids and effective_mode(account, "plots") == "off":
+                continue
+            if account.pk in topic_account_ids and effective_mode(account, "topics") == "off":
+                continue
+            plot_mode = effective_mode(account, "plots")
+            if plot_mode == "off" or adapter is None:
+                if account.pk in topic_account_ids:
+                    info["topics"].add(account.pk)
+                continue
+            if _native_plot_suppressed(paths, plot_event, account.pk):
+                if account.pk in topic_account_ids:
+                    info["topics"].add(account.pk)
+                continue
+            outcome = evaluate(adapter, [plot_event], NoticeContext(account, owner.character))[
+                plot_event.event_id
+            ]
+            if outcome.status == "defer":
+                info["deferred"].add(account.pk)
+                continue
+            plot_wins = outcome.status == "visible" and (
+                account.pk not in topic_account_ids
+                or plot_mode == "immediate"
+                or effective_mode(account, "topics") == "summary"
+            )
+            if plot_wins:
+                info["plots"].add(account.pk)
+            elif account.pk in topic_account_ids:
+                info["topics"].add(account.pk)
+    finally:
+        _managed_route.reset(token)
+
+    if info["plots"]:
+        plot_event = event_for(row)
+        token = _managed_route.set((row._state.db, row.character_id, row.event_key))
+        try:
+            result = _route_locked(
+                owner,
+                owner.character,
+                source="plots",
+                event=plot_event,
+                policy_accounts=accounts,
+                grants=info["plots"],
+                transfer_id=None if info["fresh"] else plot_event.event_id,
+            )
+        finally:
+            _managed_route.reset(token)
+        if result.status not in {"retained", "duplicate"} or result.receipt is None:
+            info["deferred"].update(info["plots"])
+            info["plots"].clear()
+        else:
+            info["plot_receipt_id"] = int(result.receipt)
+    if existing_occurrence is not None:
+        for account_id, source in (existing_occurrence.grants or {}).items():
+            if source == "plots":
+                info["plots"].add(int(account_id))
+                info["topics"].discard(int(account_id))
+    return info
+
+
+def _create_scoped_topic_delivery(
+    activity,
+    account,
+    owner,
+    outbox,
+    paths,
+    witness,
+    account_owners,
+    using,
+    *,
+    fresh,
+):
+    """Create one immutable, exact-account Board-topic receipt after arbitration."""
+    from .board_activity import reactivate_transferred_delivery
+    from .models import (
+        BoardPostDelivery,
+        BoardPostGrantEvidence,
+        TopicOccurrenceReceipt,
+    )
+    from .services import _fingerprint, _route_locked
+
+    event_id = f"board-topic-{outbox.pk}-{account.pk}-{owner.character_id}"
+    event = NoticeEvent(
+        event_id,
+        outbox.created_at,
+        payload={"claim": None, "group": _group_key(witness.topic), "scope": "board-post-v1"},
+    )
+    claim, _ = TopicItemReceipt.objects.using(using).get_or_create(
+        recipient=owner,
+        subject=outbox.subject,
+    )
+    occurrence = None
+    if outbox.occurrence:
+        occurrence, _ = TopicOccurrenceReceipt.objects.using(using).get_or_create(
+            recipient=owner,
+            occurrence=outbox.occurrence,
+        )
+    TopicEvidence.objects.using(using).filter(pk__in=[path.pk for path in paths]).update(
+        claim=claim
+    )
+    provisional, created = BoardPostDelivery.objects.using(using).get_or_create(
+        activity=activity,
+        account=account,
+        recipient=owner,
+        event_id=event_id,
+        defaults={
+            "item_receipt": claim,
+            "occurrence": occurrence,
+            "source": "topics",
+            "fingerprint": _fingerprint(event),
+            "state": BoardPostDelivery.State.ACTIVE,
+        },
+    )
+    BoardPostGrantEvidence.objects.using(using).bulk_create(
+        [BoardPostGrantEvidence(delivery=provisional, evidence=path) for path in paths],
+        ignore_conflicts=True,
+    )
+    try:
+        with transaction.atomic(using=using):
+            result = _route_locked(
+                owner,
+                owner.character,
+                source="topics",
+                event=event,
+                policy_accounts=account_owners,
+                grants={account.pk},
+                transfer_id=None if fresh else event_id,
+            )
+            if result.status == "suppressed":
+                if provisional.receipt_id is None:
+                    provisional.delete(using=using)
+                return None
+            if result.status not in {"retained", "duplicate"} or result.receipt is None:
+                raise RetryRouting
+    except (RetryRouting, OperationalError):
+        if provisional.receipt_id is None:
+            provisional.delete(using=using)
+        raise
+
+    receipt = DeliveryReceipt.objects.using(using).get(pk=result.receipt)
+    if receipt.disposition != "retained":
+        if provisional.receipt_id is None:
+            provisional.delete(using=using)
+        return None
+    provisional.receipt = receipt
+    provisional.fingerprint = receipt.fingerprint
+    stored_event = receipt.stored_event if receipt.stored_event_id else None
+    provisional.hint_attempted_at = stored_event.hint_attempted_at if stored_event else None
+    if not reactivate_transferred_delivery(provisional, receipt, using=using):
+        if created:
+            provisional.delete(using=using)
+        raise RetryRouting
+    if provisional.occurrence_id not in (None, getattr(occurrence, "pk", None)):
+        raise RetryRouting
+    provisional.occurrence = occurrence
+    provisional.save(
+        using=using,
+        update_fields=("receipt", "fingerprint", "hint_attempted_at", "occurrence"),
+    )
+    if claim.delivery_id is None:
+        claim.delivery_id = receipt.pk
+        claim.save(using=using, update_fields=("delivery",))
+    return provisional, receipt, claim
+
+
 def _dispatch_fresh_board_subject(subject, using, outbox_ids):
     """Arbitrate one exact fresh Board cohort after its producer unit commits."""
     if _dispatch_board_subject(subject, using, fresh_ids=outbox_ids):
@@ -846,10 +1154,10 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
         return False
 
     from .board_activity import (
+        account_recipient_identities,
         ensure_activity,
         integration_ready,
         parse_board_subject,
-        reactivate_transferred_delivery,
         record_board_candidate,
         record_topic_candidate,
     )
@@ -864,24 +1172,38 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
         BoardPostActivity,
         BoardPostCandidate,
         BoardPostDelivery,
-        BoardPostGrantEvidence,
     )
     from .models import (
         NoticeEvent as StoredNoticeEvent,
     )
-    from .services import _fingerprint
 
-    pending_topic_evidence = Q(settled_at__isnull=True) | Q(
-        settled_reason="topics",
-        activity__state=BoardPostActivity.State.ACTIVE,
-        activity__current_source="topics",
-        activity__hint_attempted_at__isnull=True,
-        activity__current_delivery__state=BoardPostDelivery.State.ACTIVE,
-        activity__current_delivery__hint_attempted_at__isnull=True,
-        activity__current_delivery__acknowledged_at__isnull=True,
-        activity__current_delivery__read_at__isnull=True,
-        activity__current_delivery__cleared_at__isnull=True,
-        activity__current_delivery__resolved_at__isnull=True,
+    pending_topic_evidence = (
+        Q(settled_at__isnull=True)
+        | Q(
+            settled_reason="topics",
+            activity__state=BoardPostActivity.State.ACTIVE,
+            activity__current_source="topics",
+            activity__hint_attempted_at__isnull=True,
+            activity__current_delivery__state=BoardPostDelivery.State.ACTIVE,
+            activity__current_delivery__hint_attempted_at__isnull=True,
+            activity__current_delivery__acknowledged_at__isnull=True,
+            activity__current_delivery__read_at__isnull=True,
+            activity__current_delivery__cleared_at__isnull=True,
+            activity__current_delivery__resolved_at__isnull=True,
+        )
+        | Q(
+            settled_reason="boards",
+            activity__state=BoardPostActivity.State.ACTIVE,
+            activity__current_source="boards",
+            activity__hint_attempted_at__isnull=True,
+            activity__current_delivery__source="boards",
+            activity__current_delivery__state=BoardPostDelivery.State.ACTIVE,
+            activity__current_delivery__hint_attempted_at__isnull=True,
+            activity__current_delivery__acknowledged_at__isnull=True,
+            activity__current_delivery__read_at__isnull=True,
+            activity__current_delivery__cleared_at__isnull=True,
+            activity__current_delivery__resolved_at__isnull=True,
+        )
     )
 
     post_fields = parse_board_subject(subject, using=using)
@@ -934,6 +1256,11 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
     identities = {("account", aid) for aid in account_ids}
     identities.update({("character", cid) for cid in character_ids})
     identities.update(row.recipient.identity for row in active_grants)
+    identities = account_recipient_identities(
+        account_ids,
+        using=using,
+        extra_identities=identities,
+    )
 
     deferred_outboxes = set()
     with transaction.atomic(using=using):
@@ -987,6 +1314,12 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
         required_identities.update(row.recipient.identity for row in current_grants)
         if not required_identities <= identities:
             raise RetryRouting
+        expanded_identities = account_recipient_identities(
+            locked_accounts,
+            using=using,
+        )
+        if not expanded_identities <= identities:
+            raise RetryRouting
         # Lock every account owner before every character owner. _recipient
         # creates the lock rows atomically when this is the first route.
         owners = {}
@@ -999,33 +1332,10 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
             row.pk: row
             for row in TopicOutbox.objects.using(using)
             .filter(pk__in=outbox_ids)
-            .select_for_update()
+            .select_for_update(of=("self",))
             .select_related("recipient__character")
             .order_by("pk")
         }
-
-        for outbox in outboxes.values():
-            if not outbox.occurrence or outbox.settled_at is not None:
-                continue
-            character_id = outbox.recipient.character_id
-            owner = owners[("character", character_id)]
-            accounts = [
-                locked_accounts[aid] for aid in sorted(rechecked_membership.get(character_id, ()))
-            ]
-            if not accounts:
-                continue
-            try:
-                with transaction.atomic(using=using):
-                    _route_outbox(
-                        owner,
-                        outbox,
-                        accounts,
-                        using,
-                        fresh=outbox.pk in set(fresh_ids) and outbox.last_attempt is None,
-                    )
-            except (RetryRouting, OperationalError):
-                deferred_outboxes.add(outbox.pk)
-                continue
 
         path_by_id = {}
         for outbox in outboxes.values():
@@ -1034,12 +1344,13 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
         for candidate in current_candidates:
             path = candidate.evidence
             outbox = outboxes.get(path.outbox_id)
-            if outbox:
+            if outbox and _pending_paths(outbox, using, [path]):
                 path_by_id[path.pk] = (outbox, path)
 
         eligible = {}
         deferred_accounts = set()
         if getattr(settings, "NOTICES_TOPICS_ENABLED", True) and "topics" in source_registry():
+            adapter = source_registry().get("topics")
             for _path_id, (outbox, path) in sorted(path_by_id.items()):
                 character_id = outbox.recipient.character_id
                 owner = owners.get(("character", character_id))
@@ -1047,6 +1358,10 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
                     continue
                 for account_id in sorted(rechecked_membership.get(character_id, ())):
                     account = locked_accounts[account_id]
+                    if adapter is None or not adapter.available(
+                        NoticeContext(account, owner.character)
+                    ):
+                        continue
                     if account_id not in path.witness.get("viewers", ()):
                         continue
                     if account_id in path.suppressed_accounts:
@@ -1078,7 +1393,10 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
                         if occurrence is not None:
                             if occurrence.grants.get(str(account_id)) != "topics":
                                 continue
-                        else:
+                        elif outbox.settled_at is not None:
+                            # Old settled occurrences need retained native
+                            # receipt evidence. Fresh pending occurrences are
+                            # compared below, before any Topic receipt exists.
                             receipt = (
                                 DeliveryReceipt.objects.using(using)
                                 .filter(
@@ -1095,11 +1413,74 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
                                 .filter(receipt=receipt, account_id=account_id)
                                 .exists()
                             ):
-                                deferred_outboxes.add(outbox.pk)
                                 continue
                     eligible.setdefault(account_id, []).append(
                         (character_id, outbox, path, visible[1], visible[0])
                     )
+
+        native_info = {}
+        for outbox in outboxes.values():
+            if not outbox.occurrence or outbox.settled_at is not None:
+                continue
+            character_id = outbox.recipient.character_id
+            owner = owners[("character", character_id)]
+            topic_account_ids = {
+                account_id
+                for account_id, candidates in eligible.items()
+                if any(candidate[1].pk == outbox.pk for candidate in candidates)
+            }
+            accounts = [
+                locked_accounts[aid] for aid in sorted(rechecked_membership.get(character_id, ()))
+            ]
+            paths = [
+                path
+                for candidate_outbox, path in path_by_id.values()
+                if candidate_outbox.pk == outbox.pk
+            ]
+            try:
+                with transaction.atomic(using=using):
+                    info = _compare_native_plot(
+                        owner,
+                        outbox,
+                        accounts,
+                        topic_account_ids,
+                        paths,
+                        using,
+                        fresh=outbox.pk in set(fresh_ids) and outbox.last_attempt is None,
+                    )
+            except (RetryRouting, OperationalError):
+                info = {
+                    "row": None,
+                    "plots": set(),
+                    "topics": set(),
+                    "deferred": set(topic_account_ids),
+                    "plot_receipt_id": None,
+                    "fresh": False,
+                    "settled": False,
+                }
+            native_info[outbox.pk] = info
+            if info["deferred"]:
+                deferred_accounts.update(info["deferred"])
+                deferred_outboxes.add(outbox.pk)
+            for account_id, candidates in list(eligible.items()):
+                eligible[account_id] = [
+                    candidate
+                    for candidate in candidates
+                    if candidate[1].pk != outbox.pk or account_id in info["topics"]
+                ]
+                if not eligible[account_id]:
+                    eligible.pop(account_id)
+
+        occurrence_grants = defaultdict(dict)
+        for outbox_id, info in native_info.items():
+            for account_id in info["plots"]:
+                occurrence_grants[outbox_id][account_id] = "plots"
+
+        def remember_occurrence(account_id, candidates, source):
+            for candidate in candidates:
+                outbox = candidate[1]
+                if outbox.occurrence:
+                    occurrence_grants[outbox.pk][account_id] = source
 
         BActivity = BoardPostActivity
         for account_id in sorted(set(eligible) | deferred_accounts):
@@ -1156,6 +1537,9 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
                 BActivity.State.SETTLED,
             }:
                 continue
+            if activity.hint_attempted_at is not None:
+                remember_occurrence(account_id, candidates, activity.current_source)
+                continue
 
             from evennia_boards.notices import eligible_subscription_event_locked
 
@@ -1203,6 +1587,7 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
             )
 
             if board_candidate and not topic_wins:
+                remember_occurrence(account_id, candidates, "boards")
                 if not board_active:
                     if activity.hint_attempted_at is not None:
                         _retain_topic_deliveries(
@@ -1276,16 +1661,7 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
                 continue
 
             if topic_active:
-                # One account has one live alert for this post even when
-                # several of its characters witnessed the same topic.
-                if (
-                    activity.current_delivery
-                    and activity.current_delivery.recipient_id
-                    != owners[("character", character_id)].pk
-                ):
-                    current_character = activity.current_delivery.recipient.character_id
-                    if current_character is not None and current_character < character_id:
-                        continue
+                remember_occurrence(account_id, candidates, "topics")
                 current_event_id = activity.current_delivery.event_id
                 active_key = next(
                     (
@@ -1298,27 +1674,29 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
                     ),
                     None,
                 )
-                _retain_topic_deliveries(
-                    activity,
-                    account,
-                    candidates,
-                    using,
-                    active_key=active_key,
-                    grant_source="topics",
-                )
-                BoardPostCandidate.objects.using(using).filter(
-                    activity=activity,
-                    account_id=account_id,
-                    settled_at__isnull=True,
-                ).update(settled_at=timezone.now(), settled_reason="topics")
-                if board_candidate:
-                    SubscriptionPostHandling.objects.using(using).get_or_create(
-                        subscription_id=board_candidate[0].pk,
-                        post_id=post_id,
-                        post_created_at=anchor,
-                        defaults={"reason": SubscriptionPostHandling.Reason.TOPICS},
+                selected_key = (candidates[0][0], candidates[0][1].pk)
+                if active_key == selected_key:
+                    _retain_topic_deliveries(
+                        activity,
+                        account,
+                        candidates,
+                        using,
+                        active_key=active_key,
+                        grant_source="topics",
                     )
-                continue
+                    BoardPostCandidate.objects.using(using).filter(
+                        activity=activity,
+                        account_id=account_id,
+                        settled_at__isnull=True,
+                    ).update(settled_at=timezone.now(), settled_reason="topics")
+                    if board_candidate:
+                        SubscriptionPostHandling.objects.using(using).get_or_create(
+                            subscription_id=board_candidate[0].pk,
+                            post_id=post_id,
+                            post_created_at=anchor,
+                            defaults={"reason": SubscriptionPostHandling.Reason.TOPICS},
+                        )
+                    continue
 
             if topic_mode == "off":
                 continue
@@ -1328,112 +1706,49 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
                 for candidate_character, candidate_outbox, path, _, _ in candidates
                 if candidate_character == character_id and candidate_outbox.pk == outbox.pk
             ]
-            claim_created = False
+            provisional = None
             if outbox.occurrence:
-                deliveries = _retain_topic_deliveries(
+                provisional = _bind_scoped_topic_receipt(
                     activity,
                     account,
-                    candidates,
+                    current_owner,
+                    outbox,
+                    selected_paths,
+                    selected_witness,
                     using,
-                    active_key=(character_id, outbox.pk),
-                    grant_source="topics",
+                    state=BoardPostDelivery.State.ACTIVE,
                 )
-                provisional = deliveries.get((character_id, outbox.pk))
-                if provisional is None or provisional.receipt_id is None:
-                    deferred_accounts.add(account_id)
-                    deferred_outboxes.update(row[1].pk for row in candidates)
-                    continue
-                receipt = provisional.receipt
-                claim = provisional.item_receipt
-            else:
-                group = _group_key(selected_witness.topic)
-                event_id = f"board-topic-{outbox.pk}-{account_id}-{character_id}"
-                event = NoticeEvent(
-                    event_id,
-                    outbox.created_at,
-                    payload={"claim": None, "group": group, "scope": "board-post-v1"},
-                )
-                claim, claim_created = TopicItemReceipt.objects.using(using).get_or_create(
-                    recipient=current_owner,
-                    subject=outbox.subject,
-                )
-                TopicEvidence.objects.using(using).filter(
-                    pk__in=[path.pk for path in selected_paths]
-                ).update(claim=claim)
-                fingerprint = _fingerprint(event)
-                provisional, provisional_created = BoardPostDelivery.objects.using(
-                    using
-                ).get_or_create(
-                    activity=activity,
-                    account_id=account_id,
-                    recipient=current_owner,
-                    event_id=event_id,
-                    defaults={
-                        "item_receipt": claim,
-                        "source": "topics",
-                        "fingerprint": fingerprint,
-                        "state": BoardPostDelivery.State.ACTIVE,
-                    },
-                )
-                BoardPostGrantEvidence.objects.using(using).bulk_create(
-                    [
-                        BoardPostGrantEvidence(delivery=provisional, evidence=path)
-                        for path in selected_paths
-                    ],
-                    ignore_conflicts=True,
-                )
+                if provisional is not None and provisional.receipt_id is not None:
+                    receipt = provisional.receipt
+                    claim = provisional.item_receipt
+                else:
+                    provisional = None
+            if provisional is None:
                 account_owners = [
                     locked_accounts[aid]
                     for aid in sorted(rechecked_membership.get(character_id, ()))
                 ]
                 try:
-                    with transaction.atomic(using=using):
-                        result = _route_locked(
-                            current_owner,
-                            current_owner.character,
-                            source="topics",
-                            event=event,
-                            policy_accounts=account_owners,
-                            grants={account_id},
-                            transfer_id=(
-                                None
-                                if outbox.pk in set(fresh_ids) and outbox.last_attempt is None
-                                else event_id
-                            ),
-                        )
-                        if result.status not in {"retained", "duplicate"}:
-                            if result.status == "suppressed":
-                                if provisional.receipt_id is None:
-                                    provisional.delete(using=using)
-                                continue
-                            raise RetryRouting
+                    routed = _create_scoped_topic_delivery(
+                        activity,
+                        account,
+                        current_owner,
+                        outbox,
+                        selected_paths,
+                        selected_witness,
+                        account_owners,
+                        using,
+                        fresh=native_info.get(outbox.pk, {}).get(
+                            "fresh", outbox.pk in set(fresh_ids) and outbox.last_attempt is None
+                        ),
+                    )
                 except (RetryRouting, OperationalError):
-                    if provisional.receipt_id is None:
-                        provisional.delete(using=using)
                     deferred_accounts.add(account_id)
                     deferred_outboxes.update(row[1].pk for row in candidates)
                     continue
-
-                receipt = DeliveryReceipt.objects.using(using).get(pk=result.receipt)
-                if receipt.disposition != "retained":
-                    if provisional.receipt_id is None:
-                        provisional.delete(using=using)
+                if routed is None:
                     continue
-                provisional.receipt = receipt
-                provisional.fingerprint = receipt.fingerprint
-                provisional.hint_attempted_at = (
-                    receipt.stored_event.hint_attempted_at if receipt.stored_event_id else None
-                )
-                if not reactivate_transferred_delivery(provisional, receipt, using=using):
-                    if provisional_created:
-                        provisional.delete(using=using)
-                    deferred_accounts.add(account_id)
-                    deferred_outboxes.update(row[1].pk for row in candidates)
-                    continue
-                provisional.save(
-                    using=using,
-                    update_fields=("receipt", "fingerprint", "hint_attempted_at"),
-                )
+                provisional, receipt, claim = routed
             old_delivery = activity.current_delivery
             if old_delivery and old_delivery.pk != provisional.pk:
                 old_delivery.state = BoardPostDelivery.State.TRANSFERRED
@@ -1468,7 +1783,8 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
                     "updated_at",
                 ),
             )
-            if claim_created and claim and claim.delivery_id is None:
+            remember_occurrence(account_id, candidates, "topics")
+            if claim and claim.delivery_id is None:
                 claim.delivery_id = receipt.pk
                 claim.save(using=using, update_fields=("delivery",))
             BoardPostCandidate.objects.using(using).filter(
@@ -1483,6 +1799,37 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
                     post_created_at=anchor,
                     defaults={"reason": SubscriptionPostHandling.Reason.TOPICS},
                 )
+
+        for outbox_id, info in native_info.items():
+            if info["settled"] or info["deferred"]:
+                continue
+            outbox = outboxes[outbox_id]
+            owner = owners[("character", outbox.recipient.character_id)]
+            occurrence, _ = TopicOccurrenceReceipt.objects.using(using).get_or_create(
+                recipient=owner,
+                occurrence=outbox.occurrence,
+            )
+            grants = dict(occurrence.grants or {})
+            grants.update(
+                {
+                    str(account_id): source
+                    for account_id, source in occurrence_grants.get(outbox_id, {}).items()
+                }
+            )
+            occurrence.grants = grants
+            fields = ["grants"]
+            if info["plot_receipt_id"] is not None:
+                occurrence.plots_id = info["plot_receipt_id"]
+                fields.append("plots")
+            occurrence.save(using=using, update_fields=fields)
+            if info["row"] is not None:
+                info["row"].state = (
+                    info["row"].State.MANAGED_INBOX
+                    if info["plot_receipt_id"] is not None
+                    else info["row"].State.SUPPRESSED
+                )
+                info["row"].claim = None
+                info["row"].save(update_fields=("state", "claim"))
 
         settled_at = timezone.now()
         TopicOutbox.objects.using(using).filter(
@@ -2009,7 +2356,7 @@ def managed_rows(rows, using=None):
     using = using or next(row._state.db for row in rows if row.pk in ids)
     if not storage_ready(using):
         return {}
-    return {
+    managed = {
         pk: receipt
         for receipt in TopicOccurrenceReceipt.objects.using(using)
         .filter(Q(plots__stored_event_id__in=ids) | Q(topics__stored_event_id__in=ids))
@@ -2017,6 +2364,19 @@ def managed_rows(rows, using=None):
         for side in (receipt.plots, receipt.topics)
         if side and (pk := side.stored_event_id) in ids
     }
+    from .models import BoardPostDelivery
+
+    for delivery in (
+        BoardPostDelivery.objects.using(using)
+        .filter(
+            source="topics",
+            occurrence__isnull=False,
+            receipt__stored_event_id__in=ids,
+        )
+        .select_related("occurrence", "receipt")
+    ):
+        managed[delivery.receipt.stored_event_id] = delivery.occurrence
+    return managed
 
 
 def sibling_rows(rows):

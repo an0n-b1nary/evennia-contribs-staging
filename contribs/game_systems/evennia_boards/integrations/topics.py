@@ -35,7 +35,7 @@ def render(sender, instance, context, **kwargs):
         post.title,
         (
             NoticeAction(
-                "Read board",
+                "Read post on board",
                 command=f"+bb {board_selector}/{post.post_number}",
                 route_name="evennia_boards:post-detail",
                 route_args=(post.board_id, post.pk),

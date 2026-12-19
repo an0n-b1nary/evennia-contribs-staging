@@ -295,7 +295,9 @@ Game commands and the website share one account-wide read state:
   shown placeholders. Reading a post doesn't mark the replies listed under it.
 - Subscription discovery excludes `ignored` receipts and exact per-generation
   posts already handled by a winning Inbox source or resolved as read/hidden.
-  Marks and `opened` receipts alone never change Inbox alerts.
+  When Notices is installed, changing the shared read state resolves only the
+  matching post's Inbox activity for that account. Clearing an Inbox alert
+  still leaves board marks, receipts and unread counts alone.
 
 The read state is separate from subscription `last_notified_at`, which is only
 the login alert checkpoint.

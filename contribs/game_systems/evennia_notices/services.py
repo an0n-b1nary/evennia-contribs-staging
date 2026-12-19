@@ -39,6 +39,8 @@ from evennia_links.notices import (
 
 from .context import ownerships
 from .models import (
+    BoardPostActivity,
+    BoardPostDelivery,
     DeliveryReceipt,
     Notice,
     NoticeEvent,
@@ -93,6 +95,10 @@ def _retry(operation):
     for attempt in range(3):
         try:
             return operation()
+        except RetryRouting:
+            if attempt == 2:
+                raise
+            time.sleep(0.025 * (attempt + 1))
         except OperationalError as exc:
             if "locked" not in str(exc).lower() or attempt == 2:
                 raise
@@ -483,6 +489,8 @@ def _route_locked(
                     notice__source=source,
                     replacement_key=event.replacement_key,
                     inactive_at__isnull=True,
+                    read_at__isnull=True,
+                    cleared_at__isnull=True,
                     notice__retired_at__isnull=True,
                 )
                 .select_related("notice__recipient")
@@ -517,7 +525,11 @@ def _route_locked(
                 replacement_key=event.replacement_key,
                 retired_at__isnull=True,
                 is_compacted=False,
-            ).exclude(events__inactive_at__isnull=True).update(retired_at=timezone.now())
+            ).exclude(
+                events__inactive_at__isnull=True,
+                events__read_at__isnull=True,
+                events__cleared_at__isnull=True,
+            ).update(retired_at=timezone.now())
         key = None
         group_key = getattr(adapter, "routine_group_key", None)
         if not event.action_kind and not event.replacement_key and group_key:
@@ -550,27 +562,85 @@ def _route_locked(
             envelope = prior_events[0].notice
         else:
             if board_constituent and event.replacement_key:
-                # A slot whose former constituents are all settled must be
-                # retired before a genuinely new post reopens that board.
-                Notice.objects.using(using).filter(
-                    recipient=owner,
-                    source=source,
-                    replacement_key=event.replacement_key,
-                    retired_at__isnull=True,
-                    is_compacted=False,
-                ).exclude(events__inactive_at__isnull=True).update(retired_at=timezone.now())
-            for collision_attempt in range(3):
-                try:
-                    with transaction.atomic(using=using):
-                        envelope = Notice.objects.using(using).create(
-                            recipient=owner,
-                            source=source,
-                            replacement_key=event.replacement_key,
-                        )
-                    break
-                except IntegrityError:
-                    if collision_attempt == 2:
-                        raise
+                # Retire a slot after every previous constituent reached a
+                # terminal read/clear/hide outcome. A transferred grant stays
+                # reversible while its owning activity is still pending.
+                from .models import BoardPostDelivery
+
+                reversible_events = list(
+                    BoardPostDelivery.objects.using(using)
+                    .filter(
+                        account_id=owner.account_id,
+                        source="boards",
+                        receipt__stored_event__notice__source="boards",
+                        receipt__stored_event__notice__replacement_key=event.replacement_key,
+                        state=BoardPostDelivery.State.TRANSFERRED,
+                        hint_attempted_at__isnull=True,
+                        acknowledged_at__isnull=True,
+                        read_at__isnull=True,
+                        cleared_at__isnull=True,
+                        resolved_at__isnull=True,
+                        activity__state="active",
+                        activity__hint_attempted_at__isnull=True,
+                        activity__current_delivery__hint_attempted_at__isnull=True,
+                        activity__current_delivery__acknowledged_at__isnull=True,
+                        activity__current_delivery__read_at__isnull=True,
+                        activity__current_delivery__cleared_at__isnull=True,
+                        activity__current_delivery__resolved_at__isnull=True,
+                    )
+                    .values_list("receipt__stored_event_id", flat=True)
+                )
+                reversible_event = (
+                    NoticeEvent.objects.using(using)
+                    .filter(pk__in=reversible_events)
+                    .select_related("notice")
+                    .order_by("pk")
+                    .first()
+                )
+                reversible_notices = (
+                    NoticeEvent.objects.using(using)
+                    .filter(pk__in=reversible_events)
+                    .values_list("notice_id", flat=True)
+                )
+                if reversible_event is not None:
+                    envelope = reversible_event.notice
+                else:
+                    Notice.objects.using(using).filter(
+                        recipient=owner,
+                        source=source,
+                        replacement_key=event.replacement_key,
+                        retired_at__isnull=True,
+                        is_compacted=False,
+                    ).exclude(
+                        events__inactive_at__isnull=True,
+                        events__read_at__isnull=True,
+                        events__cleared_at__isnull=True,
+                    ).exclude(pk__in=reversible_notices).update(retired_at=timezone.now())
+                    for collision_attempt in range(3):
+                        try:
+                            with transaction.atomic(using=using):
+                                envelope = Notice.objects.using(using).create(
+                                    recipient=owner,
+                                    source=source,
+                                    replacement_key=event.replacement_key,
+                                )
+                            break
+                        except IntegrityError:
+                            if collision_attempt == 2:
+                                raise
+            else:
+                for collision_attempt in range(3):
+                    try:
+                        with transaction.atomic(using=using):
+                            envelope = Notice.objects.using(using).create(
+                                recipient=owner,
+                                source=source,
+                                replacement_key=event.replacement_key,
+                            )
+                        break
+                    except IntegrityError:
+                        if collision_attempt == 2:
+                            raise
         row = NoticeEvent.objects.using(using).create(
             notice=envelope,
             event_id=event.event_id,
@@ -690,6 +760,19 @@ def project(
     if not getattr(settings, "NOTICES_ENABLED", True):
         return []
     using = notice_db(context)
+    if context.account and context.account.pk:
+        from django.apps import apps
+
+        if apps.is_installed("evennia_boards"):
+            try:
+                from .board_activity import reconcile_legacy_account, storage_ready
+            except (ImportError, LookupError):
+                pass
+            else:
+                if storage_ready(using):
+                    with transaction.atomic(using=using):
+                        account = _lock_account(context.account.pk, using=using)
+                        reconcile_legacy_account(account, using=using)
     scoped_history_ids = _scoped_board_event_ids(
         context,
         using=using,
@@ -809,9 +892,9 @@ def _project_rows(candidates, context, status, render, event_ids):
             continue
         scoped_state = scoped_states.get(row.pk)
         if scoped_state is not None:
+            if scoped_state.state == BoardPostDelivery.State.TRANSFERRED:
+                continue
             if status == "history":
-                if scoped_state.state == "transferred":
-                    continue
                 if scoped_state.state == "active" and not (
                     row.inactive_at is not None
                     or row.cleared_at is not None
@@ -930,13 +1013,39 @@ def mutate(context, public_ref, operation):
     def change():
         with transaction.atomic(using=using):
             _lock_account(context.account.pk, using=using)
-            owners = list(
+            scope_identities = set(ownerships(context))
+            try:
+                from .board_activity import account_recipient_identities, storage_ready
+            except (ImportError, LookupError):
+                account_recipient_identities = None
+                storage_ready = None
+            identities = set(scope_identities)
+            if account_recipient_identities and storage_ready and storage_ready(using):
+                identities = account_recipient_identities(
+                    {context.account.pk},
+                    using=using,
+                    extra_identities=scope_identities,
+                )
+            account_ids = [pk for kind, pk in identities if kind == "account"]
+            character_ids = [pk for kind, pk in identities if kind == "character"]
+            existing = (
                 Recipient.objects.using(using)
-                .filter(_scope(context))
-                .order_by("account_id", "character_id")
+                .filter(Q(account_id__in=account_ids) | Q(character_id__in=character_ids))
+                .values_list("account_id", "character_id")
             )
-            for owner in owners:
-                Recipient.objects.using(using).filter(pk=owner.pk).update(revision=F("revision"))
+            present = {
+                ("account", account_id) if account_id else ("character", character_id)
+                for account_id, character_id in existing
+            }
+            _lock_recipients(present, using=using)
+            if account_recipient_identities and storage_ready and storage_ready(using):
+                expanded = account_recipient_identities(
+                    {context.account.pk},
+                    using=using,
+                    extra_identities=scope_identities,
+                )
+                if not expanded <= identities:
+                    raise RetryRouting
             item = next(iter(project(context, status="all", public_ref=public_ref)), None)
             if item is None:
                 raise ValueError("Notice not available")
@@ -944,9 +1053,21 @@ def mutate(context, public_ref, operation):
                 raise ValueError("This decision must be resolved at its source")
             now = timezone.now()
             ids = [e.pk for e in item.events]
+            scoped = _scoped_board_event_states(context, set(ids), using=using)
+            board_topic_ids = {
+                event_id for event_id, grant in scoped.items() if grant.source == "topics"
+            }
             from .topics import sibling_rows
 
-            ids.extend(sibling_rows(item.events))
+            siblings = sibling_rows(
+                [event for event in item.events if event.pk not in board_topic_ids]
+            )
+            board_topic_siblings = set(
+                BoardPostDelivery.objects.using(using)
+                .filter(source="topics", receipt__stored_event_id__in=siblings)
+                .values_list("receipt__stored_event_id", flat=True)
+            )
+            ids.extend(siblings - board_topic_siblings)
             from .board_activity import acknowledge_events
 
             scoped_ids = acknowledge_events(
@@ -1166,6 +1287,7 @@ def maintain(now=None):
     """Recheck source state, compact and prune aged acknowledged history."""
     if not getattr(settings, "NOTICES_ENABLED", True):
         return {"removed": 0, "compacted": 0}
+    from .board_activity import storage_ready
     from .topics import drain, prune_evidence
 
     try:
@@ -1175,6 +1297,7 @@ def maintain(now=None):
     now = now or timezone.now()
     cutoff = now - timedelta(days=getattr(settings, "NOTICES_RETENTION_DAYS", 30))
     removed = compacted = 0
+    board_activity_ready = storage_ready()
     for identity in Recipient.objects.order_by("pk").values_list("account_id", "character_id"):
         account_id, character_id = identity
         from evennia.objects.models import ObjectDB
@@ -1193,11 +1316,55 @@ def maintain(now=None):
                 )
             )
             outcomes, _ = _evaluate_rows(rows, context)
+            protected_transfers = set()
+            if board_activity_ready:
+                protected_transfers = set(
+                    BoardPostDelivery.objects.filter(
+                        receipt__stored_event_id__in=[row.pk for row in rows],
+                        state=BoardPostDelivery.State.TRANSFERRED,
+                        activity__state=BoardPostActivity.State.ACTIVE,
+                        activity__hint_attempted_at__isnull=True,
+                        activity__current_delivery__state=BoardPostDelivery.State.ACTIVE,
+                        activity__current_delivery__hint_attempted_at__isnull=True,
+                        activity__current_delivery__acknowledged_at__isnull=True,
+                        activity__current_delivery__read_at__isnull=True,
+                        activity__current_delivery__cleared_at__isnull=True,
+                        activity__current_delivery__resolved_at__isnull=True,
+                    ).values_list("receipt__stored_event_id", flat=True)
+                )
+
+            def remove_event(row, protected_transfers=protected_transfers):
+                if row.pk in protected_transfers:
+                    return False
+                delivery_ids = list(
+                    BoardPostDelivery.objects.filter(
+                        receipt__stored_event_id=row.pk,
+                        state=BoardPostDelivery.State.ACTIVE,
+                    ).values_list("pk", "activity_id")
+                )
+                if delivery_ids:
+                    BoardPostDelivery.objects.filter(
+                        pk__in=[delivery_id for delivery_id, _ in delivery_ids]
+                    ).update(state=BoardPostDelivery.State.SETTLED)
+                    BoardPostActivity.objects.filter(
+                        pk__in=[activity_id for _, activity_id in delivery_ids],
+                        state__in=(
+                            BoardPostActivity.State.ACTIVE,
+                            BoardPostActivity.State.PENDING,
+                        ),
+                    ).update(
+                        state=BoardPostActivity.State.SETTLED,
+                        resolved_at=now,
+                        resolved_reason="pruned",
+                        updated_at=now,
+                    )
+                row.delete()
+                return True
+
             for row in rows:
                 outcome = outcomes[row.pk]
                 if outcome.status == "invalid" or (account_id and outcome.status == "hidden"):
-                    row.delete()
-                    removed += 1
+                    removed += int(remove_event(row))
                 elif (
                     row.action_kind
                     and outcome.status == "visible"
@@ -1212,8 +1379,7 @@ def maintain(now=None):
                     ]
                     clock = min(clocks) if clocks else None
                     if clock and clock <= cutoff:
-                        row.delete()
-                        removed += 1
+                        removed += int(remove_event(row))
             Notice.objects.filter(recipient=owner, events__isnull=True).delete()
             owner.routine_groups.filter(expires_at__lte=now).delete()
             compacted += _compact_locked(owner, now)

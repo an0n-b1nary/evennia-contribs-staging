@@ -112,6 +112,7 @@ def worker(game, phase):
             change_follow(context, make_topic("tag", topic_name).key)
             set_preference(NoticeContext(viewer_account), "boards", "summary")
             set_preference(NoticeContext(viewer_account), "topics", "immediate")
+            set_preference(NoticeContext(viewer_account), "plots", "off")
             modern_state_path.write_text(
                 json.dumps(
                     {
@@ -169,18 +170,76 @@ def worker(game, phase):
             print("Restored Boards wheel reconciled the retained prior receipt")
             return
 
+        if phase == "modern-scoped-prepare":
+            from evennia.utils.create import create_account
+
+            from evennia_notices.models import BoardPostActivity, BoardPostDelivery, NoticeEvent
+            from evennia_plots.models import PlotBoardLink, PlotThread
+
+            post = Post.create_post(
+                board, author, "Modern scoped Board topic", "Scoped receipt before rollback"
+            )
+            plot = PlotThread.objects.get(pk=state["plot"])
+            PlotBoardLink.create_link(plot, post, linked_by=author)
+            activity = BoardPostActivity.objects.get(account=account, post_id=post.pk)
+            delivery = BoardPostDelivery.objects.get(
+                activity=activity,
+                source="topics",
+                state=BoardPostDelivery.State.ACTIVE,
+            )
+            event = NoticeEvent.objects.get(pk=delivery.receipt.stored_event_id)
+            assert event.payload.get("scope") == "board-post-v1"
+            assert event.payload.get("claim") is None
+            late_account = create_account(
+                "Modern later scoped owner", None, secrets.token_urlsafe(48)
+            )
+            late_account.characters.add(viewer)
+            state.update(
+                scoped_post=post.pk,
+                scoped_activity=activity.pk,
+                scoped_delivery=delivery.pk,
+                scoped_receipt=delivery.receipt_id,
+                scoped_event=event.pk,
+                scoped_event_id=event.event_id,
+                late_account=late_account.pk,
+            )
+            modern_state_path.write_text(json.dumps(state))
+            print("Created a positively granted scoped Board-topic event before rollback")
+            return
+
         if phase == "modern-old-notices":
+            from django.test import override_settings
+
+            from evennia_boards.presentation import commit_rendered_state
             from evennia_links.notices import NoticeContext
             from evennia_notices.models import DeliveryReceipt
+            from evennia_notices.services import project
             from evennia_notices.topics import drain
             from evennia_plots.models import PlotBoardLink, PlotThread
 
             assert version("evennia-boards") == checkout_distribution_version("evennia-boards")
             assert version("evennia-notices") == "0.1.6"
+            context = NoticeContext(account, viewer)
+            assert not any(
+                state["scoped_event_id"] in {event.event_id for event in item.events}
+                for item in project(context, source="topics")
+            )
+            late_context = NoticeContext(AccountDB.objects.get(pk=state["late_account"]), viewer)
+            assert not any(
+                state["scoped_event_id"] in {event.event_id for event in item.events}
+                for item in project(late_context, source="topics")
+            )
+            commit_rendered_state(account, opened_ids={state["scoped_post"]})
             post = Post.objects.get(pk=state["board_post"])
             plot = PlotThread.objects.get(pk=state["plot"])
-            PlotBoardLink.create_link(plot, post, linked_by=author)
-            drain(viewer)
+            # Exercise the old Topics reader while Boards is deliberately
+            # unconfigured; restoration must still recognize the original
+            # source evidence without disclosing it to a later owner.
+            with override_settings(
+                LINKS_NOTICE_SOURCES={"topics": "evennia_notices.topics.TopicsSource"}
+            ):
+                PlotBoardLink.create_link(plot, post, linked_by=author)
+                drain(viewer)
             receipt = DeliveryReceipt.objects.get(
                 recipient__character=viewer,
                 source="topics",
@@ -190,7 +249,9 @@ def worker(game, phase):
             assert receipt.stored_event.hint_attempted_at is not None
             state.update(topic_receipt=receipt.pk, topic_event=receipt.event_id)
             modern_state_path.write_text(json.dumps(state))
-            print("Prior Notices wheel wrote a hinted Topic receipt with exact link provenance")
+            print(
+                "Prior Notices hid scoped state, accepted a Board read, and wrote legacy Topic history"
+            )
             return
 
         if phase == "modern-notices-restored":
@@ -230,6 +291,25 @@ def worker(game, phase):
                 for item in project(context, source="topics")
             )
             assert not project(context, source="boards")
+            scoped_activity = BoardPostActivity.objects.get(pk=state["scoped_activity"])
+            scoped_delivery = BoardPostDelivery.objects.get(pk=state["scoped_delivery"])
+            assert scoped_activity.state == BoardPostActivity.State.RESOLVED
+            assert scoped_delivery.state == BoardPostDelivery.State.RESOLVED
+            assert str(scoped_delivery.receipt_id) == str(state["scoped_receipt"])
+            scoped_events = project(context, source="topics", status="history")
+            assert any(
+                state["scoped_event_id"] in {event.event_id for event in item.events}
+                for item in scoped_events
+            )
+            late_context = NoticeContext(AccountDB.objects.get(pk=state["late_account"]), viewer)
+            assert not any(
+                state["scoped_event_id"] in {event.event_id for event in item.events}
+                for item in project(late_context, source="topics", status="all")
+            )
+            assert not any(
+                state["scoped_event_id"] in {event.event_id for event in item.events}
+                for item in project(context, source="topics")
+            )
             print("Restored Notices reconciled and replayed neither modern prior-wheel receipt")
             return
 
@@ -332,10 +412,23 @@ def worker(game, phase):
         print(f"Split winners preserved in {phase}")
         return
     if phase == "absent":
+        from evennia_boards.models import StandaloneNoticeClaim, Subscription
+        from evennia_boards.notices import _legacy_activity, notify_login
         from evennia_plots import notices
         from evennia_social import ignore
 
         assert find_spec("evennia_notices") is None
+        subscription = Subscription.objects.get(pk=state["absent_gap_subscription"])
+        gap = StandaloneNoticeClaim.objects.get(pk=state["absent_gap_claim"])
+        scope = gap.ranges[str(subscription.pk)]
+        assert subscription.unread_count() == 1
+        assert _legacy_activity(account, {str(subscription.pk): scope}) == [(subscription.board, 1)]
+        board_session = _session(account, viewer)
+        with patch(SESSIONS, return_value=[board_session]):
+            notify_login(account, board_session)
+        board_session.msg.assert_called_once()
+        assert "1 new post" in board_session.msg.call_args.args[0]
+
         pending = PlotNoticeReceipt.objects.get(pk=state["pending"])
         session = _session(account, viewer)
         with patch(SESSIONS, return_value=[session]):
@@ -361,6 +454,8 @@ def worker(game, phase):
     from evennia_notices.topics import change_follow, drain
 
     if phase == "after":
+        from evennia_boards.models import Board, StandaloneNoticeClaim, Subscription
+
         assert not TopicFollow.objects.exists() and not TopicOutbox.objects.exists()
         assert state["old_receipts"] == list(
             DeliveryReceipt.objects.order_by("pk").values_list("pk", flat=True)
@@ -395,6 +490,49 @@ def worker(game, phase):
             ScenePlotLink.create_link(scene, plot, linked_by=author)
         pending = PlotNoticeReceipt.objects.get(character=viewer, state="managed_pending")
         state["pending"] = pending.pk
+
+        # Make a handled newer post sit behind a genuinely unresolved older
+        # post. The physical-absence phase below must preserve the older
+        # fallback while suppressing the newer Topics winner.
+        from evennia_boards.models import SubscriptionPostHandling
+        from evennia_boards.notices import RetryDiscovery, prepare_account
+        from evennia_notices import board_activity
+
+        board = Board.objects.get(pk=Post.objects.get(pk=state["post"]).board_id)
+        subscription = Subscription.objects.create(
+            account=account,
+            board=board,
+            last_notified_at=timezone.now() - timedelta(days=1),
+        )
+        with patch("evennia_boards.notices.post_committed"):
+            older_post = Post.create_post(board, author, "Earlier unresolved post", "")
+            handled_post = Post.create_post(board, author, "Newer handled post", "")
+        route_board_post = board_activity.route_board_post
+
+        def hold_older(account_arg, subscription_arg, post_row, event, **kwargs):
+            if post_row[0] == older_post.pk:
+                raise RetryDiscovery("preserved older Inbox gap")
+            return route_board_post(account_arg, subscription_arg, post_row, event, **kwargs)
+
+        with patch.object(board_activity, "route_board_post", side_effect=hold_older):
+            prepare_account(account.pk, board_id=board.pk, fresh_post=handled_post.pk)
+        marker = SubscriptionPostHandling.objects.get(
+            subscription=subscription,
+            post_id=handled_post.pk,
+        )
+        assert marker.reason == SubscriptionPostHandling.Reason.BOARDS
+        assert not SubscriptionPostHandling.objects.filter(
+            subscription=subscription,
+            post_id=older_post.pk,
+        ).exists()
+        gap = StandaloneNoticeClaim.objects.get(account=account, status="pending")
+        assert gap.ranges[str(subscription.pk)][1] == handled_post.pk
+        state.update(
+            absent_gap_subscription=subscription.pk,
+            absent_gap_claim=gap.pk,
+            absent_gap_old=older_post.pk,
+            absent_gap_handled=handled_post.pk,
+        )
         state_path.write_text(json.dumps(state))
         print("No backfill after upgrade. Persisted one deferred mixed occurrence")
     else:
@@ -459,6 +597,7 @@ def main():
             "modern-prepare",
             "modern-old-boards",
             "modern-boards-restored",
+            "modern-scoped-prepare",
             "modern-old-notices",
             "modern-notices-restored",
         ),
@@ -560,6 +699,7 @@ def main():
             run("modern-old-boards")
             partner(ROOT, "boards")
             run("modern-boards-restored")
+            run("modern-scoped-prepare")
             partner(modern_base, "notices")
             run("modern-old-notices")
             partner(ROOT, "notices")

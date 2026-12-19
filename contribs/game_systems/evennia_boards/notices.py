@@ -401,13 +401,18 @@ def _route_witness(account, subscription, scopes, *, policy, off, fresh_post, no
                             subscription, row, SubscriptionPostHandling.Reason.SUPPRESSED
                         )
                         continue
-                from evennia_boards.presentation import PolicyContext, unread_posts
+                from evennia_boards.presentation import PolicyContext, unread_post_metadata
 
                 read_context = PolicyContext(account)
-                current = Post.objects.using(using).filter(pk=post_id).first()
+                current = (
+                    Post.objects.using(using)
+                    .filter(pk=post_id)
+                    .values_list("pk", "board_id", "post_number", "author_id")
+                    .first()
+                )
                 if current is None:
                     continue
-                unread = unread_posts(
+                unread = unread_post_metadata(
                     account,
                     [current],
                     context=read_context,
@@ -416,7 +421,7 @@ def _route_witness(account, subscription, scopes, *, policy, off, fresh_post, no
                 )
                 if not unread:
                     if post_id in read_context.hidden_ids:
-                        read_context.persist_hidden(account_locked=True)
+                        read_context.persist_hidden(account_locked=True, recipients_locked=True)
                     record_handled(subscription, row, SubscriptionPostHandling.Reason.READ)
                     from evennia_boards.presentation import _resolve_notice_activity
 
@@ -478,6 +483,25 @@ def _route_witness(account, subscription, scopes, *, policy, off, fresh_post, no
                         )
                         if status in {"retained", "settled"}:
                             latest_witness = max(latest_witness or 0, post_id)
+                            handled_reason = SubscriptionPostHandling.Reason.BOARDS
+                            if result.status == "settled" and apps.is_installed("evennia_notices"):
+                                try:
+                                    from evennia_notices.models import BoardPostActivity
+
+                                    current_activity = (
+                                        BoardPostActivity.objects.using(using)
+                                        .filter(
+                                            account_id=account.pk,
+                                            post_id=post_id,
+                                            post_created_at=row[4],
+                                        )
+                                        .first()
+                                    )
+                                except (ImportError, LookupError):
+                                    current_activity = None
+                                if current_activity and current_activity.current_source == "topics":
+                                    handled_reason = SubscriptionPostHandling.Reason.TOPICS
+                            record_handled(subscription, witness, handled_reason)
                         elif status == "suppressed":
                             # This exact Boards source identity was consumed;
                             # it does not suppress another source's receipt.
@@ -592,7 +616,7 @@ def prepare_account(account_id, *, board_id=None, fresh_post=None, using=None):
                 except (ImportError, LookupError):
                     pass
                 else:
-                    reconcile_legacy_account(account, using=using)
+                    reconcile_legacy_account(account, using=using, for_routing=True)
                 _prepare_locked(
                     account,
                     board_id=board_id,
@@ -629,16 +653,20 @@ def _set_status(claim, status):
 
 
 def _legacy_count(account, subscription, scope, policy, *, persist_hidden):
-    from evennia_boards.presentation import unread_post_count
+    from evennia_boards.presentation import unread_post_metadata
 
     posts = _without_handled(
         subscription,
-        Post.objects.filter(_scope_filter(scope), board_id=subscription.board_id)
-        .select_related("author", "board", "parent_post", "parent_post__author")
-        .order_by("pk"),
-    )
-    return unread_post_count(
-        account, posts, context=policy, persist_hidden=persist_hidden, account_locked=persist_hidden
+        Post.objects.filter(_scope_filter(scope), board_id=subscription.board_id).order_by("pk"),
+    ).values_list("pk", "board_id", "post_number", "author_id")
+    return len(
+        unread_post_metadata(
+            account,
+            posts,
+            context=policy,
+            persist_hidden=persist_hidden,
+            account_locked=persist_hidden,
+        )
     )
 
 

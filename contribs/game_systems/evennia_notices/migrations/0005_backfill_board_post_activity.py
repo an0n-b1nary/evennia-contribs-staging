@@ -33,12 +33,14 @@ def _delivery(apps, alias, *, activity, account_id, receipt, event, source, item
     GrantEvidence = apps.get_model("evennia_notices", "BoardPostGrantEvidence")
     if event is None:
         state = "settled"
-    elif event.inactive_at is not None:
-        state = "settled"
     elif event.cleared_at is not None:
         state = "acknowledged"
     elif event.read_at is not None:
         state = "resolved"
+    elif event.inactive_reason == "transferred":
+        state = "transferred"
+    elif event.inactive_at is not None:
+        state = "settled"
     else:
         state = "active"
     row, _ = Delivery.objects.using(alias).get_or_create(
@@ -67,7 +69,49 @@ def _delivery(apps, alias, *, activity, account_id, receipt, event, source, item
 
 
 def _set_activity_winner(apps, alias, activity, deliveries):
-    Activity = apps.get_model("evennia_notices", "BoardPostActivity")
+    acknowledged = [row for row in deliveries if row.state == "acknowledged"]
+    resolved = [row for row in deliveries if row.state == "resolved"]
+    terminal = acknowledged or resolved
+    if terminal:
+        for row in deliveries:
+            if row.state == "active":
+                row.state = "transferred"
+                row.transferred_at = activity.created_at
+                row.save(using=alias, update_fields=("state", "transferred_at"))
+        activity.state = "acknowledged" if acknowledged else "resolved"
+        activity.current_source = ""
+        activity.current_delivery_id = None
+        activity.delivery_mode = ""
+        activity.read_at = max(
+            (row.read_at for row in deliveries if row.read_at is not None),
+            default=None,
+        )
+        activity.acknowledged_at = max(
+            (row.acknowledged_at for row in deliveries if row.acknowledged_at is not None),
+            default=None,
+        )
+        activity.cleared_at = max(
+            (row.cleared_at for row in deliveries if row.cleared_at is not None),
+            default=None,
+        )
+        activity.resolved_at = max(
+            (row.resolved_at for row in deliveries if row.resolved_at is not None),
+            default=None,
+        )
+        activity.save(
+            using=alias,
+            update_fields=(
+                "state",
+                "current_source",
+                "current_delivery",
+                "delivery_mode",
+                "read_at",
+                "acknowledged_at",
+                "cleared_at",
+                "resolved_at",
+            ),
+        )
+        return
     active = [row for row in deliveries if row.state == "active"]
     if not active:
         rows = list(deliveries)
@@ -127,9 +171,11 @@ def backfill(apps, schema_editor):
     Event = apps.get_model("evennia_notices", "NoticeEvent")
     Activity = apps.get_model("evennia_notices", "BoardPostActivity")
     TopicItem = apps.get_model("evennia_notices", "TopicItemReceipt")
+    TopicOccurrence = apps.get_model("evennia_notices", "TopicOccurrenceReceipt")
     TopicOutbox = apps.get_model("evennia_notices", "TopicOutbox")
     TopicEvidence = apps.get_model("evennia_notices", "TopicEvidence")
     Suppression = apps.get_model("evennia_notices", "ViewerSuppression")
+    Account = apps.get_model("accounts", "AccountDB")
 
     deliveries_by_activity = {}
 
@@ -199,6 +245,14 @@ def backfill(apps, schema_editor):
         ).first()
         if outbox is None:
             continue
+        native_occurrence = None
+        if outbox.occurrence:
+            native_occurrence = TopicOccurrence.objects.using(alias).filter(
+                recipient_id=claim.recipient_id,
+                occurrence=outbox.occurrence,
+            ).first()
+            if native_occurrence is None:
+                continue
         try:
             model, raw_pk, raw_anchor = claim.subject.split(":", 2)
             post_id = int(raw_pk)
@@ -226,7 +280,14 @@ def backfill(apps, schema_editor):
             .filter(receipt_id=receipt.pk)
             .values_list("account_id", flat=True)
         )
-        for account_id in sorted(path_accounts - receipt_suppressed):
+        existing_accounts = set(
+            Account.objects.using(alias)
+            .filter(pk__in=path_accounts)
+            .values_list("pk", flat=True)
+        )
+        for account_id in sorted(path_accounts & existing_accounts - receipt_suppressed):
+            if native_occurrence and native_occurrence.grants.get(str(account_id)) != "topics":
+                continue
             bound_path_ids = [
                 path_id for path_id, viewers in exact_by_path.items() if account_id in viewers
             ]

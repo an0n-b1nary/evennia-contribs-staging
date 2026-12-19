@@ -201,6 +201,13 @@ class BoardPostDelivery(models.Model):
     item_receipt = models.ForeignKey(
         "TopicItemReceipt", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
     )
+    occurrence = models.ForeignKey(
+        "TopicOccurrenceReceipt",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="board_post_deliveries",
+    )
     source = models.CharField(max_length=16)
     event_id = models.CharField(max_length=255)
     fingerprint = models.CharField(max_length=64, blank=True, default="")

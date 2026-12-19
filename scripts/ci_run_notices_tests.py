@@ -76,6 +76,9 @@ TOPICS_BOARD_OCCURRENCE_TESTS = {
     "plots-boards": (
         "test_native_plot_winner_does_not_suppress_independent_board_post_alert",
         "test_topics_winner_transfers_an_unattempted_board_summary_for_linked_post",
+        "test_read_before_whole_plot_link_does_not_create_topic_receipt_or_hint",
+        "test_own_board_post_does_not_create_topic_receipt_after_plot_link",
+        "test_attempted_board_hint_is_terminal_when_plot_links_later",
         "test_board_winner_reactivates_the_same_receipt_after_topic_transfer",
     ),
 }
@@ -485,7 +488,10 @@ def run_topics_row_locks(game):
     )
     return run_suite(
         game,
-        ["evennia_boards.test_notice_concurrency.BoardsRowLockTests"],
+        [
+            "evennia_boards.test_notice_concurrency.BoardsRowLockTests",
+            f"{TOPICS_TEST}.test_topics_winner_transfers_an_unattempted_board_summary_for_linked_post",
+        ],
         reject_skips=True,
     )
 

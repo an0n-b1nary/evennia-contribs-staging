@@ -82,6 +82,9 @@ class NoticeRunnerTests(unittest.TestCase):
                 "test_plots_board_direct_link",
                 "test_native_plot_winner_does_not_suppress_independent_board_post_alert",
                 "test_topics_winner_transfers_an_unattempted_board_summary_for_linked_post",
+                "test_read_before_whole_plot_link_does_not_create_topic_receipt_or_hint",
+                "test_own_board_post_does_not_create_topic_receipt_after_plot_link",
+                "test_attempted_board_hint_is_terminal_when_plot_links_later",
                 "test_board_winner_reactivates_the_same_receipt_after_topic_transfer",
             ],
         }
@@ -139,6 +142,10 @@ class NoticeRunnerTests(unittest.TestCase):
             self.assertIn("--skip-checks", migrate)
             self.assertEqual(test[:2], ["evennia", "test"])
             self.assertIn("evennia_boards.test_notice_concurrency.BoardsRowLockTests", test)
+            self.assertIn(
+                f"{runner.TOPICS_TEST}.test_topics_winner_transfers_an_unattempted_board_summary_for_linked_post",
+                test,
+            )
 
     def test_importable_absent_package_is_rejected_before_running(self):
         with (

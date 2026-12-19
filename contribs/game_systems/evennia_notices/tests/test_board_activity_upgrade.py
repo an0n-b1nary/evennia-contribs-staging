@@ -24,6 +24,7 @@ from evennia_notices.models import (
     Recipient,
     TopicEvidence,
     TopicItemReceipt,
+    TopicOccurrenceReceipt,
     TopicOutbox,
     ViewerSuppression,
 )
@@ -71,9 +72,12 @@ class BoardActivityBackfillTests(EvenniaTestMixin, TransactionTestCase):
 
     def test_backfill_uses_original_topic_viewers_and_retained_evidence(self):
         account = self.account
-        original_suppressed = self.account2
+        plot_winner = self.account2
+        suppressed = create_account("Backfill suppressed owner", None, "topic-test-password")
         appended = create_account("Backfill appended owner", None, "topic-test-password")
-        original_suppressed.characters.add(self.char1)
+        deleted_witness = create_account("Backfill deleted witness", None, "topic-test-password")
+        for owner in (plot_winner, suppressed, appended):
+            owner.characters.add(self.char1)
         board = Board.objects.create(name="Legacy grant backfill")
         subscription = Subscription.objects.create(account=account, board=board)
         with patch("evennia_boards.notices.post_committed"):
@@ -106,7 +110,9 @@ class BoardActivityBackfillTests(EvenniaTestMixin, TransactionTestCase):
                 claim=claim,
                 enrollment_id=post.pk,
                 generation=uuid4(),
-                witness={"viewers": [account.pk, original_suppressed.pk]},
+                witness={
+                    "viewers": [account.pk, plot_winner.pk, suppressed.pk, deleted_witness.pk]
+                },
             )
             topic_event = NoticeEvent(
                 f"topic-follow-{outbox.pk}",
@@ -119,18 +125,36 @@ class BoardActivityBackfillTests(EvenniaTestMixin, TransactionTestCase):
                 topic_event,
                 hinted=not should_prune,
             )
+            plot_event = NoticeEvent(
+                f"plot-follow-{post.pk}",
+                outbox.created_at,
+                payload={"occurrence": outbox.occurrence},
+            )
+            plot_receipt = self.store_receipt(character_recipient, "plots", plot_event)
             claim.delivery = topic_receipt
             claim.save(update_fields=("delivery",))
             ViewerSuppression.objects.create(
                 receipt=topic_receipt,
-                account=original_suppressed,
+                account=suppressed,
                 reason="ignored",
+            )
+            TopicOccurrenceReceipt.objects.create(
+                recipient=character_recipient,
+                occurrence=outbox.occurrence,
+                plots=plot_receipt,
+                topics=topic_receipt,
+                grants={
+                    str(account.pk): "topics",
+                    str(plot_winner.pk): "plots",
+                    str(suppressed.pk): "topics",
+                    str(deleted_witness.pk): "topics",
+                },
             )
             if should_prune:
                 TopicEvidence.objects.filter(outbox=outbox).delete()
             topic_fixtures.append((post.pk, board_receipt.pk, topic_receipt.pk, should_prune))
 
-        appended.characters.add(self.char1)
+        deleted_witness.delete()
         executor = MigrationExecutor(connection)
         latest = executor.loader.graph.leaf_nodes()
         old = self.target_without_board_activity(latest)
@@ -155,8 +179,14 @@ class BoardActivityBackfillTests(EvenniaTestMixin, TransactionTestCase):
             next(row[2] for row in topic_fixtures if row[0] == primary_post.pk),
         )
         self.assertFalse(
+            BoardPostActivity.objects.filter(account=plot_winner, post_id=primary_post.pk).exists()
+        )
+        self.assertFalse(
+            BoardPostActivity.objects.filter(account=suppressed, post_id=primary_post.pk).exists()
+        )
+        self.assertFalse(
             BoardPostActivity.objects.filter(
-                account=original_suppressed, post_id=primary_post.pk
+                account=deleted_witness.pk, post_id=primary_post.pk
             ).exists()
         )
         self.assertFalse(
