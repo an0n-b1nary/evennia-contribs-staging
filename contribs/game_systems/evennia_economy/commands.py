@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
 from django.db.models import Q
+from django.utils import timezone
 from evennia import CmdSet
 from evennia.commands.default.muxcommand import MuxCommand
 
 from evennia_links.command_syntax import StrictSwitchMixin, whole_number
 
-from . import assets, conf
+from . import assets, conf, history
 from .batch import money_cap, run_stipends, run_weekly_batch
 from .command_syntax import split_comment
 from .exchange import (
@@ -39,14 +40,45 @@ class EconomyCommand(StrictSwitchMixin, MuxCommand):
 
 
 class CmdBalance(EconomyCommand):
-    """View your purse and the soft cap on passive income: +balance."""
+    """View your purse and where its money came from or went.
+
+    +balance                  (your purse and the soft cap on passive income)
+    +balance/log [<number>]   (your latest purse movements, newest first)
+    The log shows 20 movements unless you ask for 1 to 50. Fees have their own
+    lines. Staff notes stay with staff.
+    """
 
     key = "+balance"
     aliases = ("+purse",)
+    switch_options = ("log",)
 
     def run(self):
+        if self.switches:
+            self.log()
+            return
         self.msg(
             f"Purse: {conf.currency(balance(self.caller))}; income cap {conf.currency(money_cap(self.caller))}."
+        )
+
+    def log(self):
+        value = self.args.strip()
+        if not value:
+            limit = history.LOG_DEFAULT
+        elif value.isascii() and value.isdigit() and 1 <= int(value) <= history.LOG_MAX:
+            limit = int(value)
+        else:
+            raise EconomyError(f"Usage: +balance/log [<number from 1 to {history.LOG_MAX}>]")
+        movements = history.purse_movements(self.caller, limit)
+        if not movements:
+            self.msg("No purse movements yet.")
+            return
+        self.msg(
+            "Your recent purse movements, newest first:\n"
+            + "\n".join(
+                f"{timezone.localtime(created).strftime('%Y-%m-%d')} {text}: "
+                f"{'+' if amount > 0 else '-'}{conf.currency(abs(amount))}"
+                for created, text, amount in movements
+            )
         )
 
 
