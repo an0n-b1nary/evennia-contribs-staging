@@ -258,14 +258,18 @@ humanized (`workshop` -> "Workshop"). `note` stays staff-only. Choose a kind
 players may read.
 
 `exchange.create_offer(giver, recipient, give, want=[])` and
-`accept_offer(recipient, offer_id, secret=False)` take canonical specs
-(`decline_offer(recipient, offer_id)` and `cancel_offer(character, offer_id)`
-close an open offer):
+`accept_offer(recipient, offer_id, secret=False)` take canonical specs:
 
 ```python
 [{"kind": "money", "key": "", "quantity": 40},
  {"kind": "resource", "key": "grain", "quantity": 3}]
 ```
+
+`exchange.decline_offer(recipient, offer_id)` closes an open, unexpired offer
+addressed to `recipient`, works while frozen, and raises `EconomyError`
+otherwise; its sender is told after the enclosing transaction commits, only if
+that character is puppeted. `cancel_offer(character, offer_id)` closes an open
+offer for either party and tells no one.
 
 `signals.asset_providers` collects `{kind: provider}`. Providers implement
 `describe(key)`, `check(giver, recipient, key, quantity)`,
