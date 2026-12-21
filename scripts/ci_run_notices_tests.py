@@ -83,6 +83,11 @@ TOPICS_BOARD_OCCURRENCE_TESTS = {
         "test_settled_transferred_board_duplicate_does_not_hold_a_new_slot",
     ),
     "plots-boards": (
+        "test_old_boards_capability_preserves_native_plot_topic_receipt",
+        "test_native_scoped_retry_and_read_restore_for_shared_character",
+        "test_native_board_winner_reverses_with_only_saved_topic_path",
+        "test_native_plot_partial_defer_can_complete_exact_second_viewer",
+        "test_legacy_shared_topic_sibling_clear_preserves_reversible_grant",
         "test_board_callback_probes_pending_native_plot_before_topics_dispatch",
         "test_consumed_board_off_marker_does_not_block_late_topic_in_frozen_gap",
         "test_native_plot_winner_does_not_suppress_independent_board_post_alert",

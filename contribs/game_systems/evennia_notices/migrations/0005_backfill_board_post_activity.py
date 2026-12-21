@@ -2,15 +2,33 @@
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
 """Backfill only positively evidenced legacy Board deliveries."""
 
+import hashlib
+import json
 import re
+from typing import ClassVar
 
 from django.db import migrations
 from django.utils.dateparse import parse_datetime
 
-
 _BOARD_EVENT = re.compile(r"^boards-(?P<subscription>[1-9][0-9]*)-(?P<post>[1-9][0-9]*)$")
 _TOPIC_EVENT = re.compile(r"^topic-follow-(?P<outbox>[1-9][0-9]*)$")
 _BOARD_MODEL = "evennia_boards.post"
+
+
+def _matches_event(receipt, event):
+    data = {
+        "event_id": event.event_id,
+        "occurred_at": event.occurred_at.isoformat(),
+        "subject": event.subject,
+        "actors": event.actors,
+        "payload": event.payload,
+        "replacement_key": event.replacement_key,
+        "action_kind": event.action_kind,
+    }
+    fingerprint = hashlib.sha256(
+        json.dumps(data, sort_keys=True, allow_nan=False).encode()
+    ).hexdigest()
+    return event.event_id == receipt.event_id and fingerprint == receipt.fingerprint
 
 
 def _activity(apps, alias, *, account_id, post_id, board_id, anchor):
@@ -28,7 +46,9 @@ def _activity(apps, alias, *, account_id, post_id, board_id, anchor):
     return row
 
 
-def _delivery(apps, alias, *, activity, account_id, receipt, event, source, item_id=None, evidence=()):
+def _delivery(
+    apps, alias, *, activity, account_id, receipt, event, source, item_id=None, evidence=()
+):
     Delivery = apps.get_model("evennia_notices", "BoardPostDelivery")
     GrantEvidence = apps.get_model("evennia_notices", "BoardPostGrantEvidence")
     if event is None:
@@ -221,8 +241,10 @@ def backfill(apps, schema_editor):
 
     # Topic grants come only from the exact original outbox and positively
     # witnessed accounts on its bound paths. Current roster is not evidence.
-    for claim in TopicItem.objects.using(alias).filter(delivery__isnull=False).select_related(
-        "delivery__recipient", "delivery__stored_event"
+    for claim in (
+        TopicItem.objects.using(alias)
+        .filter(delivery__isnull=False)
+        .select_related("delivery__recipient", "delivery__stored_event")
     ):
         receipt = claim.delivery
         if receipt.source != "topics" or receipt.disposition != "retained":
@@ -235,23 +257,30 @@ def backfill(apps, schema_editor):
             event is None
             or event.notice.source != "topics"
             or event.notice.recipient_id != claim.recipient_id
+            or not _matches_event(receipt, event)
             or not isinstance(event.payload, dict)
             or event.payload.get("claim") != claim.pk
         ):
             continue
         outbox_id = int(match.group("outbox"))
-        outbox = TopicOutbox.objects.using(alias).filter(
-            pk=outbox_id, recipient_id=claim.recipient_id, subject=claim.subject
-        ).first()
+        outbox = (
+            TopicOutbox.objects.using(alias)
+            .filter(pk=outbox_id, recipient_id=claim.recipient_id, subject=claim.subject)
+            .first()
+        )
         if outbox is None:
             continue
         native_occurrence = None
         if outbox.occurrence:
-            native_occurrence = TopicOccurrence.objects.using(alias).filter(
-                recipient_id=claim.recipient_id,
-                occurrence=outbox.occurrence,
-            ).first()
-            if native_occurrence is None:
+            native_occurrence = (
+                TopicOccurrence.objects.using(alias)
+                .filter(
+                    recipient_id=claim.recipient_id,
+                    occurrence=outbox.occurrence,
+                )
+                .first()
+            )
+            if native_occurrence is None or native_occurrence.topics_id != receipt.pk:
                 continue
         try:
             model, raw_pk, raw_anchor = claim.subject.split(":", 2)
@@ -281,9 +310,7 @@ def backfill(apps, schema_editor):
             .values_list("account_id", flat=True)
         )
         existing_accounts = set(
-            Account.objects.using(alias)
-            .filter(pk__in=path_accounts)
-            .values_list("pk", flat=True)
+            Account.objects.using(alias).filter(pk__in=path_accounts).values_list("pk", flat=True)
         )
         for account_id in sorted(path_accounts & existing_accounts - receipt_suppressed):
             if native_occurrence and native_occurrence.grants.get(str(account_id)) != "topics":
@@ -320,8 +347,8 @@ def backfill(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
-    dependencies = [
+    dependencies: ClassVar = [
         ("evennia_notices", "0004_boardpostactivity_boardpostdelivery_and_more"),
     ]
 
-    operations = [migrations.RunPython(backfill, migrations.RunPython.noop)]
+    operations: ClassVar = [migrations.RunPython(backfill, migrations.RunPython.noop)]

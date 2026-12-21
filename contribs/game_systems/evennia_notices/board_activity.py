@@ -159,8 +159,58 @@ def has_unproven_topic_claim(account_id, character_id, subject, *, using="defaul
         .filter(recipient__character_id=character_id, subject=subject)
         .first()
     )
-    if claim is None:
+    if claim is None or claim.delivery_id is None:
         return False
+    receipt = claim.delivery
+    if (
+        receipt.source != "topics"
+        or receipt.disposition != "retained"
+        or not re.fullmatch(r"topic-follow-[1-9][0-9]*", receipt.event_id)
+    ):
+        return False
+    from .models import TopicOccurrenceReceipt, TopicOutbox, ViewerSuppression
+
+    if (
+        ViewerSuppression.objects.using(using)
+        .filter(receipt=receipt, account_id=account_id)
+        .exists()
+    ):
+        return False
+    outbox = (
+        TopicOutbox.objects.using(using)
+        .filter(
+            pk=int(receipt.event_id.removeprefix("topic-follow-")),
+            recipient_id=claim.recipient_id,
+            subject=subject,
+        )
+        .first()
+    )
+    if outbox is not None:
+        if outbox.occurrence:
+            occurrence = (
+                TopicOccurrenceReceipt.objects.using(using)
+                .filter(
+                    recipient_id=claim.recipient_id,
+                    occurrence=outbox.occurrence,
+                    topics_id=receipt.pk,
+                )
+                .first()
+            )
+            if occurrence is not None and occurrence.grants.get(str(account_id)) == "plots":
+                return False
+        paths = list(outbox.paths.filter(claim=claim))
+        if (
+            paths
+            and all(
+                isinstance(path.witness, dict) and isinstance(path.witness.get("viewers"), list)
+                for path in paths
+            )
+            and all(
+                account_id not in path.witness["viewers"] or account_id in path.suppressed_accounts
+                for path in paths
+            )
+        ):
+            return False
     return (
         not BoardPostDelivery.objects.using(using)
         .filter(
@@ -270,27 +320,49 @@ def reactivate_transferred_delivery(delivery, receipt, *, using="default"):
         event.inactive_reason = ""
         event.save(using=using, update_fields=("inactive_at", "inactive_reason"))
 
-    if event.notice.retired_at is not None:
-        if delivery.source == "boards" and event.replacement_key and not event.notice.is_compacted:
-            active_slot = (
-                Notice.objects.using(using)
-                .filter(
-                    recipient_id=delivery.recipient_id,
-                    source="boards",
-                    replacement_key=event.replacement_key,
-                    retired_at__isnull=True,
-                    is_compacted=False,
-                )
-                .exclude(pk=event.notice_id)
-                .first()
+    old_notice_id = event.notice_id
+    active_slot = None
+    if delivery.source == "boards" and event.replacement_key:
+        active_slot = (
+            BoardPostDelivery.objects.using(using)
+            .filter(
+                account_id=delivery.account_id,
+                recipient_id=delivery.recipient_id,
+                source="boards",
+                state=BoardPostDelivery.State.ACTIVE,
+                activity__state=BoardPostActivity.State.ACTIVE,
+                activity__current_source="boards",
+                activity__current_delivery_id=F("pk"),
+                receipt__stored_event__replacement_key=event.replacement_key,
+                receipt__stored_event__inactive_at__isnull=True,
+                receipt__stored_event__read_at__isnull=True,
+                receipt__stored_event__cleared_at__isnull=True,
+                receipt__stored_event__notice__retired_at__isnull=True,
             )
-            if active_slot is not None:
-                event.notice_id = active_slot.pk
-                event.save(using=using, update_fields=("notice",))
-            else:
-                Notice.objects.using(using).filter(pk=event.notice_id).update(retired_at=None)
-        else:
-            Notice.objects.using(using).filter(pk=event.notice_id).update(retired_at=None)
+            .exclude(pk=delivery.pk)
+            .select_related("receipt__stored_event")
+            .order_by("pk")
+            .first()
+        )
+    if active_slot is not None:
+        event.notice_id = active_slot.receipt.stored_event.notice_id
+        if event.notice_id != old_notice_id:
+            event.save(using=using, update_fields=("notice",))
+            if (
+                not NoticeEvent.objects.using(using)
+                .filter(
+                    notice_id=old_notice_id,
+                    inactive_at__isnull=True,
+                    read_at__isnull=True,
+                    cleared_at__isnull=True,
+                )
+                .exists()
+            ):
+                Notice.objects.using(using).filter(pk=old_notice_id).update(
+                    retired_at=timezone.now()
+                )
+    elif event.notice.retired_at is not None:
+        Notice.objects.using(using).filter(pk=old_notice_id).update(retired_at=None)
 
     delivery.state = BoardPostDelivery.State.ACTIVE
     delivery.transferred_at = None
@@ -485,7 +557,7 @@ def route_board_post(account, subscription, post, event, *, fresh=False, using="
     candidate_deferred = False
     from django.conf import settings
 
-    from evennia_links.notices import NoticeContext, source_registry
+    from evennia_links.notices import NoticeContext, authorize_context, source_registry
 
     from .topics import _pending_paths, _visible_path, probe_native_plot_for_account
 
@@ -510,7 +582,7 @@ def route_board_post(account, subscription, post, event, *, fresh=False, using="
                 continue
             paths = _pending_paths(outbox, using, [candidate.evidence])
             context = NoticeContext(account, candidate.recipient.character)
-            if not paths or not adapter.available(context):
+            if not paths or not authorize_context(context) or not adapter.available(context):
                 continue
             try:
                 visible = _visible_path(
@@ -558,7 +630,7 @@ def route_board_post(account, subscription, post, event, *, fresh=False, using="
             if not owner.character_id:
                 continue
             context = NoticeContext(account, owner.character)
-            if not adapter.available(context):
+            if not authorize_context(context) or not adapter.available(context):
                 continue
             if has_unproven_topic_claim(
                 account.pk,
@@ -614,29 +686,9 @@ def route_board_post(account, subscription, post, event, *, fresh=False, using="
     topic_candidates = validated
     if candidate_deferred:
         return RouteResult("retry")
-    topic_mode = None
-    if activity.current_source == "topics" and activity.current_delivery_id:
-        current = activity.current_delivery
-        if (
-            current
-            and current.state == BoardPostDelivery.State.ACTIVE
-            and activity.hint_attempted_at
-        ):
-            _mark_subscription_handled(
-                subscription,
-                post,
-                using=using,
-                reason="topics",
-            )
-            return RouteResult("settled")
-        # Arbitration follows the account's current settings. ``delivery_mode``
-        # records the mode used to create this stored occurrence, which may
-        # have changed since it was transferred to Topics.
-        topic_mode = effective_mode(account, "topics")
-    if topic_candidates and topic_mode is None:
-        from .services import effective_mode as mode_for
-
-        topic_mode = mode_for(account, "topics")
+    # Only a currently validated path can participate in arbitration. The
+    # attempted-hint barrier above already handles committed winners.
+    topic_mode = effective_mode(account, "topics") if topic_candidates else None
 
     if topic_mode == "immediate" and mode == "summary":
         if activity.current_source == "topics" and activity.current_delivery_id:
@@ -716,14 +768,16 @@ def route_board_post(account, subscription, post, event, *, fresh=False, using="
     return result
 
 
-def reconcile_legacy_account(account, *, using="default", for_routing=False):
+def reconcile_legacy_account(
+    account, *, using="default", for_routing=False, locked_identities=None
+):
     """Attach provable pre-ledger receipts before Board discovery resumes.
 
     This is safe to call on every account preparation: it only creates missing
     associations from retained receipts and immutable source evidence. Current
     roster membership alone never creates a Topic grant.
     """
-    if not account or not storage_ready(using):
+    if not account or not apps.is_installed("evennia_boards") or not storage_ready(using):
         return 0
     from evennia.accounts.models import AccountDB
 
@@ -739,6 +793,7 @@ def reconcile_legacy_account(account, *, using="default", for_routing=False):
         TopicOutbox,
         ViewerSuppression,
     )
+    from .services import _stored_event_fingerprint
 
     board_pattern = re.compile(r"^boards-(?P<subscription>[1-9][0-9]*)-(?P<post>[1-9][0-9]*)$")
     topic_pattern = re.compile(r"^topic-follow-(?P<outbox>[1-9][0-9]*)$")
@@ -762,6 +817,7 @@ def reconcile_legacy_account(account, *, using="default", for_routing=False):
         TopicItemReceipt.objects.using(using)
         .filter(
             recipient__character_id__in=characters,
+            subject__startswith="evennia_boards.post:",
             delivery__source="topics",
             delivery__disposition="retained",
         )
@@ -786,11 +842,16 @@ def reconcile_legacy_account(account, *, using="default", for_routing=False):
         )
         .order_by("pk")
     )
-    lock_account_recipients(
-        account,
-        using=using,
-        extra_identities={row.recipient.identity for row in topic_claims},
-        create_account_owner=for_routing,
+    extra_identities = {row.recipient.identity for row in topic_claims}
+    if locked_identities is None:
+        locked_identities = lock_account_recipients(
+            account,
+            using=using,
+            extra_identities=extra_identities,
+            create_account_owner=for_routing,
+        )
+    verify_account_recipient_locks(
+        account, locked_identities, using=using, extra_identities=extra_identities
     )
     if not board_receipts and not topic_claims and not scoped_deliveries:
         return 0
@@ -927,6 +988,10 @@ def reconcile_legacy_account(account, *, using="default", for_routing=False):
             or event.payload.get("claim") != claim.pk
         ):
             continue
+        if event.event_id != receipt.event_id or receipt.fingerprint != _stored_event_fingerprint(
+            event
+        ):
+            continue
         outbox = (
             TopicOutbox.objects.using(using)
             .filter(
@@ -1021,6 +1086,14 @@ def reconcile_legacy_account(account, *, using="default", for_routing=False):
             [BoardPostGrantEvidence(delivery=delivery, evidence=path) for path in eligible],
             ignore_conflicts=True,
         )
+        if (
+            delivery.state in {BoardPostDelivery.State.ACTIVE, BoardPostDelivery.State.TRANSFERRED}
+            and event.hint_attempted_at is None
+            and event.read_at is None
+            and event.cleared_at is None
+        ):
+            for path in eligible:
+                record_topic_candidate(activity, account, claim.recipient, path, using=using)
         touched[activity.pk] = activity
 
     for delivery in scoped_deliveries:
@@ -1066,12 +1139,18 @@ def reconcile_legacy_account(account, *, using="default", for_routing=False):
         )
         if outbox is None:
             continue
+        if (
+            receipt.fingerprint != _stored_event_fingerprint(event)
+            or ViewerSuppression.objects.using(using)
+            .filter(receipt=receipt, account=account)
+            .exists()
+        ):
+            continue
         if outbox.occurrence:
             if (
                 delivery.occurrence_id is None
                 or delivery.occurrence.occurrence != outbox.occurrence
                 or delivery.occurrence.recipient_id != recipient.pk
-                or delivery.occurrence.topics_id != receipt.pk
                 or not isinstance(delivery.occurrence.grants, dict)
                 or delivery.occurrence.grants.get(str(account.pk)) not in {"topics", "boards"}
             ):
@@ -1248,6 +1327,9 @@ def reconcile_legacy_account(account, *, using="default", for_routing=False):
             ),
         )
 
+    verify_account_recipient_locks(
+        account, locked_identities, using=using, extra_identities=extra_identities
+    )
     if touched:
         try:
             from evennia_boards.presentation import _resolve_notice_activity
@@ -1342,6 +1424,33 @@ def account_ids_for_recipient(recipient, *, using="default"):
     return ids
 
 
+def _present_recipient_identities(identities, *, using):
+    account_ids = [pk for kind, pk in identities if kind == "account"]
+    character_ids = [pk for kind, pk in identities if kind == "character"]
+    existing = (
+        Recipient.objects.using(using)
+        .filter(Q(account_id__in=account_ids) | Q(character_id__in=character_ids))
+        .values_list("account_id", "character_id")
+    )
+    return {
+        ("account", account_id) if account_id else ("character", character_id)
+        for account_id, character_id in existing
+    }
+
+
+def verify_account_recipient_locks(
+    account, locked_identities, *, using="default", extra_identities=()
+):
+    """Reject newly discovered owners before acquiring any additional lock."""
+    from .services import RetryRouting
+
+    expanded = account_recipient_identities(
+        {account.pk}, using=using, extra_identities=extra_identities
+    )
+    if not _present_recipient_identities(expanded, using=using) <= locked_identities:
+        raise RetryRouting
+
+
 def lock_account_recipients(
     account,
     *,
@@ -1358,7 +1467,6 @@ def lock_account_recipients(
     if not account or not account.pk or not storage_ready(using):
         return set()
 
-    from .models import Recipient
     from .services import _lock_recipients, _recipient
 
     identities = account_recipient_identities(
@@ -1366,27 +1474,18 @@ def lock_account_recipients(
     )
     if create_account_owner:
         _recipient("account", account.pk, using=using)
-    account_ids = [pk for kind, pk in identities if kind == "account"]
-    character_ids = [pk for kind, pk in identities if kind == "character"]
-    existing = (
-        Recipient.objects.using(using)
-        .filter(Q(account_id__in=account_ids) | Q(character_id__in=character_ids))
-        .values_list("account_id", "character_id")
-    )
-    present = {
-        ("account", account_id) if account_id else ("character", character_id)
-        for account_id, character_id in existing
-    }
-    if create_account_owner:
-        present.add(("account", account.pk))
+    present = _present_recipient_identities(identities, using=using)
     _lock_recipients(present, using=using)
-    expanded = account_recipient_identities(
-        {account.pk}, using=using, extra_identities=extra_identities
-    )
-    if not expanded <= identities:
+    if (
+        not account_recipient_identities(
+            {account.pk}, using=using, extra_identities=extra_identities
+        )
+        <= identities
+    ):
         from .services import RetryRouting
 
         raise RetryRouting
+    verify_account_recipient_locks(account, present, using=using, extra_identities=extra_identities)
     return present
 
 
@@ -1401,6 +1500,28 @@ def _lock_recipients(identities, *, using):
         rows.filter(**{field: pk}).update(revision=F("revision"))
         owners.append(rows.select_for_update().get(**{field: pk}))
     return owners
+
+
+def _receipt_grant_state(grant):
+    """Represent lifecycle clocks without exposing losing-source history."""
+    activity = grant.activity
+    current = activity.current_delivery
+    transfer_terminal = grant.state == BoardPostDelivery.State.TRANSFERRED and (
+        activity.state != BoardPostActivity.State.ACTIVE
+        or activity.hint_attempted_at is not None
+        or current is None
+        or current.state != BoardPostDelivery.State.ACTIVE
+        or current.hint_attempted_at is not None
+    )
+    return {
+        "account_id": grant.account_id,
+        "state": grant.state,
+        "read_at": grant.read_at,
+        "cleared_at": grant.cleared_at,
+        "acknowledged_at": grant.acknowledged_at,
+        "resolved_at": grant.resolved_at,
+        "transfer_terminal": transfer_terminal,
+    }
 
 
 def _topic_receipt_grants(receipt_id, *, using):
@@ -1491,16 +1612,7 @@ def _topic_receipt_grants(receipt_id, *, using):
             witness_accounts.update(set(viewers) - set(path_suppressed))
         if row.account_id not in witness_accounts:
             return None
-        return [
-            {
-                "account_id": row.account_id,
-                "state": row.state,
-                "read_at": row.read_at,
-                "cleared_at": row.cleared_at,
-                "acknowledged_at": row.acknowledged_at,
-                "resolved_at": row.resolved_at,
-            }
-        ]
+        return [_receipt_grant_state(row)]
 
     legacy_claim = TopicItemReceipt.objects.using(using).filter(delivery_id=receipt.pk).first()
     legacy_match = re.fullmatch(r"topic-follow-([1-9][0-9]*)", receipt.event_id)
@@ -1562,19 +1674,30 @@ def _topic_receipt_grants(receipt_id, *, using):
             ):
                 return None
             witnessed.update(set(viewers) - set(path_suppressed))
+        bound_accounts = set(
+            rows_query.filter(
+                occurrence=occurrence,
+                item_receipt=legacy_claim,
+                event_id=receipt.event_id,
+                fingerprint=receipt.fingerprint,
+            ).values_list("account_id", flat=True)
+        )
         for raw_account_id, source in occurrence.grants.items():
             if source not in {"topics", "plots", "boards"}:
                 return None
-            if source == "topics":
+            if source in {"topics", "boards"}:
                 try:
                     account_id = int(raw_account_id)
                 except (TypeError, ValueError):
                     return None
                 if account_id <= 0 or str(account_id) != raw_account_id:
                     return None
-                if account_id not in witnessed:
-                    return None
-                expected.add(account_id)
+                if (
+                    account_id in witnessed
+                    and account_id not in suppressed
+                    and (source == "topics" or account_id in bound_accounts)
+                ):
+                    expected.add(account_id)
     else:
         claim = legacy_claim
         if claim is None or claim.subject == "" or outbox.occurrence:
@@ -1593,14 +1716,86 @@ def _topic_receipt_grants(receipt_id, *, using):
             if any(type(pk) is not int or pk <= 0 for pk in path_suppressed):
                 return None
             expected.update(set(viewers) - set(path_suppressed) - suppressed)
-    rows = list(
-        rows_query.values(
-            "account_id", "state", "read_at", "cleared_at", "acknowledged_at", "resolved_at"
-        )
+    from evennia.accounts.models import AccountDB
+
+    expected = set(
+        AccountDB.objects.using(using).filter(pk__in=expected).values_list("pk", flat=True)
     )
-    if expected != {row["account_id"] for row in rows}:
+    rows = list(
+        rows_query.filter(account_id__in=expected).select_related("activity__current_delivery")
+    )
+    if expected != {row.account_id for row in rows}:
         return None
-    return rows
+    return [_receipt_grant_state(row) for row in rows]
+
+
+def settle_terminal_topic_transfers(events, *, using="default"):
+    """Finalize losing Topic grants whose winning path can no longer transfer.
+
+    Maintenance owns the accounts and recipient locks for these events.
+    Transferred grants keep their invisible state, with a terminal timestamp
+    for expiry. Shared receipt clocks are set only after exact grant proof.
+    """
+    events_by_id = {event.pk: event for event in events if event.notice.source == "topics"}
+    transfers = (
+        BoardPostDelivery.objects.using(using)
+        .filter(
+            receipt__stored_event_id__in=events_by_id,
+            source="topics",
+            state=BoardPostDelivery.State.TRANSFERRED,
+        )
+        .select_related("activity__current_delivery", "receipt")
+    )
+    receipt_ids = {}
+    for transfer in transfers:
+        if not _receipt_grant_state(transfer)["transfer_terminal"]:
+            continue
+        activity = transfer.activity
+        if transfer.resolved_at is None:
+            transfer.resolved_at = (
+                activity.resolved_at
+                or activity.acknowledged_at
+                or (activity.hint_attempted_at or activity.updated_at)
+            )
+            transfer.save(using=using, update_fields=("resolved_at",))
+        receipt_ids[transfer.receipt_id] = transfer.receipt.stored_event_id
+    for receipt_id, event_id in receipt_ids.items():
+        grants = _topic_receipt_grants(receipt_id, using=using)
+        if not grants or not all(
+            grant["transfer_terminal"]
+            or grant["state"]
+            in {
+                BoardPostDelivery.State.ACKNOWLEDGED,
+                BoardPostDelivery.State.RESOLVED,
+                BoardPostDelivery.State.SETTLED,
+            }
+            for grant in grants
+        ):
+            continue
+        clock = max(
+            (
+                grant[field]
+                for grant in grants
+                for field in ("read_at", "cleared_at", "acknowledged_at", "resolved_at")
+                if grant[field] is not None
+            ),
+            default=None,
+        )
+        if clock is None:
+            continue
+        event = events_by_id[event_id]
+        fields = []
+        if event.read_at is None:
+            event.read_at = clock
+            fields.append("read_at")
+        if event.cleared_at is None and all(
+            grant["cleared_at"] or grant["resolved_at"] or grant["transfer_terminal"]
+            for grant in grants
+        ):
+            event.cleared_at = clock
+            fields.append("cleared_at")
+        if fields:
+            event.save(using=using, update_fields=fields)
 
 
 def _settle_board_siblings(account_id, activity_ids, now, *, using, clear=False):
@@ -1740,12 +1935,24 @@ def resolve_read(account, identities, *, using="default", recipients_locked=Fals
     # projected through their per-account delivery grant and are aggregated
     # only once every positive grant is terminal.
     _settle_board_siblings(account.pk, activity_ids, now, using=using)
+    BoardPostDelivery.objects.using(using).filter(
+        activity_id__in=activity_ids,
+        account_id=account.pk,
+        source="topics",
+        state=BoardPostDelivery.State.TRANSFERRED,
+        resolved_at__isnull=True,
+    ).update(resolved_at=now)
 
-    topic_receipts = {
-        grant.receipt_id
-        for grant in grants
-        if grant.source == "topics" and grant.receipt_id is not None
-    }
+    topic_receipts = set(
+        BoardPostDelivery.objects.using(using)
+        .filter(
+            account_id=account.pk,
+            activity_id__in=activity_ids,
+            source="topics",
+            receipt_id__isnull=False,
+        )
+        .values_list("receipt_id", flat=True)
+    )
     if topic_receipts:
         from .models import DeliveryReceipt, Notice, NoticeEvent
 
@@ -1755,7 +1962,12 @@ def resolve_read(account, identities, *, using="default", recipients_locked=Fals
                 continue
             grants = _topic_receipt_grants(receipt_id, using=using)
             if grants is None or any(
-                row["state"] == BoardPostDelivery.State.ACTIVE for row in grants
+                row["state"] == BoardPostDelivery.State.ACTIVE
+                or (
+                    row["state"] == BoardPostDelivery.State.TRANSFERRED
+                    and not row["transfer_terminal"]
+                )
+                for row in grants
             ):
                 continue
             event = NoticeEvent.objects.using(using).filter(pk=receipt.stored_event_id).first()
@@ -1779,7 +1991,7 @@ def resolve_read(account, identities, *, using="default", recipients_locked=Fals
     return len(activities)
 
 
-def acknowledge_events(account, event_ids, operation, *, using="default"):
+def acknowledge_events(account, event_ids, operation, *, using="default", locked_identities=None):
     """Record account-scoped Inbox read/clear clocks for managed Board topics."""
     if not account or not event_ids or operation not in {"read", "clear"}:
         return set()
@@ -1798,7 +2010,13 @@ def acknowledge_events(account, event_ids, operation, *, using="default"):
     )
     if not grants:
         return set()
-    owners = _lock_recipients({row.recipient.identity for row in grants}, using=using)
+    if locked_identities is None:
+        owners = _lock_recipients({row.recipient.identity for row in grants}, using=using)
+    else:
+        verify_account_recipient_locks(account, locked_identities, using=using)
+        owners = list(
+            Recipient.objects.using(using).filter(pk__in={row.recipient_id for row in grants})
+        )
     grant_ids = [row.pk for row in grants]
     now = timezone.now()
     updates = {
@@ -1833,7 +2051,24 @@ def acknowledge_events(account, event_ids, operation, *, using="default"):
             clear=operation == "clear",
         )
 
+    BoardPostDelivery.objects.using(using).filter(
+        activity_id__in=current_activity_ids,
+        account_id=account.pk,
+        source="topics",
+        state=BoardPostDelivery.State.TRANSFERRED,
+        resolved_at__isnull=True,
+    ).update(resolved_at=now)
     topic_receipts = {row.receipt_id for row in grants if row.source == "topics"}
+    topic_receipts.update(
+        BoardPostDelivery.objects.using(using)
+        .filter(
+            account_id=account.pk,
+            activity_id__in=current_activity_ids,
+            source="topics",
+            receipt_id__isnull=False,
+        )
+        .values_list("receipt_id", flat=True)
+    )
     board_receipts = {row.receipt_id for row in grants if row.source == "boards"}
     if board_receipts:
         event_ids_for_board = set(
@@ -1864,14 +2099,14 @@ def acknowledge_events(account, event_ids, operation, *, using="default"):
                 or row["acknowledged_at"] is not None
                 or row["cleared_at"] is not None
                 or row["resolved_at"] is not None
-                or row["state"] == BoardPostDelivery.State.TRANSFERRED
+                or row["transfer_terminal"]
                 for row in grants
             )
         else:
             aggregate = all(
                 row["cleared_at"] is not None
                 or row["resolved_at"] is not None
-                or row["state"] == BoardPostDelivery.State.TRANSFERRED
+                or row["transfer_terminal"]
                 for row in grants
             )
         if aggregate:

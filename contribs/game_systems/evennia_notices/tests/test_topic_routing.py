@@ -65,6 +65,11 @@ class TopicRoutingTests(EvenniaCommandTestMixin, EvenniaTest):
         drain(self.char1)
         self.assertEqual(TopicItemReceipt.objects.count(), 1)
         self.assertEqual(len(project(self.context)), 1)
+        from evennia_notices.services import mutate, snapshot_ignore
+
+        snapshot_ignore(None, self.account)
+        mutate(self.context, alerts[0].notice.public_ref, "read")
+        self.assertFalse(project(self.context)[0].unread)
         item.archive()
         self.assertFalse(project(self.context))
 
@@ -852,6 +857,325 @@ class TopicRoutingTests(EvenniaCommandTestMixin, EvenniaTest):
         self.assertEqual(item.notice.source, "topics")
         self.assertEqual(item.events[0].event_id, receipt.event_id)
 
+    def test_old_boards_capability_preserves_native_plot_topic_receipt(self):
+        self.require("plots", "boards")
+        from evennia_boards.models import Board, Post
+        from evennia_notices.models import DeliveryReceipt
+        from evennia_plots.follows import change_follow as follow_plot
+        from evennia_plots.models import PlotBoardLink, PlotTag, PlotThread
+
+        board = Board.objects.create(name="Prior Boards native capability")
+        plot = PlotThread.create_thread("Prior native Plot", self.char2)
+        plot.activate()
+        tag = PlotTag.objects.create(name="Prior native Plot tag", is_major=True)
+        plot.tags.add(tag)
+        follow_plot(plot, self.char1)
+        change_follow(self.context, make_topic("tag", tag.name).key)
+        set_preference(self.context, "plots", "off")
+        post = Post.create_post(board, self.char2, "Prior native linked post", "")
+        with (
+            patch("evennia_notices.board_activity.integration_ready", return_value=False),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            PlotBoardLink.create_link(plot, post, linked_by=self.char2)
+        subject = f"evennia_boards.post:{post.pk}:{post.created_at.isoformat()}"
+        outbox = TopicOutbox.objects.get(subject=subject)
+        receipt = DeliveryReceipt.objects.get(source="topics", event_id=f"topic-follow-{outbox.pk}")
+        occurrence = TopicOccurrenceReceipt.objects.get(occurrence=outbox.occurrence)
+        self.assertEqual(occurrence.topics_id, receipt.pk)
+        self.assertEqual(occurrence.grants, {str(self.account.pk): "topics"})
+        [item] = project(self.context, source="topics", reconcile=False)
+        self.assertEqual(item.events[0].event_id, receipt.event_id)
+        self.assertIn(post.title, item.text)
+
+    def test_native_scoped_retry_and_read_restore_for_shared_character(self):
+        self.require("plots", "boards")
+        from evennia.utils.create import create_account
+
+        from evennia_boards.models import Board, Post, PostReadReceipt
+        from evennia_notices import services
+        from evennia_notices.board_activity import reconcile_legacy_account
+        from evennia_notices.models import BoardPostActivity, BoardPostDelivery
+        from evennia_notices.services import RetryRouting
+        from evennia_plots.follows import change_follow as follow_plot
+        from evennia_plots.models import PlotBoardLink, PlotTag, PlotThread
+
+        shared = create_account("Shared native Topic retry", None, "topic-test-password")
+        shared.characters.add(self.char1)
+        shared_context = NoticeContext(shared, self.char1)
+        board = Board.objects.create(name="Shared native retry board")
+        plot = PlotThread.create_thread("Shared native retry plot", self.char2)
+        plot.activate()
+        tag = PlotTag.objects.create(name="Shared native retry tag", is_major=True)
+        plot.tags.add(tag)
+        follow_plot(plot, self.char1)
+        change_follow(self.context, make_topic("tag", tag.name).key)
+        for context in (self.context, shared_context):
+            set_preference(context, "plots", "off")
+            set_preference(context, "topics", "summary")
+        post = Post.create_post(board, self.char2, "Shared native retry post", "")
+        original_route = services._route_locked
+
+        def fail_one_account(*args, **kwargs):
+            if kwargs.get("source") == "topics" and kwargs.get("grants") == {shared.pk}:
+                raise RetryRouting
+            return original_route(*args, **kwargs)
+
+        with (
+            patch.object(services, "_route_locked", side_effect=fail_one_account),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            PlotBoardLink.create_link(plot, post, linked_by=self.char2)
+        subject = f"evennia_boards.post:{post.pk}:{post.created_at.isoformat()}"
+        outbox = TopicOutbox.objects.get(subject=subject)
+        self.assertIsNone(outbox.settled_at)
+        grants = BoardPostDelivery.objects.filter(activity__post_id=post.pk, source="topics")
+        self.assertEqual(set(grants.values_list("account_id", flat=True)), {self.account.pk})
+        drain(self.char1)
+        outbox.refresh_from_db()
+        self.assertIsNotNone(outbox.settled_at)
+        self.assertEqual(
+            set(grants.values_list("account_id", flat=True)), {self.account.pk, shared.pk}
+        )
+        occurrence = TopicOccurrenceReceipt.objects.get(occurrence=outbox.occurrence)
+        self.assertEqual(
+            occurrence.grants, {str(self.account.pk): "topics", str(shared.pk): "topics"}
+        )
+        self.assertEqual(grants.values("receipt_id").distinct().count(), 2)
+        # Simulate a shared Board read made while an older Notices wheel is installed.
+        PostReadReceipt.objects.create(
+            account=self.account, post=post, reason=PostReadReceipt.Reason.OPENED
+        )
+        reconcile_legacy_account(self.account)
+        self.assertEqual(
+            BoardPostActivity.objects.get(account=self.account, post_id=post.pk).state,
+            BoardPostActivity.State.RESOLVED,
+        )
+        self.assertEqual(grants.get(account=self.account).state, BoardPostDelivery.State.RESOLVED)
+        self.assertEqual(grants.get(account=shared).state, BoardPostDelivery.State.ACTIVE)
+        self.assertFalse(project(self.context, source="topics"))
+        self.assertTrue(project(shared_context, source="topics"))
+
+    @override_settings(
+        LINKS_NOTICE_SOURCES={
+            **REGISTRY,
+            "boards": "evennia_boards.integrations.notices.BoardNoticeSource",
+        },
+        NOTICES_ENABLED=True,
+    )
+    def test_native_board_winner_reverses_with_only_saved_topic_path(self):
+        self.require("plots", "boards")
+        from evennia_boards.models import Board, Post, Subscription
+        from evennia_notices.models import BoardPostActivity, BoardPostCandidate, BoardPostDelivery
+        from evennia_notices.topics import _dispatch_board_subject
+        from evennia_plots.follows import change_follow as follow_plot
+        from evennia_plots.models import PlotBoardLink, PlotTag, PlotThread
+
+        board = Board.objects.create(name="Reversible native Board")
+        subscription = Subscription.objects.create(account=self.account, board=board)
+        plot = PlotThread.create_thread("Reversible native Plot", self.char2)
+        plot.activate()
+        tag = PlotTag.objects.create(name="Reversible native Topic", is_major=True)
+        plot.tags.add(tag)
+        follow_plot(plot, self.char1)
+        change_follow(self.context, make_topic("tag", tag.name).key)
+        set_preference(self.context, "boards", "summary")
+        set_preference(self.context, "plots", "off")
+        set_preference(self.context, "topics", "summary")
+        with self.captureOnCommitCallbacks(execute=True):
+            post = Post.create_post(board, self.char2, "Reversible native post", "")
+            PlotBoardLink.create_link(plot, post, linked_by=self.char2)
+        activity = BoardPostActivity.objects.get(account=self.account, post_id=post.pk)
+        self.assertEqual(activity.current_source, "boards")
+        candidate = BoardPostCandidate.objects.get(activity=activity)
+        outbox = candidate.evidence.outbox
+        self.assertIsNotNone(outbox.settled_at)
+        occurrence = TopicOccurrenceReceipt.objects.get(occurrence=outbox.occurrence)
+        self.assertEqual(occurrence.grants[str(self.account.pk)], "boards")
+        set_preference(self.context, "topics", "immediate")
+        self.assertTrue(_dispatch_board_subject(outbox.subject, "default"))
+        activity.refresh_from_db()
+        occurrence.refresh_from_db()
+        self.assertEqual(activity.current_source, "topics")
+        self.assertEqual(occurrence.grants[str(self.account.pk)], "topics")
+        self.assertEqual(
+            activity.deliveries.get(source="boards").state, BoardPostDelivery.State.TRANSFERRED
+        )
+        self.assertIsNone(activity.hint_attempted_at)
+        self.assertEqual(len(project(self.context, source="topics")), 1)
+        self.assertFalse(project(self.context, source="boards"))
+
+        # A pending Board retry must revalidate a quiet Topics winner whose
+        # actual enrollment generation was stopped after the first transfer.
+        from django.db import transaction
+
+        from evennia_boards.integrations.notices import POST_FIELDS, event_for
+        from evennia_notices.board_activity import lock_account_recipients, route_board_post
+        from evennia_notices.services import _lock_account
+
+        change_follow(self.context, make_topic("tag", tag.name).key, stop=True)
+        fields = Post.objects.filter(pk=post.pk).values_list(*POST_FIELDS).get()
+        with transaction.atomic():
+            account = _lock_account(self.account.pk)
+            lock_account_recipients(account)
+            result = route_board_post(
+                account, subscription, fields, event_for(subscription, fields)
+            )
+        self.assertEqual(result.status, "duplicate")
+        activity.refresh_from_db()
+        self.assertEqual(activity.current_source, "boards")
+        self.assertEqual(
+            activity.deliveries.get(source="boards").state, BoardPostDelivery.State.ACTIVE
+        )
+        self.assertFalse(project(self.context, source="topics"))
+        self.assertEqual(len(project(self.context, source="boards")), 1)
+
+    def test_native_plot_partial_defer_can_complete_exact_second_viewer(self):
+        self.require("plots", "boards")
+        from evennia.utils.create import create_account
+
+        from evennia_boards.models import Board, Post
+        from evennia_links.notices import Evaluation
+        from evennia_notices import topics
+        from evennia_notices.models import DeliveryReceipt, ViewerSuppression
+        from evennia_plots.follows import change_follow as follow_plot
+        from evennia_plots.models import PlotBoardLink, PlotTag, PlotThread
+
+        shared = create_account("Native deferred plot owner", None, "topic-test-password")
+        shared.characters.add(self.char1)
+        shared_context = NoticeContext(shared, self.char1)
+        board = Board.objects.create(name="Native partial defer board")
+        plot = PlotThread.create_thread("Native partial defer plot", self.char2)
+        plot.activate()
+        tag = PlotTag.objects.create(name="Native partial defer tag", is_major=True)
+        plot.tags.add(tag)
+        follow_plot(plot, self.char1)
+        change_follow(self.context, make_topic("tag", tag.name).key)
+        for context in (self.context, shared_context):
+            set_preference(context, "plots", "summary")
+            set_preference(context, "topics", "summary")
+        post = Post.create_post(board, self.char2, "Native partial defer post", "")
+        original_evaluate = topics.evaluate
+
+        def defer_one_account(adapter, events, context):
+            if context.account.pk == shared.pk:
+                return {event.event_id: Evaluation("defer") for event in events}
+            return original_evaluate(adapter, events, context)
+
+        with (
+            patch.object(topics, "evaluate", side_effect=defer_one_account),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            PlotBoardLink.create_link(plot, post, linked_by=self.char2)
+        subject = f"evennia_boards.post:{post.pk}:{post.created_at.isoformat()}"
+        outbox = TopicOutbox.objects.get(subject=subject)
+        self.assertIsNone(outbox.settled_at)
+        occurrence = TopicOccurrenceReceipt.objects.get(occurrence=outbox.occurrence)
+        self.assertEqual(occurrence.grants, {str(self.account.pk): "plots"})
+        receipt = DeliveryReceipt.objects.get(
+            pk=occurrence.plots_id,
+            recipient__character=self.char1,
+            source="plots",
+            event_id=outbox.occurrence,
+        )
+        self.assertTrue(
+            ViewerSuppression.objects.filter(
+                receipt=receipt, account=shared, reason="native-deferred"
+            ).exists()
+        )
+        drain(self.char1)
+        outbox.refresh_from_db()
+        occurrence.refresh_from_db()
+        self.assertIsNotNone(outbox.settled_at)
+        self.assertEqual(
+            occurrence.grants, {str(self.account.pk): "plots", str(shared.pk): "plots"}
+        )
+        self.assertFalse(ViewerSuppression.objects.filter(receipt=receipt, account=shared).exists())
+        self.assertIsNone(receipt.stored_event.hint_attempted_at)
+        self.assertEqual(
+            project(shared_context, source="plots")[0].events[0].event_id, receipt.event_id
+        )
+        self.assertFalse(project(shared_context, source="topics"))
+
+    @override_settings(
+        LINKS_NOTICE_SOURCES={
+            **REGISTRY,
+            "boards": "evennia_boards.integrations.notices.BoardNoticeSource",
+        },
+        NOTICES_ENABLED=True,
+    )
+    def test_legacy_shared_topic_sibling_clear_preserves_reversible_grant(self):
+        self.require("plots", "boards")
+        from datetime import timedelta
+
+        from django.utils import timezone
+        from evennia.utils.create import create_account
+
+        from evennia_boards.models import Board, Post, Subscription
+        from evennia_notices.board_activity import reconcile_legacy_account
+        from evennia_notices.models import BoardPostActivity, BoardPostDelivery, DeliveryReceipt
+        from evennia_notices.services import maintain, mutate
+        from evennia_notices.topics import _dispatch_board_subject
+        from evennia_plots.follows import change_follow as follow_plot
+        from evennia_plots.models import PlotBoardLink, PlotTag, PlotThread
+
+        shared = create_account("Legacy independently cleared owner", None, "topic-test-password")
+        shared.characters.add(self.char1)
+        shared_context = NoticeContext(shared, self.char1)
+        board = Board.objects.create(name="Legacy shared transfer board")
+        Subscription.objects.create(account=self.account, board=board)
+        plot = PlotThread.create_thread("Legacy shared transfer plot", self.char2)
+        plot.activate()
+        tag = PlotTag.objects.create(name="Legacy shared transfer tag", is_major=True)
+        plot.tags.add(tag)
+        follow_plot(plot, self.char1)
+        change_follow(self.context, make_topic("tag", tag.name).key)
+        for context in (self.context, shared_context):
+            set_preference(context, "plots", "off")
+            set_preference(context, "topics", "summary")
+        set_preference(self.context, "boards", "summary")
+        with patch("evennia_boards.notices.post_committed"):
+            post = Post.create_post(board, self.char2, "Legacy independently cleared post", "")
+        with (
+            patch("evennia_notices.board_activity.integration_ready", return_value=False),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            PlotBoardLink.create_link(plot, post, linked_by=self.char2)
+        subject = f"evennia_boards.post:{post.pk}:{post.created_at.isoformat()}"
+        outbox = TopicOutbox.objects.get(subject=subject)
+        receipt = DeliveryReceipt.objects.get(source="topics", event_id=f"topic-follow-{outbox.pk}")
+        reconcile_legacy_account(self.account)
+        reconcile_legacy_account(shared)
+        self.assertTrue(_dispatch_board_subject(subject, "default"))
+        activity = BoardPostActivity.objects.get(account=self.account, post_id=post.pk)
+        self.assertEqual(activity.current_source, "boards")
+        transferred = activity.deliveries.get(source="topics")
+        self.assertEqual(transferred.state, BoardPostDelivery.State.TRANSFERRED)
+        self.assertEqual(transferred.receipt_id, receipt.pk)
+        shared_item = project(shared_context, source="topics")[0]
+        mutate(shared_context, shared_item.notice.public_ref, "clear")
+        receipt.stored_event.refresh_from_db()
+        self.assertIsNone(receipt.stored_event.cleared_at)
+        self.assertIsNone(receipt.stored_event.read_at)
+        maintain(timezone.now() + timedelta(days=60))
+        receipt.refresh_from_db()
+        self.assertIsNotNone(receipt.stored_event_id)
+        set_preference(self.context, "topics", "immediate")
+        self.assertTrue(_dispatch_board_subject(subject, "default"))
+        activity.refresh_from_db()
+        transferred.refresh_from_db()
+        self.assertEqual(activity.current_source, "topics")
+        self.assertEqual(transferred.state, BoardPostDelivery.State.ACTIVE)
+        self.assertEqual(transferred.receipt_id, receipt.pk)
+        # The other account's acknowledgement and current reader's original
+        # event identity are both preserved through the round trip.
+        self.assertFalse(project(shared_context, source="topics"))
+        [item] = project(self.context, source="topics")
+        self.assertEqual(item.events[0].event_id, receipt.event_id)
+        mutate(self.context, item.notice.public_ref, "clear")
+        receipt.stored_event.refresh_from_db()
+        self.assertIsNotNone(receipt.stored_event.cleared_at)
+
     @override_settings(
         LINKS_NOTICE_SOURCES=REGISTRY,
         BOARDS_CALENDAR_APP_LABEL="evennia_calendar",
@@ -1569,11 +1893,29 @@ class TopicRoutingTests(EvenniaCommandTestMixin, EvenniaTest):
         event_id = board_delivery.receipt.stored_event_id
         fingerprint = board_delivery.fingerprint
         self.assertEqual(board_delivery.state, BoardPostDelivery.State.ACTIVE)
+        other_board = Board.objects.create(name="Independent compacted Board")
+        Subscription.objects.create(account=self.account, board=other_board)
+        with (
+            override_settings(NOTICES_ROUTINE_LIMIT=1),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            unrelated = Post.create_post(other_board, self.char2, "Unrelated compacted post", "")
+        self.assertTrue(NoticeEvent.objects.get(pk=event_id).notice.is_compacted)
 
         with self.captureOnCommitCallbacks(execute=True):
             PlotBoardLink.create_link(first_plot, post, linked_by=self.char2)
 
-        self.assertEqual({item.notice.source for item in project(self.context)}, {"topics"})
+        self.assertEqual(
+            {item.notice.source for item in project(self.context)}, {"boards", "topics"}
+        )
+        self.assertEqual(
+            {
+                event.payload["post"]
+                for item in project(self.context, source="boards")
+                for event in item.events
+            },
+            {unrelated.pk},
+        )
         activity = BoardPostActivity.objects.get(account=self.account, post_id=post.pk)
         self.assertIsNone(activity.hint_attempted_at)
         board_delivery.refresh_from_db()
@@ -1589,6 +1931,8 @@ class TopicRoutingTests(EvenniaCommandTestMixin, EvenniaTest):
             "transferred",
         )
 
+        with self.captureOnCommitCallbacks(execute=True):
+            later = Post.create_post(board, self.char2, "Later same Board post", "")
         set_preference(self.context, "topics", "summary")
         second_plot = PlotThread.create_thread("Second topic path", self.char2)
         second_plot.activate()
@@ -1612,6 +1956,22 @@ class TopicRoutingTests(EvenniaCommandTestMixin, EvenniaTest):
         event = NoticeEvent.objects.get(pk=event_id)
         self.assertIsNone(event.inactive_at)
         self.assertIsNone(event.hint_attempted_at)
+        board_items = project(self.context, source="boards")
+        same_board = [
+            item
+            for item in board_items
+            if any(
+                constituent.payload["post"] in {post.pk, later.pk} for constituent in item.events
+            )
+        ]
+        self.assertEqual(len(same_board), 1)
+        self.assertTrue(
+            {post.pk, later.pk} <= {row.payload["post"] for row in same_board[0].events}
+        )
+        self.assertEqual(
+            {row.payload["post"] for item in board_items for row in item.events},
+            {post.pk, later.pk, unrelated.pk},
+        )
         self.assertEqual(
             DeliveryReceipt.objects.filter(source="boards").count(), board_receipt_count
         )

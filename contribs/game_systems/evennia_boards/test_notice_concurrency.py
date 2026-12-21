@@ -124,7 +124,8 @@ class BoardsWriterTests(TransactionTestCase):
         ):
             first = self.fork(pool, self.create_post)
             second = self.fork(pool, self.create_post)
-            latest = max(first.result(timeout=15).pk, second.result(timeout=15).pk)
+            first, second = first.result(timeout=15), second.result(timeout=15)
+            latest = max(first.pk, second.pk)
         sub.refresh_from_db()
         self.assertEqual(sub.discovery_post_id, latest)
         self.assertEqual(sub.inbox_witness_post_id, latest)
@@ -411,6 +412,10 @@ class BoardsRowLockTests(TransactionTestCase):
 
         first = create_account("Linked lock reader one", "", "synthetic-linked-lock")
         second = create_account("Linked lock reader two", "", "synthetic-linked-lock")
+        newly_shared = create_object(
+            "evennia.DefaultCharacter", key="Linked newly shared lower character", nohome=True
+        )
+        Recipient.objects.create(character=newly_shared)
         old_character = create_object(
             "evennia.DefaultCharacter", key="Linked retained old character", nohome=True
         )
@@ -464,10 +469,10 @@ class BoardsRowLockTests(TransactionTestCase):
             order = tuple(
                 sorted(identities, key=lambda item: (0 if item[0] == "account" else 1, item[1]))
             )
+            with observation_lock:
+                orders[trace.account_id].append(order)
             if not getattr(trace, "entered", False):
                 trace.entered = True
-                with observation_lock:
-                    orders[trace.account_id].append(order)
                 lock_barrier.wait(timeout=10)
             return lock_recipients(identities, using=using)
 
@@ -522,6 +527,29 @@ class BoardsRowLockTests(TransactionTestCase):
                 account=second, activity__post_id=post.pk, state="active"
             ).exists()
         )
+
+        # Discover a previously unshared, lower-key persisted owner after
+        # the first set is already locked. The operation must abort without
+        # acquiring a second lock set or committing a read.
+        from evennia_notices.services import RetryRouting
+
+        untouched = Post.create_post(board, author, "Lock expansion post", "")
+        acquisitions = []
+
+        def expand_after_lock(identities, *, using):
+            acquisitions.append(set(identities))
+            result = lock_recipients(identities, using=using)
+            AccountDB.objects.get(pk=second.pk).characters.add(newly_shared)
+            return result
+
+        with (
+            patch.object(notice_services, "_lock_recipients", side_effect=expand_after_lock),
+            self.assertRaises(RetryRouting),
+        ):
+            commit_rendered_state(second, opened_ids={untouched.pk})
+        self.assertEqual(len(acquisitions), 1)
+        self.assertNotIn(("character", newly_shared.pk), acquisitions[0])
+        self.assertFalse(PostReadReceipt.objects.filter(account=second, post=untouched).exists())
 
     @skipUnlessDBFeature("has_select_for_update_nowait")
     def test_handled_marker_serializes_with_native_unsubscribe_and_reenrollment(self):

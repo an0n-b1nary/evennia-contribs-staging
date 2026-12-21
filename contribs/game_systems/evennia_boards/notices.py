@@ -835,9 +835,8 @@ def _standalone_delivery(claim_id, account_id, session):
         account = _account_lock(account_id)
         if _inbox_enabled() or is_guest(account) or not _live_session(session, account):
             return None
-        from evennia_boards.presentation import _lock_notice_recipients, _reconcile_notice_account
+        from evennia_boards.presentation import _lock_notice_recipients
 
-        _reconcile_notice_account(account)
         recipients_locked = _lock_notice_recipients(account)
         claim = StandaloneNoticeClaim.objects.get(pk=claim_id, account=account)
         activity = _legacy_activity(account, claim.ranges, recipients_locked=recipients_locked)
@@ -998,10 +997,8 @@ def notify_login(account, session=None):
                 return
             from evennia_boards.presentation import (
                 _lock_notice_recipients,
-                _reconcile_notice_account,
             )
 
-            _reconcile_notice_account(locked)
             recipients_locked = _lock_notice_recipients(locked)
             claim = _stage_standalone(locked, recipients_locked=recipients_locked)
             if claim is not None:

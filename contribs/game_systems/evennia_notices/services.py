@@ -168,6 +168,23 @@ def _fingerprint(event):
     return hashlib.sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
+def _stored_event_fingerprint(row):
+    from evennia_links.notices import NoticeEvent as SourceEvent
+
+    event = _stored(row)
+    return _fingerprint(
+        SourceEvent(
+            event.event_id,
+            event.occurred_at,
+            event.subject,
+            event.actors,
+            event.payload,
+            event.replacement_key,
+            event.action_kind,
+        )
+    )
+
+
 def effective_mode(account, source, outstanding=False):
     """Return effective immediate/summary/off for routine or sought-seat activity."""
     choice = (
@@ -605,7 +622,7 @@ def _route_locked(
                         account_id=owner.account_id,
                         source="boards",
                         receipt__stored_event__notice__source="boards",
-                        receipt__stored_event__notice__replacement_key=event.replacement_key,
+                        receipt__stored_event__replacement_key=event.replacement_key,
                         state=BoardPostDelivery.State.TRANSFERRED,
                         hint_attempted_at__isnull=True,
                         acknowledged_at__isnull=True,
@@ -1049,46 +1066,26 @@ def mutate(context, public_ref, operation):
     def change():
         with transaction.atomic(using=using):
             account = _lock_account(context.account.pk, using=using)
-            try:
-                from .board_activity import reconcile_legacy_account, storage_ready
-            except (ImportError, LookupError):
-                reconcile_legacy_account = None
-                storage_ready = None
-            if reconcile_legacy_account and storage_ready and storage_ready(using):
-                reconcile_legacy_account(account, using=using)
-            scope_identities = set(ownerships(context))
-            try:
-                from .board_activity import account_recipient_identities, storage_ready
-            except (ImportError, LookupError):
-                account_recipient_identities = None
-                storage_ready = None
-            identities = set(scope_identities)
-            if account_recipient_identities and storage_ready and storage_ready(using):
-                identities = account_recipient_identities(
-                    {context.account.pk},
-                    using=using,
-                    extra_identities=scope_identities,
-                )
-            account_ids = [pk for kind, pk in identities if kind == "account"]
-            character_ids = [pk for kind, pk in identities if kind == "character"]
-            existing = (
-                Recipient.objects.using(using)
-                .filter(Q(account_id__in=account_ids) | Q(character_id__in=character_ids))
-                .values_list("account_id", "character_id")
+            from .board_activity import (
+                lock_account_recipients,
+                reconcile_legacy_account,
+                storage_ready,
             )
-            present = {
-                ("account", account_id) if account_id else ("character", character_id)
-                for account_id, character_id in existing
-            }
-            _lock_recipients(present, using=using)
-            if account_recipient_identities and storage_ready and storage_ready(using):
-                expanded = account_recipient_identities(
-                    {context.account.pk},
-                    using=using,
-                    extra_identities=scope_identities,
+
+            scope_identities = set(ownerships(context))
+            locked_identities = None
+            if storage_ready(using):
+                locked_identities = lock_account_recipients(
+                    account, using=using, extra_identities=scope_identities
                 )
-                if not expanded <= identities:
-                    raise RetryRouting
+                reconcile_legacy_account(account, using=using, locked_identities=locked_identities)
+            else:
+                account_ids = [pk for kind, pk in scope_identities if kind == "account"]
+                character_ids = [pk for kind, pk in scope_identities if kind == "character"]
+                existing = Recipient.objects.using(using).filter(
+                    Q(account_id__in=account_ids) | Q(character_id__in=character_ids)
+                )
+                _lock_recipients({row.identity for row in existing}, using=using)
             item = next(
                 iter(
                     project(
@@ -1134,6 +1131,7 @@ def mutate(context, public_ref, operation):
                 ids,
                 operation,
                 using=using,
+                locked_identities=locked_identities,
             )
             ordinary_ids = set(ids) - scoped_ids
             if operation == "read":
@@ -1418,6 +1416,9 @@ def maintain(now=None):
             outcomes, _ = _evaluate_rows(rows, context)
             protected_transfers = set()
             if board_activity_ready:
+                from .board_activity import settle_terminal_topic_transfers
+
+                settle_terminal_topic_transfers(rows)
                 protected_transfers = set(
                     BoardPostDelivery.objects.filter(
                         receipt__stored_event_id__in=[row.pk for row in rows],
@@ -1498,7 +1499,7 @@ def snapshot_ignore(sender, viewer, kind=None, **kwargs):
     from evennia_links.characters import web_roster
 
     from .board_activity import (
-        account_recipient_identities,
+        lock_account_recipients,
         reconcile_legacy_account,
         storage_ready,
     )
@@ -1507,38 +1508,22 @@ def snapshot_ignore(sender, viewer, kind=None, **kwargs):
     using = viewer._state.db
     with transaction.atomic(using=using):
         viewer = _lock_account(viewer.pk, using=using)
-        if storage_ready(using):
-            reconcile_legacy_account(viewer, using=using)
         roster = {character.pk: character for character in web_roster(viewer)}
-        identities = (
-            account_recipient_identities({viewer.pk}, using=using)
-            if storage_ready(using)
-            else {("account", viewer.pk)} | {("character", pk) for pk in roster}
-        )
-        account_ids = [pk for kind, pk in identities if kind == "account"]
-        character_ids = [pk for kind, pk in identities if kind == "character"]
-        owners = []
-        present = Recipient.objects.using(using).filter(
-            Q(account_id__in=account_ids) | Q(character_id__in=character_ids)
-        )
-        by_identity = {
-            ("account", row.account_id)
-            if row.account_id
-            else ("character", row.character_id): row.pk
-            for row in present
-        }
-        present_identities = set(by_identity)
-        _lock_recipients(present_identities, using=using)
-        if (
-            storage_ready(using)
-            and not account_recipient_identities({viewer.pk}, using=using) <= identities
-        ):
-            raise RetryRouting
+        if storage_ready(using):
+            present = lock_account_recipients(viewer, using=using)
+            reconcile_legacy_account(viewer, using=using, locked_identities=present)
+        else:
+            present = {
+                row.identity
+                for row in Recipient.objects.using(using).filter(
+                    Q(account_id=viewer.pk) | Q(character_id__in=roster)
+                )
+            }
+            _lock_recipients(present, using=using)
         owners = [
-            Recipient.objects.using(using).get(pk=by_identity[identity])
-            for identity in sorted(
-                present_identities,
-                key=lambda item: (0 if item[0] == "account" else 1, item[1]),
+            Recipient.objects.using(using).get(**{f"{kind}_id": pk})
+            for kind, pk in sorted(
+                present, key=lambda item: (0 if item[0] == "account" else 1, item[1])
             )
         ]
         for owner in owners:

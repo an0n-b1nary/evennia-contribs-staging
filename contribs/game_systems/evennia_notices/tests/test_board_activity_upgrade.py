@@ -3,9 +3,11 @@
 """Populated Board grant backfill preserves exact legacy Topic provenance."""
 
 from dataclasses import asdict
+from unittest import skipUnless
 from unittest.mock import patch
 from uuid import uuid4
 
+from django.apps import apps
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.recorder import MigrationRecorder
@@ -14,8 +16,6 @@ from django.utils import timezone
 from evennia.utils.create import create_account
 from evennia.utils.test_resources import EvenniaTestMixin
 
-from evennia_boards.integrations.notices import POST_FIELDS, event_for
-from evennia_boards.models import Board, Post, Subscription
 from evennia_links.notices import NoticeEvent
 from evennia_notices.models import (
     BoardPostActivity,
@@ -33,8 +33,13 @@ from evennia_notices.models import (
     NoticeEvent as StoredNoticeEvent,
 )
 from evennia_notices.services import _fingerprint
+from evennia_notices.topics import _witness_data
 
 
+@skipUnless(
+    apps.is_installed("evennia_boards") and apps.is_installed("evennia_plots"),
+    "Requires the installed Board and Plot providers",
+)
 @override_settings(
     LINKS_NOTICE_SOURCES={"topics": "evennia_notices.topics.TopicsSource"},
     NOTICES_ENABLED=True,
@@ -80,8 +85,13 @@ class BoardActivityBackfillTests(EvenniaTestMixin, TransactionTestCase):
         return [replace.get(node, node) for node in leaves]
 
     def test_backfill_uses_original_topic_viewers_and_retained_evidence(self):
+        from evennia_boards.integrations.notices import POST_FIELDS, event_for
+        from evennia_boards.models import Board, Post, Subscription
+
         account = self.account
         plot_winner = self.account2
+        account.characters.add(self.char1)
+        plot_winner.characters.add(self.char2)
         suppressed = create_account("Backfill suppressed owner", None, "topic-test-password")
         appended = create_account("Backfill appended owner", None, "topic-test-password")
         deleted_witness = create_account("Backfill deleted witness", None, "topic-test-password")
@@ -95,6 +105,13 @@ class BoardActivityBackfillTests(EvenniaTestMixin, TransactionTestCase):
             pruned_post = Post.create_post(board, self.char2, "Pruned Topic grant", "")
             cleared_post = Post.create_post(board, self.char2, "Cleared Topic grant", "")
 
+        from evennia_plots.integrations.topics import provider
+        from evennia_plots.models import PlotBoardLink, PlotTag, PlotThread
+
+        plot = PlotThread.create_thread("Legacy grant plot", self.char2)
+        plot.activate()
+        plot.tags.add(PlotTag.objects.create(name="Legacy grant tag", is_major=True))
+        linked_provider = next(link for link in provider.links if link.bridge is PlotBoardLink)
         board_recipient = Recipient.objects.create(account=account)
         character_recipient = Recipient.objects.create(character=self.char1)
         board_events = []
@@ -110,6 +127,8 @@ class BoardActivityBackfillTests(EvenniaTestMixin, TransactionTestCase):
             board_receipt = self.store_receipt(board_recipient, "boards", board_event)
             board_events.append((post.pk, board_receipt.pk))
 
+            link, _ = PlotBoardLink.create_link(plot, post, linked_by=self.char2)
+            [witness] = linked_provider.capture_links("default", (link.pk,))
             subject = f"evennia_boards.post:{post.pk}:{post.created_at.isoformat()}"
             outbox = TopicOutbox.objects.create(
                 recipient=character_recipient,
@@ -126,9 +145,9 @@ class BoardActivityBackfillTests(EvenniaTestMixin, TransactionTestCase):
                 claim=claim,
                 enrollment_id=post.pk,
                 generation=uuid4(),
-                witness={
-                    "viewers": [account.pk, plot_winner.pk, suppressed.pk, deleted_witness.pk]
-                },
+                witness=_witness_data(
+                    witness, [account.pk, plot_winner.pk, suppressed.pk, deleted_witness.pk], None
+                ),
             )
             if post.pk == primary_post.pk:
                 # A later appended witness is not part of the immutable
@@ -144,7 +163,7 @@ class BoardActivityBackfillTests(EvenniaTestMixin, TransactionTestCase):
                     claim=claim,
                     enrollment_id=post.pk,
                     generation=uuid4(),
-                    witness={"viewers": [appended.pk]},
+                    witness=_witness_data(witness, [appended.pk], None),
                 )
             topic_event = NoticeEvent(
                 f"topic-follow-{outbox.pk}",
@@ -207,6 +226,17 @@ class BoardActivityBackfillTests(EvenniaTestMixin, TransactionTestCase):
             old_tables = set(connection.introspection.table_names())
             self.assertNotIn(BoardPostActivity._meta.db_table, old_tables)
             self.assertNotIn(BoardPostDelivery._meta.db_table, old_tables)
+            from evennia_links.notices import NoticeContext
+            from evennia_notices.services import project, snapshot_ignore
+            from evennia_notices.topics import prune_evidence
+
+            # Current code stays usable while only the prior Topics schema
+            # exists. Exercise the actual pre-ledger database before applying
+            # the new migrations, including pruning settled evidence.
+            old_context = NoticeContext(account, self.char1)
+            self.assertIn(primary_post.title, project(old_context, source="topics")[0].text)
+            snapshot_ignore(None, account)
+            prune_evidence(timezone.now())
             MigrationExecutor(connection).migrate(latest)
         finally:
             MigrationExecutor(connection).migrate(latest)
@@ -264,10 +294,15 @@ class BoardActivityBackfillTests(EvenniaTestMixin, TransactionTestCase):
         context = NoticeContext(account, self.char1)
         visible = project(context, source="topics")
         visible_events = [event for item in visible for event in item.events]
+        original_outbox = topic_delivery.evidence.get().outbox
         self.assertEqual(
-            {event.payload.get("post") for event in visible_events if event.payload.get("post")},
-            {primary_post.pk},
+            {event.event_id for event in visible_events}, {f"topic-follow-{original_outbox.pk}"}
         )
+        self.assertEqual(visible_events[0].payload["claim"], topic_delivery.item_receipt_id)
+        self.assertIn(primary_post.title, visible[0].text)
+        self.assertEqual(visible[0].actions[0].route_args, (board.pk, primary_post.pk))
         self.assertFalse(project(NoticeContext(appended, self.char1), source="topics"))
+        self.assertFalse(project(NoticeContext(suppressed, self.char1), source="topics"))
+        self.assertFalse(project(NoticeContext(plot_winner, self.char1), source="topics"))
         mutate(context, visible[0].notice.public_ref, "clear")
         self.assertFalse(project(context, source="topics"))

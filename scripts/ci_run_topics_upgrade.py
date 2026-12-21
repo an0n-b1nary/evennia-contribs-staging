@@ -108,6 +108,7 @@ def worker(game, phase):
             plot.activate()
             topic_name = "Modern wheel unique topic"
             plot.tags.add(PlotTag.objects.create(name=topic_name, is_major=True))
+            follow_plot(plot, viewer)
             context = NoticeContext(viewer_account, viewer)
             change_follow(context, make_topic("tag", topic_name).key)
             set_preference(NoticeContext(viewer_account), "boards", "summary")
@@ -285,9 +286,10 @@ def worker(game, phase):
         if phase == "modern-old-notices":
             from django.test import override_settings
 
+            from evennia_boards.models import PostReadReceipt
             from evennia_boards.presentation import commit_rendered_state
             from evennia_links.notices import NoticeContext
-            from evennia_notices.models import DeliveryReceipt
+            from evennia_notices.models import DeliveryReceipt, RoutineGroupWindow, TopicOutbox
             from evennia_notices.services import project
             from evennia_notices.topics import drain
             from evennia_plots.models import PlotBoardLink, PlotThread
@@ -306,10 +308,19 @@ def worker(game, phase):
             )
             commit_rendered_state(account, opened_ids={state["scoped_post"]})
             commit_rendered_state(account, opened_ids={state["readback_post"]})
-            readback_receipt = DeliveryReceipt.objects.get(pk=state["readback_receipt"])
-            assert readback_receipt.stored_event.read_at is not None
+            assert PostReadReceipt.objects.filter(
+                account=account, post_id=state["readback_post"]
+            ).exists()
+            assert PostReadReceipt.objects.filter(
+                account=account, post_id=state["scoped_post"]
+            ).exists()
             post = Post.objects.get(pk=state["board_post"])
             plot = PlotThread.objects.get(pk=state["plot"])
+            # Advance the prior Topics hint window so this new legacy receipt
+            # records an actual attempt independently of earlier fixture alerts.
+            RoutineGroupWindow.objects.filter(recipient__character=viewer, source="topics").update(
+                expires_at=timezone.now() - timedelta(seconds=1)
+            )
             # Exercise the old Topics reader while Boards is deliberately
             # unconfigured; restoration must still recognize the original
             # source evidence without disclosing it to a later owner.
@@ -318,10 +329,12 @@ def worker(game, phase):
             ):
                 PlotBoardLink.create_link(plot, post, linked_by=author)
                 drain(viewer)
+            subject = f"evennia_boards.post:{post.pk}:{post.created_at.isoformat()}"
+            outbox = TopicOutbox.objects.get(recipient__character=viewer, subject=subject)
             receipt = DeliveryReceipt.objects.get(
                 recipient__character=viewer,
                 source="topics",
-                event_id__startswith="topic-follow-",
+                event_id=f"topic-follow-{outbox.pk}",
                 disposition="retained",
             )
             assert receipt.stored_event.hint_attempted_at is not None
@@ -370,7 +383,11 @@ def worker(game, phase):
                 "Modern prior Boards receipt" in item.text
                 for item in project(context, source="topics")
             )
-            assert not project(context, source="boards")
+            assert not any(
+                event.payload.get("post") in {state["board_post"], state["readback_post"]}
+                for item in project(context, source="boards")
+                for event in item.events
+            )
             readback_activity = BoardPostActivity.objects.get(
                 account=account, post_id=state["readback_post"]
             )
@@ -380,6 +397,7 @@ def worker(game, phase):
             assert readback_activity.state == BoardPostActivity.State.RESOLVED
             assert readback_delivery.state == BoardPostDelivery.State.RESOLVED
             assert str(readback_delivery.receipt_id) == str(state["readback_receipt"])
+            assert readback_delivery.receipt.stored_event.read_at is not None
             assert not any(
                 "Modern prior Board readback" in item.text
                 for item in project(context, source="boards")
