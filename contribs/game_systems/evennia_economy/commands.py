@@ -9,7 +9,14 @@ from evennia_links.command_syntax import StrictSwitchMixin, whole_number
 from . import assets, conf
 from .batch import money_cap, run_stipends, run_weekly_batch
 from .command_syntax import split_comment
-from .exchange import accept_offer, cancel_offer, create_offer, expire_offers, give
+from .exchange import (
+    accept_offer,
+    cancel_offer,
+    create_offer,
+    decline_offer,
+    expire_offers,
+    give,
+)
 from .models import LedgerEntry, Listing, Offer, ReviewFlag, Storefront
 from .reports import account_accrual, reconciliation
 from .services import EconomyError, balance, credit, debit
@@ -48,21 +55,27 @@ class CmdOffer(EconomyCommand):
 
     +offer[/secret] character = give [for want]
     +offer                       (list your sent and received offers)
-    +offer/cancel <number>
+    +offer/cancel <number>       (either of you closes it without telling the other)
+    +offer/decline <number>      (turn down an offer made to you; its sender is told if online)
     Assets: 40 coins, 3 grain, #12, or a carried item's name.
     Nothing is reserved. Acceptance rechecks all stock and permissions.
     """
 
-    switch_options = ("secret", "cancel")
+    switch_options = ("secret", "cancel", "decline")
 
     key = "+offer"
 
     def run(self):
-        if "cancel" in self.switches:
-            if self.switches != ["cancel"]:
+        if "cancel" in self.switches or "decline" in self.switches:
+            if len(self.switches) != 1:
                 raise EconomyError("Use one offer switch.")
-            cancel_offer(self.caller, whole_number(self.args.strip().lstrip("#")))
-            self.msg("Offer cancelled.")
+            number = whole_number(self.args.strip().lstrip("#"))
+            if self.switches == ["cancel"]:
+                cancel_offer(self.caller, number)
+                self.msg("Offer cancelled.")
+            else:
+                offer = decline_offer(self.caller, number)
+                self.msg(f"Offer #{offer.pk} declined.")
             return
         if set(self.switches) - {"secret"}:
             raise EconomyError("Usage: +offer[/secret] character=give [for want]")
@@ -90,7 +103,7 @@ class CmdOffer(EconomyCommand):
         offer = create_offer(self.caller, target, give, want, secret="secret" in self.switches)
         self.msg(f"Offer #{offer.pk} sent to {target.key}.")
         target.msg(
-            f"Offer #{offer.pk} from {self.caller.key}: {assets.describe(give)} for {assets.describe(want)}. Use +accept {offer.pk}."
+            f"Offer #{offer.pk} from {self.caller.key}: {assets.describe(give)} for {assets.describe(want)}. Use +accept {offer.pk} or +offer/decline {offer.pk}."
         )
 
 
