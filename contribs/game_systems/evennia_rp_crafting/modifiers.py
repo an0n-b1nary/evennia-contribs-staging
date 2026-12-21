@@ -381,7 +381,7 @@ def cancel(actor, service_id):
                 from evennia_economy.exchange import cancel_offer
 
                 cancel_offer(actor, economy_offer.pk)
-            elif economy_offer.status not in ("cancelled", "expired"):
+            elif economy_offer.status not in ("cancelled", "declined", "expired"):
                 raise CraftingError("That Economy offer cannot be cancelled.")
         if not row.cancelled_at:
             row.cancelled_at = timezone.now()
@@ -402,6 +402,8 @@ def offer_statuses(rows):
         offer = offers.get(row.economy_offer_id)
         if row.applied_at or (offer and offer.status == "accepted"):
             status = "completed"
+        elif offer and offer.status == "declined":
+            status = "declined"
         elif row.cancelled_at or (offer and offer.status == "cancelled"):
             status = "cancelled"
         elif (

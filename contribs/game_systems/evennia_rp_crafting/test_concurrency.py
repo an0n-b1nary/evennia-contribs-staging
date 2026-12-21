@@ -150,6 +150,20 @@ class ModifierAcceptanceRaces(WaveThreeFixture, EvenniaTestMixin, TransactionTes
         self.assertIsNotNone(row.cancelled_at)
         self.assertIsNone(row.applied_at)
 
+    def test_economy_decline_then_local_cleanup_serializes(self):
+        from evennia_economy.exchange import decline_offer
+
+        from . import modifiers
+
+        row = self.offer()
+        committed_race(
+            lambda: decline_offer(self.char2, row.economy_offer_id),
+            lambda: modifiers.cancel(self.char1, row.pk),
+        )
+        row.refresh_from_db()
+        self.assertIsNotNone(row.cancelled_at)
+        self.assertIsNone(row.applied_at)
+
 
 @requires_file_backed_db
 @skipUnless(apps.is_installed("evennia_building"), "building absent")

@@ -605,12 +605,13 @@ Drafts reserve and spend nothing. The former packed offer/undo forms are refused
 
 Service numbers and layer numbers are separate. Accept/cancel the returned
 service number with `+modify/accept` or `/cancel`; its underlying Economy offer
-also supports Economy's acceptance/cancellation commands. The recent-service
-list labels each service as open, completed, cancelled or expired using both
-its own deadline and the Economy offer's status/deadline. Listing changes no
-records. Either participant can close an unapplied service with `/cancel`
-after Economy has cancelled or expired its offer; completed services cannot
-be cancelled. Repeated cancellation preserves the original cancellation time.
+also supports Economy's acceptance, decline and cancellation commands. The
+recent-service list labels each service as open, completed, cancelled, declined
+or expired using both its own deadline and the Economy offer's status/deadline.
+Listing changes no records. Either participant can close an unapplied service
+with `/cancel` after Economy has cancelled, declined or expired its offer;
+completed services cannot be cancelled. Repeated cancellation preserves the
+original cancellation time.
 Aura, dye and
 engraving have one active layer per kind; replacements explicitly name it as
 `+modify/replace <layer number>` before offering. Marks can coexist. Undo targets one existing layer with
