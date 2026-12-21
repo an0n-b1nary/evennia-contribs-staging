@@ -200,6 +200,11 @@ class PurseLogTests(BaseEvenniaCommandTest):
             with self.subTest(bad=bad):
                 self.assertEqual(self.log(f" {bad}"), USAGE)
 
+    def test_log_reads_while_frozen(self):
+        credit(self.char2, 12)
+        with override_settings(RP_ECONOMY_FROZEN=True):
+            self.assertIn("Staff adjustment: +12 coins", self.log())
+
     def test_only_your_own_rows_and_no_targeting(self):
         credit(self.char1, 9, note="Only for Char")
         self.assertEqual(self.log(), "No purse movements yet.")

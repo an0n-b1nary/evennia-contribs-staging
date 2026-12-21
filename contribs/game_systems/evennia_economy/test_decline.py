@@ -199,11 +199,16 @@ class OfferDeclineSessionTests(EvenniaTest):
             self.char1.sessions.remove(session)
         self.assertEqual(self.char1.sessions.count(), 0)
         with (
-            patch.object(self.session, "data_out") as data_out,
+            patch.object(type(self.char1), "msg", autospec=True) as msg,
             self.captureOnCommitCallbacks(execute=True),
         ):
             decline_offer(self.char2, self.offer.pk)
-        self.assertFalse(data_out.called)
+        told = [
+            call
+            for call in msg.call_args_list
+            if call.args[0].pk == self.char1.pk and "declined" in str(call.args[1:])
+        ]
+        self.assertEqual(told, [])
         self.assertEqual(Offer.objects.get(pk=self.offer.pk).status, "declined")
 
 
