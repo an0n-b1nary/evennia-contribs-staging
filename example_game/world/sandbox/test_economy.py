@@ -6,14 +6,16 @@ from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import evennia
 from django.conf import settings
 from django.test import override_settings
+from evennia.utils.test_resources import EvenniaCommandTest
 from typeclasses.characters import Character
 
 from evennia_economy import partner_tests
 from evennia_economy.batch import run_weekly_batch
-from evennia_economy.models import StipendPayment
-from evennia_economy.services import balance
+from evennia_economy.models import Offer, StipendPayment
+from evennia_economy.services import balance, credit
 
 
 class EconomySeams(partner_tests.EconomyPartnerTests):
@@ -209,3 +211,44 @@ class EconomySeams(partner_tests.EconomyPartnerTests):
             store = Storefront.objects.get(status="open", name=content.MARKET_STALL_NAME)
             self.assertEqual(store.room.db.sandbox_slug, "market")
             self.assertGreater(store.listings.filter(status="active").count(), 0)
+
+
+@override_settings(
+    DEFAULT_HOME="#1",
+    RP_ECONOMY_REVEALED=True,
+    RP_ECONOMY_FROZEN=False,
+    RP_ECONOMY_FEE_POLICY=None,
+)
+class EconomyDeclineSeam(EvenniaCommandTest):
+    """+offer and +offer/decline through the reference cmdset and Character's msg chain."""
+
+    character_typeclass = Character
+
+    def setUp(self):
+        super().setUp()
+        self.account.characters.add(self.char1)
+        self.account2.characters.add(self.char2)
+        credit(self.char1, 10)
+
+    def command(self, key):
+        from commands.default_cmdsets import CharacterCmdSet
+
+        return type(next(c for c in CharacterCmdSet().commands if c.key == key))()
+
+    def test_decline_tells_a_connected_sender_through_the_reference_character(self):
+        self.call(self.command("+offer"), "Char2=4 coins", "Offer #")
+        offer = Offer.objects.get()
+        if not self.char1.sessions.count():
+            self.char1.sessions.add(self.session)
+        evennia.SESSION_HANDLER.data_out.reset_mock()
+        with self.captureOnCommitCallbacks(execute=True):
+            self.call(
+                self.command("+offer"),
+                f"/decline {offer.pk}",
+                f"Offer #{offer.pk} declined.",
+                caller=self.char2,
+            )
+        sent = " ".join(str(call) for call in evennia.SESSION_HANDLER.data_out.call_args_list)
+        self.assertIn(f"Char2 declined your offer #{offer.pk}.", sent)
+        self.assertEqual(Offer.objects.get().status, "declined")
+        self.assertIn("Staff adjustment: +10 coins", self.call(self.command("+balance"), "/log"))
