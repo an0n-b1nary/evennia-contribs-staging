@@ -78,3 +78,45 @@ class StallUpgradeTests(TransactionTestCase):
             )
         finally:
             MigrationExecutor(connection).migrate(latest)
+
+
+class OfferStatusUpgradeTests(TransactionTestCase):
+    def test_declined_status_migration_keeps_existing_offers(self):
+        executor = MigrationExecutor(connection)
+        latest = executor.loader.graph.leaf_nodes()
+        old_target = [("evennia_economy", "0004_economynoticereceipt")]
+        try:
+            executor.migrate(old_target)
+            old = executor.loader.project_state(old_target).apps
+            objects = old.get_model("objects", "ObjectDB").objects
+            room = objects.create(db_key="Upgrade room")
+            giver = objects.create(db_key="Upgrade giver", db_location_id=room.pk)
+            recipient = objects.create(db_key="Upgrade recipient", db_location_id=room.pk)
+            old_offer = old.get_model("evennia_economy", "Offer")
+            self.assertNotIn(
+                "declined", [value for value, _ in old_offer._meta.get_field("status").choices]
+            )
+            statuses = ("open", "accepted", "expired", "cancelled")
+            rows = {
+                status: old_offer.objects.create(
+                    giver_id=giver.pk,
+                    recipient_id=recipient.pk,
+                    room_id=room.pk,
+                    give=[{"kind": "money", "key": "", "quantity": 1}],
+                    status=status,
+                    expires="2030-01-01T00:00:00Z",
+                ).pk
+                for status in statuses
+            }
+            executor = MigrationExecutor(connection)
+            executor.migrate(latest)
+            offer = executor.loader.project_state(latest).apps.get_model("evennia_economy", "Offer")
+            self.assertEqual(
+                {status: offer.objects.get(pk=pk).status for status, pk in rows.items()},
+                {status: status for status in statuses},
+            )
+            self.assertIn(("declined", "Declined"), offer._meta.get_field("status").choices)
+            offer.objects.filter(pk=rows["open"]).update(status="declined")
+            self.assertEqual(offer.objects.get(pk=rows["open"]).status, "declined")
+        finally:
+            MigrationExecutor(connection).migrate(latest)
