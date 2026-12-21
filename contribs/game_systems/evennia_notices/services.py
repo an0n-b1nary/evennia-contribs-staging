@@ -205,6 +205,12 @@ def _group_envelope(owner, source, key, now):
 
 def _topic_group_envelope(owner, key, now, eligible_accounts):
     """Open a fixed Topics window and return accounts eligible for its first hint."""
+    from .board_activity import storage_ready
+
+    if not storage_ready(owner._state.db):
+        envelope, is_first = _group_envelope(owner, "topics", key, now)
+        return envelope, eligible_accounts if is_first else set()
+
     from .models import RoutineGroupEpoch, RoutineGroupViewer
 
     using = owner._state.db
@@ -276,6 +282,10 @@ def _topic_group_envelope(owner, key, now, eligible_accounts):
 
 def _consume_open_topic_group(owner, key, now, eligible_accounts):
     """Record quiet occupancy for a duplicate only in an already-open window."""
+    from .board_activity import storage_ready
+
+    if not storage_ready(owner._state.db):
+        return
     from .models import RoutineGroupEpoch, RoutineGroupViewer
 
     using = owner._state.db
@@ -467,7 +477,17 @@ def _route_locked(
         viewer_outcomes[account.pk] = (outcome, current, mode)
     suppressed = len(viewer_suppressed) == len(policy_accounts)
     row = None
-    board_constituent = source == "boards" and event.replacement_key is not None
+    board_activity_ready = False
+    if source == "boards" and event.replacement_key is not None:
+        try:
+            from .board_activity import storage_ready
+
+            board_activity_ready = storage_ready(using)
+        except (ImportError, LookupError):
+            pass
+    board_constituent = (
+        source == "boards" and event.replacement_key is not None and board_activity_ready
+    )
     if not suppressed:
         sources = set(
             owner.notices.filter(
@@ -498,6 +518,20 @@ def _route_locked(
             if event.replacement_key
             else []
         )
+        if board_constituent and prior_events:
+            live_board_event_ids = set(
+                BoardPostDelivery.objects.using(using)
+                .filter(
+                    account_id=owner.account_id,
+                    source="boards",
+                    state=BoardPostDelivery.State.ACTIVE,
+                    activity__state=BoardPostActivity.State.ACTIVE,
+                    activity__current_source="boards",
+                    activity__current_delivery__state=BoardPostDelivery.State.ACTIVE,
+                )
+                .values_list("receipt__stored_event_id", flat=True)
+            )
+            prior_events = [row for row in prior_events if row.pk in live_board_event_ids]
         old_actions = [e for e in prior_events if e.action_kind]
         for _, old_context, _ in viewer_outcomes.values():
             if old_actions:
@@ -565,8 +599,6 @@ def _route_locked(
                 # Retire a slot after every previous constituent reached a
                 # terminal read/clear/hide outcome. A transferred grant stays
                 # reversible while its owning activity is still pending.
-                from .models import BoardPostDelivery
-
                 reversible_events = list(
                     BoardPostDelivery.objects.using(using)
                     .filter(
@@ -597,7 +629,7 @@ def _route_locked(
                     .order_by("pk")
                     .first()
                 )
-                reversible_notices = (
+                reversible_notice_ids = set(
                     NoticeEvent.objects.using(using)
                     .filter(pk__in=reversible_events)
                     .values_list("notice_id", flat=True)
@@ -605,17 +637,20 @@ def _route_locked(
                 if reversible_event is not None:
                     envelope = reversible_event.notice
                 else:
-                    Notice.objects.using(using).filter(
-                        recipient=owner,
-                        source=source,
-                        replacement_key=event.replacement_key,
-                        retired_at__isnull=True,
-                        is_compacted=False,
-                    ).exclude(
-                        events__inactive_at__isnull=True,
-                        events__read_at__isnull=True,
-                        events__cleared_at__isnull=True,
-                    ).exclude(pk__in=reversible_notices).update(retired_at=timezone.now())
+                    for stale_slot in (
+                        Notice.objects.using(using)
+                        .filter(
+                            recipient=owner,
+                            source=source,
+                            replacement_key=event.replacement_key,
+                            retired_at__isnull=True,
+                            is_compacted=False,
+                        )
+                        .exclude(pk__in=reversible_notice_ids)
+                        .order_by("pk")
+                    ):
+                        stale_slot.retired_at = timezone.now()
+                        stale_slot.save(using=using, update_fields=("retired_at",))
                     for collision_attempt in range(3):
                         try:
                             with transaction.atomic(using=using):
@@ -755,12 +790,13 @@ def project(
     public_ref=None,
     event_ids=None,
     page_size=25,
+    reconcile=True,
 ):
     """Project a bounded page or one explicitly addressed authorized envelope."""
     if not getattr(settings, "NOTICES_ENABLED", True):
         return []
     using = notice_db(context)
-    if context.account and context.account.pk:
+    if reconcile and context.account and context.account.pk:
         from django.apps import apps
 
         if apps.is_installed("evennia_boards"):
@@ -1012,7 +1048,14 @@ def mutate(context, public_ref, operation):
 
     def change():
         with transaction.atomic(using=using):
-            _lock_account(context.account.pk, using=using)
+            account = _lock_account(context.account.pk, using=using)
+            try:
+                from .board_activity import reconcile_legacy_account, storage_ready
+            except (ImportError, LookupError):
+                reconcile_legacy_account = None
+                storage_ready = None
+            if reconcile_legacy_account and storage_ready and storage_ready(using):
+                reconcile_legacy_account(account, using=using)
             scope_identities = set(ownerships(context))
             try:
                 from .board_activity import account_recipient_identities, storage_ready
@@ -1046,7 +1089,17 @@ def mutate(context, public_ref, operation):
                 )
                 if not expanded <= identities:
                     raise RetryRouting
-            item = next(iter(project(context, status="all", public_ref=public_ref)), None)
+            item = next(
+                iter(
+                    project(
+                        context,
+                        status="all",
+                        public_ref=public_ref,
+                        reconcile=False,
+                    )
+                ),
+                None,
+            )
             if item is None:
                 raise ValueError("Notice not available")
             if operation == "clear" and item.outstanding:
@@ -1062,10 +1115,16 @@ def mutate(context, public_ref, operation):
             siblings = sibling_rows(
                 [event for event in item.events if event.pk not in board_topic_ids]
             )
-            board_topic_siblings = set(
-                BoardPostDelivery.objects.using(using)
-                .filter(source="topics", receipt__stored_event_id__in=siblings)
-                .values_list("receipt__stored_event_id", flat=True)
+            from .board_activity import storage_ready
+
+            board_topic_siblings = (
+                set(
+                    BoardPostDelivery.objects.using(using)
+                    .filter(source="topics", receipt__stored_event_id__in=siblings)
+                    .values_list("receipt__stored_event_id", flat=True)
+                )
+                if storage_ready(using)
+                else set()
             )
             ids.extend(siblings - board_topic_siblings)
             from .board_activity import acknowledge_events
@@ -1298,18 +1357,59 @@ def maintain(now=None):
     cutoff = now - timedelta(days=getattr(settings, "NOTICES_RETENTION_DAYS", 30))
     removed = compacted = 0
     board_activity_ready = storage_ready()
-    for identity in Recipient.objects.order_by("pk").values_list("account_id", "character_id"):
+    from .board_activity import account_ids_for_recipient, account_recipient_identities
+
+    recipient_identities = list(Recipient.objects.values_list("account_id", "character_id"))
+    recipient_identities.sort(
+        key=lambda identity: (
+            0 if identity[0] else 1,
+            identity[0] if identity[0] else identity[1],
+        )
+    )
+    for identity in recipient_identities:
         account_id, character_id = identity
         from evennia.objects.models import ObjectDB
 
-        context = NoticeContext(
-            AccountDB.objects.get(pk=account_id) if account_id else None,
-            ObjectDB.objects.get(pk=character_id) if character_id else None,
-        )
         with transaction.atomic():
-            if account_id:
-                _lock_account(account_id)
-            owner = _recipient("account" if account_id else "character", account_id or character_id)
+            owner_identity = ("account", account_id) if account_id else ("character", character_id)
+            account_ids = account_ids_for_recipient(
+                Recipient.objects.get(**{f"{owner_identity[0]}_id": owner_identity[1]})
+            )
+            for lock_account_id in sorted(account_ids):
+                _lock_account(lock_account_id)
+            if (
+                account_ids_for_recipient(
+                    Recipient.objects.get(**{f"{owner_identity[0]}_id": owner_identity[1]})
+                )
+                - account_ids
+            ):
+                raise RetryRouting
+            lock_identities = account_recipient_identities(
+                account_ids,
+                extra_identities={owner_identity},
+            )
+            account_owner_ids = [pk for kind, pk in lock_identities if kind == "account"]
+            character_owner_ids = [pk for kind, pk in lock_identities if kind == "character"]
+            present = Recipient.objects.filter(
+                Q(account_id__in=account_owner_ids) | Q(character_id__in=character_owner_ids)
+            ).values_list("account_id", "character_id")
+            present_identities = {
+                ("account", aid) if aid else ("character", cid) for aid, cid in present
+            }
+            _lock_recipients(present_identities)
+            if (
+                not account_recipient_identities(
+                    account_ids,
+                    extra_identities={owner_identity},
+                )
+                <= lock_identities
+            ):
+                raise RetryRouting
+            owner = Recipient.objects.get(**{f"{owner_identity[0]}_id": owner_identity[1]})
+            context = NoticeContext(
+                AccountDB.objects.get(pk=account_id) if account_id else None,
+                ObjectDB.objects.get(pk=character_id) if character_id else None,
+            )
             rows = list(
                 NoticeEvent.objects.filter(notice__recipient=owner).select_related(
                     "notice__recipient"
@@ -1336,11 +1436,15 @@ def maintain(now=None):
             def remove_event(row, protected_transfers=protected_transfers):
                 if row.pk in protected_transfers:
                     return False
-                delivery_ids = list(
-                    BoardPostDelivery.objects.filter(
-                        receipt__stored_event_id=row.pk,
-                        state=BoardPostDelivery.State.ACTIVE,
-                    ).values_list("pk", "activity_id")
+                delivery_ids = (
+                    list(
+                        BoardPostDelivery.objects.filter(
+                            receipt__stored_event_id=row.pk,
+                            state=BoardPostDelivery.State.ACTIVE,
+                        ).values_list("pk", "activity_id")
+                    )
+                    if board_activity_ready
+                    else []
                 )
                 if delivery_ids:
                     BoardPostDelivery.objects.filter(
@@ -1393,18 +1497,50 @@ def snapshot_ignore(sender, viewer, kind=None, **kwargs):
         return
     from evennia_links.characters import web_roster
 
+    from .board_activity import (
+        account_recipient_identities,
+        reconcile_legacy_account,
+        storage_ready,
+    )
     from .topics import managed_rows, snapshot_paths
 
     using = viewer._state.db
     with transaction.atomic(using=using):
         viewer = _lock_account(viewer.pk, using=using)
+        if storage_ready(using):
+            reconcile_legacy_account(viewer, using=using)
         roster = {character.pk: character for character in web_roster(viewer)}
-        owners = list(
-            Recipient.objects.using(using)
-            .select_for_update()
-            .filter(Q(account=viewer) | Q(character_id__in=roster))
-            .order_by("pk")
+        identities = (
+            account_recipient_identities({viewer.pk}, using=using)
+            if storage_ready(using)
+            else {("account", viewer.pk)} | {("character", pk) for pk in roster}
         )
+        account_ids = [pk for kind, pk in identities if kind == "account"]
+        character_ids = [pk for kind, pk in identities if kind == "character"]
+        owners = []
+        present = Recipient.objects.using(using).filter(
+            Q(account_id__in=account_ids) | Q(character_id__in=character_ids)
+        )
+        by_identity = {
+            ("account", row.account_id)
+            if row.account_id
+            else ("character", row.character_id): row.pk
+            for row in present
+        }
+        present_identities = set(by_identity)
+        _lock_recipients(present_identities, using=using)
+        if (
+            storage_ready(using)
+            and not account_recipient_identities({viewer.pk}, using=using) <= identities
+        ):
+            raise RetryRouting
+        owners = [
+            Recipient.objects.using(using).get(pk=by_identity[identity])
+            for identity in sorted(
+                present_identities,
+                key=lambda item: (0 if item[0] == "account" else 1, item[1]),
+            )
+        ]
         for owner in owners:
             if owner.character_id:
                 snapshot_paths(owner, viewer)
@@ -1428,6 +1564,10 @@ def snapshot_ignore(sender, viewer, kind=None, **kwargs):
 
             hidden_ids = [r.pk for r in rows if outcomes[r.pk].status == "hidden"]
             invalid_ids = [r.pk for r in rows if outcomes[r.pk].status == "invalid"]
+            if storage_ready(using):
+                from .board_activity import settle_removed_events
+
+                settle_removed_events(viewer, hidden_ids + invalid_ids, using=using)
             if owner.character_id:
                 receipts = DeliveryReceipt.objects.using(using).filter(
                     stored_event_id__in=hidden_ids

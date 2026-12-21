@@ -137,7 +137,10 @@ def worker(game, phase):
         board = Board.objects.get(pk=state["board"])
 
         if phase == "modern-old-boards":
-            from evennia_notices.models import DeliveryReceipt
+            from evennia_notices.models import DeliveryReceipt, TopicOutbox
+            from evennia_notices.services import project
+            from evennia_notices.topics import drain
+            from evennia_plots.models import PlotBoardLink, PlotThread
 
             assert version("evennia-boards") == "0.6.4"
             assert version("evennia-notices") == checkout_distribution_version("evennia-notices")
@@ -150,14 +153,66 @@ def worker(game, phase):
                 event_id=f"boards-{state['subscription']}-{post.pk}",
                 disposition="retained",
             )
-            state.update(board_post=post.pk, board_receipt=receipt.pk)
+            fallback_post = Post.create_post(
+                board, author, "Modern prior Boards Topic fallback", "Old Boards capability path"
+            )
+            plot = PlotThread.objects.get(pk=state["plot"])
+            PlotBoardLink.create_link(plot, fallback_post, linked_by=author)
+            drain(viewer)
+            context = NoticeContext(account, viewer)
+            fallback_subject = (
+                f"evennia_boards.post:{fallback_post.pk}:{fallback_post.created_at.isoformat()}"
+            )
+            fallback_outbox = TopicOutbox.objects.get(
+                recipient__character=viewer,
+                subject=fallback_subject,
+                settled_at__isnull=False,
+            )
+            fallback_event_id = f"topic-follow-{fallback_outbox.pk}"
+            fallback_receipt = DeliveryReceipt.objects.get(
+                recipient__character=viewer,
+                source="topics",
+                event_id=fallback_event_id,
+                disposition="retained",
+            )
+            assert any(
+                event.event_id == fallback_event_id
+                for item in project(context, source="topics")
+                for event in item.events
+            )
+            assert isinstance(fallback_receipt.stored_event.payload.get("claim"), int)
+            readback_post = Post.create_post(
+                board,
+                author,
+                "Modern prior Board readback",
+                "A prior-wheel receipt later read by Boards",
+            )
+            readback_receipt = DeliveryReceipt.objects.get(
+                recipient__account=account,
+                source="boards",
+                event_id=f"boards-{state['subscription']}-{readback_post.pk}",
+                disposition="retained",
+            )
+            state.update(
+                board_post=post.pk,
+                board_receipt=receipt.pk,
+                fallback_post=fallback_post.pk,
+                fallback_receipt=fallback_receipt.pk,
+                fallback_event=fallback_receipt.event_id,
+                readback_post=readback_post.pk,
+                readback_receipt=readback_receipt.pk,
+            )
             modern_state_path.write_text(json.dumps(state))
-            print("Prior Boards wheel wrote one retained Board receipt")
+            print(
+                "Prior Boards wheel retained both a Board receipt and exact legacy Topic fallback"
+            )
             return
 
         if phase == "modern-boards-restored":
             from evennia_boards.notices import prepare_account
-            from evennia_notices.models import BoardPostActivity, BoardPostDelivery
+            from evennia_links.notices import NoticeContext
+            from evennia_notices.models import BoardPostActivity, BoardPostDelivery, DeliveryReceipt
+            from evennia_notices.services import project
 
             assert version("evennia-boards") == checkout_distribution_version("evennia-boards")
             prepare_account(account.pk)
@@ -165,6 +220,22 @@ def worker(game, phase):
             delivery = BoardPostDelivery.objects.get(activity=activity, source="boards")
             assert activity.current_source == "boards"
             assert str(delivery.receipt_id) == str(state["board_receipt"])
+            fallback_activity = BoardPostActivity.objects.get(
+                account=account, post_id=state["fallback_post"]
+            )
+            fallback_delivery = BoardPostDelivery.objects.get(
+                activity=fallback_activity,
+                source="topics",
+                event_id=state["fallback_event"],
+            )
+            assert fallback_activity.current_source == "topics"
+            assert str(fallback_delivery.receipt_id) == str(state["fallback_receipt"])
+            assert DeliveryReceipt.objects.filter(pk=state["fallback_receipt"]).exists()
+            assert any(
+                event.event_id == state["fallback_event"]
+                for item in project(NoticeContext(account, viewer), source="topics")
+                for event in item.events
+            )
             state["board_activity"] = activity.pk
             modern_state_path.write_text(json.dumps(state))
             print("Restored Boards wheel reconciled the retained prior receipt")
@@ -176,8 +247,12 @@ def worker(game, phase):
             from evennia_notices.models import BoardPostActivity, BoardPostDelivery, NoticeEvent
             from evennia_plots.models import PlotBoardLink, PlotThread
 
+            scoped_board = Board.objects.create(name="Modern unsubscribed scoped Board")
             post = Post.create_post(
-                board, author, "Modern scoped Board topic", "Scoped receipt before rollback"
+                scoped_board,
+                author,
+                "Modern scoped Board topic",
+                "Scoped receipt before rollback without a Board subscription",
             )
             plot = PlotThread.objects.get(pk=state["plot"])
             PlotBoardLink.create_link(plot, post, linked_by=author)
@@ -230,6 +305,9 @@ def worker(game, phase):
                 for item in project(late_context, source="topics")
             )
             commit_rendered_state(account, opened_ids={state["scoped_post"]})
+            commit_rendered_state(account, opened_ids={state["readback_post"]})
+            readback_receipt = DeliveryReceipt.objects.get(pk=state["readback_receipt"])
+            assert readback_receipt.stored_event.read_at is not None
             post = Post.objects.get(pk=state["board_post"])
             plot = PlotThread.objects.get(pk=state["plot"])
             # Exercise the old Topics reader while Boards is deliberately
@@ -264,6 +342,7 @@ def worker(game, phase):
             before = DeliveryReceipt.objects.filter(
                 event_id__in=(
                     f"boards-{state['subscription']}-{state['board_post']}",
+                    f"boards-{state['subscription']}-{state['readback_post']}",
                     state["topic_event"],
                 )
             ).count()
@@ -280,6 +359,7 @@ def worker(game, phase):
                 DeliveryReceipt.objects.filter(
                     event_id__in=(
                         f"boards-{state['subscription']}-{state['board_post']}",
+                        f"boards-{state['subscription']}-{state['readback_post']}",
                         state["topic_event"],
                     )
                 ).count()
@@ -291,6 +371,19 @@ def worker(game, phase):
                 for item in project(context, source="topics")
             )
             assert not project(context, source="boards")
+            readback_activity = BoardPostActivity.objects.get(
+                account=account, post_id=state["readback_post"]
+            )
+            readback_delivery = BoardPostDelivery.objects.get(
+                activity=readback_activity, source="boards"
+            )
+            assert readback_activity.state == BoardPostActivity.State.RESOLVED
+            assert readback_delivery.state == BoardPostDelivery.State.RESOLVED
+            assert str(readback_delivery.receipt_id) == str(state["readback_receipt"])
+            assert not any(
+                "Modern prior Board readback" in item.text
+                for item in project(context, source="boards")
+            )
             scoped_activity = BoardPostActivity.objects.get(pk=state["scoped_activity"])
             scoped_delivery = BoardPostDelivery.objects.get(pk=state["scoped_delivery"])
             assert scoped_activity.state == BoardPostActivity.State.RESOLVED

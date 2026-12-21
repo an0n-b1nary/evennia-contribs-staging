@@ -72,8 +72,19 @@ TOPICS_PROFILES = {
     ),
 }
 TOPICS_BOARD_OCCURRENCE_TESTS = {
-    "calendar-boards": ("test_calendar_linked_post_transfers_board_summary_to_scoped_topic",),
+    "calendar-boards": (
+        "test_calendar_linked_post_transfers_board_summary_to_scoped_topic",
+        "test_old_boards_capability_uses_exact_legacy_topic_projection",
+        "test_scoped_topic_read_restoration_settles_unsubscribed_board_post",
+        "test_shared_topic_group_hints_only_the_eligible_exact_session_once",
+        "test_pruned_board_winner_keeps_unbound_topic_path_until_reversal",
+        "test_multi_character_topic_winner_without_board_subscription_stays_deterministic",
+        "test_failed_fresh_topic_cohort_marks_only_its_fresh_outbox",
+        "test_settled_transferred_board_duplicate_does_not_hold_a_new_slot",
+    ),
     "plots-boards": (
+        "test_board_callback_probes_pending_native_plot_before_topics_dispatch",
+        "test_consumed_board_off_marker_does_not_block_late_topic_in_frozen_gap",
         "test_native_plot_winner_does_not_suppress_independent_board_post_alert",
         "test_topics_winner_transfers_an_unattempted_board_summary_for_linked_post",
         "test_read_before_whole_plot_link_does_not_create_topic_receipt_or_hint",

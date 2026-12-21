@@ -8,7 +8,8 @@ from uuid import uuid4
 
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
-from django.test import TransactionTestCase
+from django.db.migrations.recorder import MigrationRecorder
+from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
 from evennia.utils.create import create_account
 from evennia.utils.test_resources import EvenniaTestMixin
@@ -34,6 +35,10 @@ from evennia_notices.models import (
 from evennia_notices.services import _fingerprint
 
 
+@override_settings(
+    LINKS_NOTICE_SOURCES={"topics": "evennia_notices.topics.TopicsSource"},
+    NOTICES_ENABLED=True,
+)
 class BoardActivityBackfillTests(EvenniaTestMixin, TransactionTestCase):
     def store_receipt(self, recipient, source, event, *, hinted=False):
         notice = Notice.objects.create(recipient=recipient, source=source)
@@ -63,6 +68,10 @@ class BoardActivityBackfillTests(EvenniaTestMixin, TransactionTestCase):
                 "evennia_notices",
                 "0003_topicingress_topicorigin_topicitemreceipt_and_more",
             ),
+            ("evennia_notices", "0006_boardpostdelivery_occurrence"): (
+                "evennia_notices",
+                "0003_topicingress_topicorigin_topicitemreceipt_and_more",
+            ),
             ("evennia_boards", "0007_alter_subscriptionposthandling_reason"): (
                 "evennia_boards",
                 "0005_copy_web_read_marks",
@@ -76,6 +85,7 @@ class BoardActivityBackfillTests(EvenniaTestMixin, TransactionTestCase):
         suppressed = create_account("Backfill suppressed owner", None, "topic-test-password")
         appended = create_account("Backfill appended owner", None, "topic-test-password")
         deleted_witness = create_account("Backfill deleted witness", None, "topic-test-password")
+        deleted_witness_id = deleted_witness.pk
         for owner in (plot_winner, suppressed, appended):
             owner.characters.add(self.char1)
         board = Board.objects.create(name="Legacy grant backfill")
@@ -83,12 +93,18 @@ class BoardActivityBackfillTests(EvenniaTestMixin, TransactionTestCase):
         with patch("evennia_boards.notices.post_committed"):
             primary_post = Post.create_post(board, self.char2, "Retained Topic grant", "")
             pruned_post = Post.create_post(board, self.char2, "Pruned Topic grant", "")
+            cleared_post = Post.create_post(board, self.char2, "Cleared Topic grant", "")
 
         board_recipient = Recipient.objects.create(account=account)
         character_recipient = Recipient.objects.create(character=self.char1)
         board_events = []
         topic_fixtures = []
-        for post, should_prune in ((primary_post, False), (pruned_post, True)):
+        fixtures = (
+            (primary_post, False, False),
+            (pruned_post, True, False),
+            (cleared_post, False, True),
+        )
+        for post, should_prune, should_clear in fixtures:
             post_row = Post.objects.filter(pk=post.pk).values_list(*POST_FIELDS).get()
             board_event = event_for(subscription, post_row)
             board_receipt = self.store_receipt(board_recipient, "boards", board_event)
@@ -114,6 +130,22 @@ class BoardActivityBackfillTests(EvenniaTestMixin, TransactionTestCase):
                     "viewers": [account.pk, plot_winner.pk, suppressed.pk, deleted_witness.pk]
                 },
             )
+            if post.pk == primary_post.pk:
+                # A later appended witness is not part of the immutable
+                # original delivery whose receipt is being reconstructed.
+                appended_outbox = TopicOutbox.objects.create(
+                    recipient=character_recipient,
+                    occurrence=outbox.occurrence,
+                    subject=subject,
+                    settled_at=timezone.now(),
+                )
+                TopicEvidence.objects.create(
+                    outbox=appended_outbox,
+                    claim=claim,
+                    enrollment_id=post.pk,
+                    generation=uuid4(),
+                    witness={"viewers": [appended.pk]},
+                )
             topic_event = NoticeEvent(
                 f"topic-follow-{outbox.pk}",
                 outbox.created_at,
@@ -125,6 +157,9 @@ class BoardActivityBackfillTests(EvenniaTestMixin, TransactionTestCase):
                 topic_event,
                 hinted=not should_prune,
             )
+            if should_clear:
+                topic_receipt.stored_event.cleared_at = timezone.now()
+                topic_receipt.stored_event.save(update_fields=("cleared_at",))
             plot_event = NoticeEvent(
                 f"plot-follow-{post.pk}",
                 outbox.created_at,
@@ -152,7 +187,9 @@ class BoardActivityBackfillTests(EvenniaTestMixin, TransactionTestCase):
             )
             if should_prune:
                 TopicEvidence.objects.filter(outbox=outbox).delete()
-            topic_fixtures.append((post.pk, board_receipt.pk, topic_receipt.pk, should_prune))
+            topic_fixtures.append(
+                (post.pk, board_receipt.pk, topic_receipt.pk, should_prune, should_clear)
+            )
 
         deleted_witness.delete()
         executor = MigrationExecutor(connection)
@@ -160,6 +197,16 @@ class BoardActivityBackfillTests(EvenniaTestMixin, TransactionTestCase):
         old = self.target_without_board_activity(latest)
         try:
             executor.migrate(old)
+            old_applied = MigrationRecorder(connection).applied_migrations()
+            for migration in (
+                "0004_boardpostactivity_boardpostdelivery_and_more",
+                "0005_backfill_board_post_activity",
+                "0006_boardpostdelivery_occurrence",
+            ):
+                self.assertNotIn(("evennia_notices", migration), old_applied)
+            old_tables = set(connection.introspection.table_names())
+            self.assertNotIn(BoardPostActivity._meta.db_table, old_tables)
+            self.assertNotIn(BoardPostDelivery._meta.db_table, old_tables)
             MigrationExecutor(connection).migrate(latest)
         finally:
             MigrationExecutor(connection).migrate(latest)
@@ -186,7 +233,7 @@ class BoardActivityBackfillTests(EvenniaTestMixin, TransactionTestCase):
         )
         self.assertFalse(
             BoardPostActivity.objects.filter(
-                account=deleted_witness.pk, post_id=primary_post.pk
+                account_id=deleted_witness_id, post_id=primary_post.pk
             ).exists()
         )
         self.assertFalse(
@@ -205,3 +252,22 @@ class BoardActivityBackfillTests(EvenniaTestMixin, TransactionTestCase):
             ),
             {row[1] for row in board_events},
         )
+
+        cleared = BoardPostActivity.objects.get(account=account, post_id=cleared_post.pk)
+        self.assertEqual(cleared.state, BoardPostActivity.State.ACKNOWLEDGED)
+        self.assertIsNone(cleared.current_delivery_id)
+        self.assertFalse(cleared.deliveries.filter(state=BoardPostDelivery.State.ACTIVE).exists())
+
+        from evennia_links.notices import NoticeContext
+        from evennia_notices.services import mutate, project
+
+        context = NoticeContext(account, self.char1)
+        visible = project(context, source="topics")
+        visible_events = [event for item in visible for event in item.events]
+        self.assertEqual(
+            {event.payload.get("post") for event in visible_events if event.payload.get("post")},
+            {primary_post.pk},
+        )
+        self.assertFalse(project(NoticeContext(appended, self.char1), source="topics"))
+        mutate(context, visible[0].notice.public_ref, "clear")
+        self.assertFalse(project(context, source="topics"))

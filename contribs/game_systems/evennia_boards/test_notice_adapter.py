@@ -780,8 +780,13 @@ class BoardsActivityTests(EvenniaTest):
         self.assertFalse(PostReadReceipt.objects.filter(account=guest).exists())
 
     def test_retry_and_ambiguous_legacy_sender(self):
-        with patch("evennia_boards.notices.notify", return_value=RouteResult("retry")):
+        from evennia_notices import board_activity
+
+        with patch.object(
+            board_activity, "route_board_post", return_value=RouteResult("retry")
+        ) as route:
             system = self.post()
+        route.assert_called_once()
         self.subscription.refresh_from_db()
         self.assertIsNone(self.subscription.discovery_post_id)
         Post.objects.create(board=self.board, post_number=2, title="Old system?", content="secret")
@@ -803,17 +808,55 @@ class BoardsActivityTests(EvenniaTest):
         self.assertEqual(self.alerts()[0].events[0].payload["post"], next_post.pk)
 
     def test_delayed_fresh_callback_does_not_silently_consume_next_post(self):
-        from evennia_notices.models import DeliveryReceipt
+        from evennia_notices.models import BoardPostDelivery, DeliveryReceipt
         from evennia_notices.services import set_preference
 
         set_preference(self.context, "boards", "immediate")
         first = self.post(live=False)
         second = self.post(live=False)
-        post_committed(self.board.pk, first.pk)
-        self.assertEqual(self.alerts()[0].events[0].payload["post"], first.pk)
-        post_committed(self.board.pk, second.pk)
-        post_committed(self.board.pk, first.pk)
-        self.assertEqual(self.alerts()[0].events[0].payload["post"], second.pk)
+        self.account.characters.add(self.char1)
+        with connected_session(self.account) as session:
+            session._notice_summaries = {}
+            session.get_puppet.return_value = self.char1
+            with self.captureOnCommitCallbacks(execute=True):
+                post_committed(self.board.pk, first.pk)
+            self.assertEqual(session.msg.call_count, 1)
+            with self.captureOnCommitCallbacks(execute=True):
+                post_committed(self.board.pk, second.pk)
+            self.assertEqual(session.msg.call_count, 2)
+            with self.captureOnCommitCallbacks(execute=True):
+                post_committed(self.board.pk, first.pk)
+            self.assertEqual(session.msg.call_count, 2)
+            self.assertEqual(
+                [call.args[0] for call in session.msg.call_args_list],
+                ["New activity on Activity\nUse +notices to read or manage this alert."] * 2,
+            )
+        [item] = self.alerts()
+        self.assertEqual({event.payload["post"] for event in item.events}, {first.pk, second.pk})
+        self.assertEqual(
+            set(
+                DeliveryReceipt.objects.filter(
+                    source="boards",
+                    event_id__in=(
+                        f"boards-{self.subscription.pk}-{first.pk}",
+                        f"boards-{self.subscription.pk}-{second.pk}",
+                    ),
+                ).values_list("event_id", flat=True)
+            ),
+            {
+                f"boards-{self.subscription.pk}-{first.pk}",
+                f"boards-{self.subscription.pk}-{second.pk}",
+            },
+        )
+        self.assertEqual(
+            BoardPostDelivery.objects.filter(
+                account=self.account,
+                source="boards",
+                activity__post_id__in=(first.pk, second.pk),
+                state=BoardPostDelivery.State.ACTIVE,
+            ).count(),
+            2,
+        )
         self.assertFalse(
             DeliveryReceipt.objects.filter(source="boards", transfer_id__isnull=False).exists()
         )

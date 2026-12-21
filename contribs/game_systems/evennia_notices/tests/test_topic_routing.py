@@ -2,6 +2,7 @@
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
 """Real installed producers, occurrence arbitration, and live visibility."""
 
+from contextlib import suppress
 from itertools import product
 from unittest.mock import patch
 
@@ -565,6 +566,12 @@ class TopicRoutingTests(EvenniaCommandTestMixin, EvenniaTest):
             activity.deliveries.get(source="topics").occurrence_id,
             native_occurrence.pk,
         )
+        from evennia_notices.board_activity import _topic_receipt_grants
+
+        self.assertEqual(
+            [row["account_id"] for row in _topic_receipt_grants(topic_receipt.pk, using="default")],
+            [self.account.pk],
+        )
         self.assertFalse(
             BoardPostActivity.objects.filter(account=self.account2, post_id=post.pk).exists()
         )
@@ -581,7 +588,10 @@ class TopicRoutingTests(EvenniaCommandTestMixin, EvenniaTest):
         commit_rendered_state(self.account, opened_ids={post.pk})
         activity.refresh_from_db()
         plot_stored.refresh_from_db()
+        board_notice = board_receipt.stored_event.notice
+        board_notice.refresh_from_db()
         self.assertEqual(activity.state, BoardPostActivity.State.RESOLVED)
+        self.assertIsNotNone(board_notice.retired_at)
         self.assertIsNone(plot_stored.read_at)
 
         with patch("evennia_boards.notices.post_committed"):
@@ -642,6 +652,512 @@ class TopicRoutingTests(EvenniaCommandTestMixin, EvenniaTest):
         activity = BoardPostActivity.objects.get(account=self.account, post_id=post.pk)
         self.assertEqual(activity.current_source, "boards")
         self.assertEqual(activity.state, BoardPostActivity.State.ACTIVE)
+
+    @override_settings(
+        LINKS_NOTICE_SOURCES={
+            **REGISTRY,
+            "boards": "evennia_boards.integrations.notices.BoardNoticeSource",
+        },
+        NOTICES_ENABLED=True,
+    )
+    def test_board_callback_probes_pending_native_plot_before_topics_dispatch(self):
+        self.require("plots", "boards")
+        from evennia_boards.models import Board, Post, Subscription
+        from evennia_boards.notices import post_committed
+        from evennia_notices.models import BoardPostActivity, DeliveryReceipt
+        from evennia_notices.topics import _dispatch_fresh_board_subject
+        from evennia_plots.follows import change_follow as follow_plot
+        from evennia_plots.models import PlotBoardLink, PlotTag, PlotThread
+
+        scenarios = (
+            ("native-winner", "immediate", "immediate", "boards", True),
+            ("topic-survivor", "off", "immediate", "topics", False),
+        )
+        for suffix, plot_mode, topic_mode, expected, expect_board_receipt in scenarios:
+            with self.subTest(scenario=suffix):
+                board = Board.objects.create(name=f"Callback order {suffix}")
+                Subscription.objects.create(account=self.account, board=board)
+                plot = PlotThread.create_thread(f"Callback order plot {suffix}", self.char2)
+                plot.activate()
+                tag = PlotTag.objects.create(name=f"Callback order tag {suffix}", is_major=True)
+                plot.tags.add(tag)
+                follow_plot(plot, self.char1)
+                change_follow(self.context, make_topic("tag", tag.name).key)
+                set_preference(self.context, "boards", "summary")
+                set_preference(self.context, "topics", topic_mode)
+                set_preference(self.context, "plots", plot_mode)
+
+                with patch("evennia_boards.notices.post_committed"):
+                    post = Post.create_post(board, self.char2, f"Post {suffix}", "")
+                # Keep the producer's exact outbox pending while native Plot
+                # staging and the later Boards callback race ahead of Topics.
+                with (
+                    self.captureOnCommitCallbacks(execute=True),
+                    patch("evennia_notices.topics._dispatch_fresh_board_subject"),
+                ):
+                    PlotBoardLink.create_link(plot, post, linked_by=self.char2)
+                subject = f"evennia_boards.post:{post.pk}:{post.created_at.isoformat()}"
+                [outbox] = TopicOutbox.objects.filter(subject=subject)
+
+                with self.captureOnCommitCallbacks(execute=True):
+                    post_committed(board.pk, post.pk)
+                if outbox.settled_at is None:
+                    _dispatch_fresh_board_subject(subject, "default", {outbox.pk})
+
+                activity = BoardPostActivity.objects.get(account=self.account, post_id=post.pk)
+                self.assertEqual(activity.current_source, expected)
+                self.assertEqual(
+                    DeliveryReceipt.objects.filter(
+                        source="boards",
+                        event_id__contains=f"-{post.pk}",
+                    ).exists(),
+                    expect_board_receipt,
+                )
+                if expected == "boards":
+                    self.assertTrue(
+                        DeliveryReceipt.objects.filter(
+                            source="plots", event_id=outbox.occurrence
+                        ).exists()
+                    )
+                    self.assertFalse(
+                        DeliveryReceipt.objects.filter(
+                            source="topics", event_id__startswith="board-topic-"
+                        ).exists()
+                    )
+                else:
+                    self.assertTrue(
+                        DeliveryReceipt.objects.filter(
+                            source="topics", event_id__startswith="board-topic-"
+                        ).exists()
+                    )
+
+    @override_settings(
+        LINKS_NOTICE_SOURCES={
+            **REGISTRY,
+            "boards": "evennia_boards.integrations.notices.BoardNoticeSource",
+        },
+        NOTICES_ENABLED=True,
+    )
+    def test_consumed_board_off_marker_does_not_block_late_topic_in_frozen_gap(self):
+        self.require("plots", "boards")
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from evennia_boards.models import (
+            Board,
+            Post,
+            StandaloneNoticeClaim,
+            Subscription,
+            SubscriptionPostHandling,
+        )
+        from evennia_notices.models import BoardPostActivity, DeliveryReceipt
+        from evennia_notices.services import set_preference
+        from evennia_plots.follows import change_follow as follow_plot
+        from evennia_plots.models import PlotBoardLink, PlotTag, PlotThread
+
+        board = Board.objects.create(name="Frozen Topic gap")
+        subscription = Subscription.objects.create(account=self.account, board=board)
+        with patch("evennia_boards.notices.post_committed"):
+            older = Post.create_post(board, self.char2, "Older gap", "")
+            linked = Post.create_post(board, self.char2, "Handled linked post", "")
+        now = timezone.now()
+        Post.objects.filter(pk=older.pk).update(created_at=now - timedelta(minutes=2))
+        Post.objects.filter(pk=linked.pk).update(created_at=now - timedelta(minutes=1))
+        older.refresh_from_db()
+        linked.refresh_from_db()
+        Subscription.objects.filter(pk=subscription.pk).update(
+            discovery_post_id=linked.pk,
+            last_notified_at=older.created_at,
+        )
+        StandaloneNoticeClaim.objects.create(
+            account=self.account,
+            ranges={str(subscription.pk): [0, linked.pk, None]},
+        )
+        SubscriptionPostHandling.objects.create(
+            subscription=subscription,
+            post_id=linked.pk,
+            post_created_at=linked.created_at,
+            reason=SubscriptionPostHandling.Reason.OFF,
+        )
+
+        plot = PlotThread.create_thread("Frozen gap topic", self.char2)
+        plot.activate()
+        tag = PlotTag.objects.create(name="Frozen gap tag", is_major=True)
+        plot.tags.add(tag)
+        follow_plot(plot, self.char1)
+        change_follow(self.context, make_topic("tag", tag.name).key)
+        set_preference(self.context, "boards", "off")
+        set_preference(self.context, "topics", "immediate")
+        set_preference(self.context, "plots", "off")
+        set_preference(self.context, "boards", "summary")
+
+        with self.captureOnCommitCallbacks(execute=True):
+            PlotBoardLink.create_link(plot, linked, linked_by=self.char2)
+
+        activity = BoardPostActivity.objects.get(account=self.account, post_id=linked.pk)
+        self.assertEqual(activity.current_source, "topics")
+        self.assertTrue(
+            DeliveryReceipt.objects.filter(
+                source="topics", event_id__startswith="board-topic-"
+            ).exists()
+        )
+        self.assertFalse(
+            DeliveryReceipt.objects.filter(
+                source="boards", event_id=f"boards-{subscription.pk}-{linked.pk}"
+            ).exists()
+        )
+        self.assertTrue(
+            SubscriptionPostHandling.objects.filter(
+                subscription=subscription,
+                post_id=linked.pk,
+                reason=SubscriptionPostHandling.Reason.OFF,
+            ).exists()
+        )
+        subscription.refresh_from_db()
+        self.assertEqual(subscription.discovery_post_id, linked.pk)
+
+    @override_settings(
+        LINKS_NOTICE_SOURCES=REGISTRY,
+        BOARDS_CALENDAR_APP_LABEL="evennia_calendar",
+        NOTICES_ENABLED=True,
+    )
+    def test_old_boards_capability_uses_exact_legacy_topic_projection(self):
+        self.require("calendar", "boards")
+        from django.utils import timezone
+
+        from evennia_boards.models import Board, Post, PostCalendarLink
+        from evennia_calendar.models import CalendarEvent, EventTag
+        from evennia_notices.models import DeliveryReceipt
+
+        board = Board.objects.create(name="Prior Boards capability")
+        event_tag = EventTag.objects.create(name="Prior Boards capability tag")
+        calendar_event = CalendarEvent.create_event(
+            self.char2, "Prior Boards linked item", timezone.now()
+        )
+        calendar_event.tags.add(event_tag)
+        change_follow(self.context, make_topic("tag", event_tag.name).key)
+        with self.captureOnCommitCallbacks(execute=True):
+            post = Post.create_post(board, self.char2, "Prior Boards link", "")
+        with (
+            patch("evennia_notices.board_activity.integration_ready", return_value=False),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            PostCalendarLink.create_link(post, calendar_event.pk, linked_by=self.char2)
+
+        receipt = DeliveryReceipt.objects.get(source="topics", event_id__startswith="topic-follow-")
+        self.assertIs(type(receipt.stored_event.payload.get("claim")), int)
+        with patch("evennia_notices.board_activity.reconcile_legacy_account", return_value=0):
+            [item] = project(self.context, source="topics", reconcile=False)
+        self.assertEqual(item.notice.source, "topics")
+        self.assertEqual(item.events[0].event_id, receipt.event_id)
+
+    @override_settings(
+        LINKS_NOTICE_SOURCES=REGISTRY,
+        BOARDS_CALENDAR_APP_LABEL="evennia_calendar",
+        NOTICES_ENABLED=True,
+    )
+    def test_scoped_topic_read_restoration_settles_unsubscribed_board_post(self):
+        self.require("calendar", "boards")
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from evennia_boards.models import Board, Post, PostCalendarLink, PostReadReceipt
+        from evennia_calendar.models import CalendarEvent, EventTag
+        from evennia_notices.board_activity import reconcile_legacy_account
+        from evennia_notices.models import (
+            BoardPostActivity,
+            BoardPostDelivery,
+            DeliveryReceipt,
+            NoticeEvent,
+        )
+        from evennia_notices.services import maintain
+
+        board = Board.objects.create(name="Scoped restored Board read")
+        event_tag = EventTag.objects.create(name="Scoped restored Board read tag")
+        calendar_event = CalendarEvent.create_event(
+            self.char2, "Scoped restored item", timezone.now()
+        )
+        calendar_event.tags.add(event_tag)
+        change_follow(self.context, make_topic("tag", event_tag.name).key)
+        with self.captureOnCommitCallbacks(execute=True):
+            post = Post.create_post(board, self.char2, "Scoped read post", "")
+        with self.captureOnCommitCallbacks(execute=True):
+            PostCalendarLink.create_link(post, calendar_event.pk, linked_by=self.char2)
+
+        activity = BoardPostActivity.objects.get(account=self.account, post_id=post.pk)
+        delivery = BoardPostDelivery.objects.get(activity=activity, source="topics")
+        self.assertEqual(activity.current_source, "topics")
+        self.assertEqual(delivery.state, BoardPostDelivery.State.ACTIVE)
+        PostReadReceipt.objects.create(
+            account=self.account,
+            post=post,
+            reason=PostReadReceipt.Reason.OPENED,
+        )
+
+        reconcile_legacy_account(self.account)
+        activity.refresh_from_db()
+        delivery.refresh_from_db()
+        self.assertEqual(activity.state, BoardPostActivity.State.RESOLVED)
+        self.assertEqual(delivery.state, BoardPostDelivery.State.RESOLVED)
+        self.assertFalse(project(self.context, source="topics"))
+
+        receipt = DeliveryReceipt.objects.get(pk=delivery.receipt_id)
+        old_event_id = receipt.stored_event_id
+        NoticeEvent.objects.filter(pk=old_event_id).update(
+            inactive_at=timezone.now() - timedelta(days=60),
+            inactive_reason="resolved",
+        )
+        with self.captureOnCommitCallbacks(execute=True):
+            later_event = CalendarEvent.create_event(
+                self.char2, "Later independent Topic history", timezone.now()
+            )
+            later_event.tags.add(event_tag)
+
+        future = timezone.now() + timedelta(days=60)
+        maintain(now=future)
+        receipt.refresh_from_db()
+        self.assertIsNone(receipt.stored_event_id)
+        self.assertFalse(NoticeEvent.objects.filter(pk=old_event_id).exists())
+        self.assertTrue(project(self.context, source="topics"))
+        self.assertTrue(DeliveryReceipt.objects.filter(pk=receipt.pk).exists())
+
+    @override_settings(
+        LINKS_NOTICE_SOURCES={
+            **REGISTRY,
+            "boards": "evennia_boards.integrations.notices.BoardNoticeSource",
+        },
+        BOARDS_CALENDAR_APP_LABEL="evennia_calendar",
+        NOTICES_ENABLED=True,
+    )
+    def test_pruned_board_winner_keeps_unbound_topic_path_until_reversal(self):
+        self.require("calendar", "boards")
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from evennia_boards.models import Board, Post, PostCalendarLink, Subscription
+        from evennia_calendar.models import CalendarEvent, EventTag
+        from evennia_notices.models import (
+            BoardPostActivity,
+            BoardPostCandidate,
+            BoardPostDelivery,
+            DeliveryReceipt,
+            TopicItemReceipt,
+        )
+        from evennia_notices.services import set_preference
+        from evennia_notices.topics import _dispatch_board_subject, prune_evidence
+
+        board = Board.objects.create(name="Reversible saved Topic path")
+        Subscription.objects.create(account=self.account, board=board)
+        tag = EventTag.objects.create(name="Reversible saved Topic path tag")
+        calendar_event = CalendarEvent.create_event(self.char2, "Saved Topic event", timezone.now())
+        calendar_event.tags.add(tag)
+        change_follow(self.context, make_topic("tag", tag.name).key)
+        set_preference(self.context, "boards", "summary")
+        set_preference(self.context, "topics", "summary")
+
+        with self.captureOnCommitCallbacks(execute=True):
+            post = Post.create_post(board, self.char2, "Saved Topic candidate", "")
+        with self.captureOnCommitCallbacks(execute=True):
+            PostCalendarLink.create_link(post, calendar_event.pk, linked_by=self.char2)
+
+        activity = BoardPostActivity.objects.get(account=self.account, post_id=post.pk)
+        self.assertEqual(activity.current_source, "boards")
+        candidate = BoardPostCandidate.objects.get(activity=activity)
+        self.assertEqual(candidate.settled_reason, "boards")
+        outbox = candidate.evidence.outbox
+        evidence_id = candidate.evidence_id
+
+        # Model a saved, reversible candidate after its former scoped receipt
+        # was compacted away. Its candidate is the remaining positive proof.
+        topic_deliveries = list(
+            BoardPostDelivery.objects.filter(activity=activity, source="topics")
+        )
+        old_receipts = []
+        for delivery in topic_deliveries:
+            if delivery.item_receipt_id:
+                TopicItemReceipt.objects.filter(pk=delivery.item_receipt_id).update(delivery=None)
+            if delivery.receipt_id:
+                old_receipts.append(delivery.receipt_id)
+            delivery.delete()
+        for receipt in DeliveryReceipt.objects.filter(pk__in=old_receipts):
+            if receipt.stored_event_id:
+                receipt.stored_event.delete()
+            receipt.delete()
+        cutoff = timezone.now() - timedelta(days=60)
+        BoardPostCandidate.objects.filter(pk=candidate.pk).update(
+            settled_at=cutoff - timedelta(seconds=1)
+        )
+        type(outbox).objects.filter(pk=outbox.pk).update(settled_at=cutoff - timedelta(seconds=1))
+
+        prune_evidence(cutoff)
+        self.assertTrue(type(outbox).objects.filter(pk=outbox.pk).exists())
+        self.assertTrue(type(candidate.evidence).objects.filter(pk=evidence_id).exists())
+
+        set_preference(self.context, "topics", "immediate")
+        subject = f"evennia_boards.post:{post.pk}:{post.created_at.isoformat()}"
+        self.assertTrue(_dispatch_board_subject(subject, "default"))
+        activity.refresh_from_db()
+        self.assertEqual(activity.current_source, "topics")
+        self.assertTrue(
+            BoardPostDelivery.objects.filter(
+                activity=activity,
+                source="topics",
+                state=BoardPostDelivery.State.ACTIVE,
+            ).exists()
+        )
+
+    @override_settings(
+        LINKS_NOTICE_SOURCES={
+            **REGISTRY,
+            "boards": "evennia_boards.integrations.notices.BoardNoticeSource",
+        },
+        BOARDS_CALENDAR_APP_LABEL="evennia_calendar",
+        NOTICES_ENABLED=True,
+    )
+    def test_multi_character_topic_winner_without_board_subscription_stays_deterministic(self):
+        self.require("calendar", "boards")
+        from django.utils import timezone
+        from evennia.utils.create import create_account, create_object
+
+        from evennia_boards.models import Board, Post, PostCalendarLink
+        from evennia_calendar.models import CalendarEvent, EventTag
+        from evennia_notices.models import BoardPostActivity, BoardPostDelivery
+        from evennia_notices.services import set_preference
+
+        self.account.characters.add(self.char2)
+        author_account = create_account("Multi-character topic author", "", "topic-test-password")
+        author = create_object(
+            "evennia.DefaultCharacter", key="Multi-character topic author", nohome=True
+        )
+        author_account.characters.add(author)
+        board = Board.objects.create(name="Unsubscribed multi-character Board")
+        tag = EventTag.objects.create(name="Unsubscribed lower-character topic")
+        first_event = CalendarEvent.create_event(author, "Lower-character item", timezone.now())
+        first_event.tags.add(tag)
+        change_follow(NoticeContext(self.account, self.char1), make_topic("tag", tag.name).key)
+        set_preference(self.context, "topics", "summary")
+        with self.captureOnCommitCallbacks(execute=True):
+            post = Post.create_post(board, author, "Unsubscribed Topic post", "")
+        with self.captureOnCommitCallbacks(execute=True):
+            PostCalendarLink.create_link(post, first_event.pk, linked_by=author)
+
+        activity = BoardPostActivity.objects.get(account=self.account, post_id=post.pk)
+        first_delivery = activity.current_delivery
+        self.assertEqual(first_delivery.recipient.character_id, self.char1.pk)
+
+        later_tag = EventTag.objects.create(name="Unsubscribed higher-character topic")
+        second_event = CalendarEvent.create_event(author, "Higher-character item", timezone.now())
+        second_event.tags.add(later_tag)
+        change_follow(
+            NoticeContext(self.account, self.char2), make_topic("tag", later_tag.name).key
+        )
+        with self.captureOnCommitCallbacks(execute=True):
+            PostCalendarLink.create_link(post, second_event.pk, linked_by=author)
+
+        activity.refresh_from_db()
+        self.assertEqual(activity.current_source, "topics")
+        self.assertEqual(activity.current_delivery.recipient.character_id, self.char1.pk)
+        self.assertEqual(
+            BoardPostDelivery.objects.filter(
+                activity=activity,
+                state=BoardPostDelivery.State.ACTIVE,
+                recipient__character_id=self.char1.pk,
+            ).count(),
+            1,
+        )
+
+    def test_shared_topic_group_hints_only_the_eligible_exact_session_once(self):
+        self.require("calendar")
+        from unittest.mock import Mock
+
+        from django.utils import timezone
+
+        from evennia_calendar.models import CalendarEvent, EventTag
+        from evennia_notices.models import NoticeEvent, RoutineGroupViewer
+        from evennia_notices.services import set_preference
+
+        self.account2.characters.add(self.char1)
+        other_context = NoticeContext(self.account2, self.char1)
+        topic_tag = EventTag.objects.create(name="Shared routine Topic")
+        change_follow(self.context, make_topic("tag", topic_tag.name).key)
+        set_preference(self.context, "topics", "summary")
+        set_preference(other_context, "topics", "immediate")
+        set_preference(self.context, "plots", "off")
+        set_preference(other_context, "plots", "off")
+        first_session = Mock(logged_in=True)
+        first_session.get_account.return_value = self.account
+        first_session.get_puppet.return_value = self.char1
+        second_session = Mock(logged_in=True)
+        second_session.get_account.return_value = self.account2
+        second_session.get_puppet.return_value = self.char1
+
+        with (
+            patch(
+                "evennia.server.sessionhandler.SESSIONS.get_sessions",
+                return_value=[first_session, second_session],
+            ),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            first_event = CalendarEvent.create_event(
+                self.char2, "First shared routine event", timezone.now()
+            )
+            first_event.tags.add(topic_tag)
+
+        [first_notice] = project(other_context, source="topics")
+        first_session.msg.assert_not_called()
+        second_session.msg.assert_called_once_with(
+            f"{first_notice.text}\nUse +notices to read or manage this alert."
+        )
+        first_notice_event = NoticeEvent.objects.get(pk=first_notice.events[0].pk)
+        self.assertIsNotNone(first_notice_event.hint_attempted_at)
+        self.assertTrue(
+            RoutineGroupViewer.objects.filter(
+                epoch__window__envelope__events=first_notice_event,
+                account=self.account,
+            ).exists()
+        )
+        self.assertTrue(
+            RoutineGroupViewer.objects.filter(
+                epoch__window__envelope__events=first_notice_event,
+                account=self.account2,
+            ).exists()
+        )
+
+        with (
+            patch(
+                "evennia.server.sessionhandler.SESSIONS.get_sessions",
+                return_value=[first_session, second_session],
+            ),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            second_event = CalendarEvent.create_event(
+                self.char2, "Second shared routine event", timezone.now()
+            )
+            second_event.tags.add(topic_tag)
+        second_session.msg.assert_called_once()
+
+    def test_failed_fresh_topic_cohort_marks_only_its_fresh_outbox(self):
+        from evennia_notices.models import Recipient
+        from evennia_notices.topics import _dispatch_fresh_board_subject
+
+        subject = "evennia_boards.post:731:2026-12-19T00:00:00+00:00"
+        recipient, _ = Recipient.objects.get_or_create(character=self.char1)
+        deferred = TopicOutbox.objects.create(recipient=recipient, subject=subject)
+        fresh = TopicOutbox.objects.create(recipient=recipient, subject=subject)
+        with patch(
+            "evennia_notices.topics._dispatch_board_subject",
+            side_effect=RuntimeError("recipient set expanded"),
+        ):
+            _dispatch_fresh_board_subject(subject, "default", {fresh.pk})
+
+        deferred.refresh_from_db()
+        fresh.refresh_from_db()
+        self.assertIsNone(deferred.last_attempt)
+        self.assertIsNotNone(fresh.last_attempt)
+        self.assertIsNone(fresh.settled_at)
 
     @override_settings(
         LINKS_NOTICE_SOURCES={
@@ -793,7 +1309,7 @@ class TopicRoutingTests(EvenniaCommandTestMixin, EvenniaTest):
     def test_topics_winner_transfers_an_unattempted_board_summary_for_linked_post(self):
         self.require("plots", "boards")
         from evennia_boards.models import Board, Post, Subscription
-        from evennia_notices.models import BoardPostActivity
+        from evennia_notices.models import BoardPostActivity, BoardPostDelivery
         from evennia_notices.services import set_preference
         from evennia_plots.follows import change_follow as follow_plot
         from evennia_plots.models import PlotBoardLink, PlotTag, PlotThread
@@ -829,13 +1345,25 @@ class TopicRoutingTests(EvenniaCommandTestMixin, EvenniaTest):
             )
         )
         activity = BoardPostActivity.objects.get(account=self.account, post_id=post.pk)
+        board_delivery = BoardPostDelivery.objects.get(activity=activity, source="boards")
+        board_event = board_delivery.receipt.stored_event
         self.assertEqual(activity.current_source, "topics")
         self.assertEqual(activity.state, BoardPostActivity.State.ACTIVE)
+        self.assertEqual(board_delivery.state, BoardPostDelivery.State.TRANSFERRED)
         from evennia_boards.presentation import commit_rendered_state
 
         commit_rendered_state(self.account, opened_ids={post.pk})
+        board_delivery.refresh_from_db()
+        board_event.refresh_from_db()
+        self.assertEqual(board_delivery.state, BoardPostDelivery.State.TRANSFERRED)
+        self.assertIsNotNone(board_delivery.read_at)
+        self.assertIsNotNone(board_delivery.resolved_at)
+        self.assertEqual(board_event.inactive_reason, "transferred")
+        self.assertIsNone(board_event.read_at)
         self.assertFalse(project(self.context))
-        [history] = project(self.context, status="history")
+        self.assertFalse(project(self.context, source="boards", status="history"))
+        history_items = project(self.context, status="history")
+        [history] = history_items
         self.assertEqual(history.notice.source, "topics")
         self.assertFalse(history.unread)
 
@@ -924,6 +1452,64 @@ class TopicRoutingTests(EvenniaCommandTestMixin, EvenniaTest):
 
         mutate(self.context, old_ref, "read")
         new_event = NoticeEvent.objects.get(pk=new_event.pk)
+        self.assertIsNone(new_event.read_at)
+
+    @override_settings(
+        LINKS_NOTICE_SOURCES={
+            **REGISTRY,
+            "boards": "evennia_boards.integrations.notices.BoardNoticeSource",
+        },
+        NOTICES_ENABLED=True,
+    )
+    def test_settled_transferred_board_duplicate_does_not_hold_a_new_slot(self):
+        self.require("boards")
+        from evennia_boards.models import Board, Post, Subscription
+        from evennia_notices.models import BoardPostActivity, BoardPostDelivery, Notice, NoticeEvent
+        from evennia_notices.services import mutate
+
+        board = Board.objects.create(name="Transferred stale Board slot")
+        subscription = Subscription.objects.create(account=self.account, board=board)
+        with self.captureOnCommitCallbacks(execute=True):
+            old_post = Post.create_post(board, self.char2, "Old transferred post", "")
+        activity = BoardPostActivity.objects.get(account=self.account, post_id=old_post.pk)
+        delivery = BoardPostDelivery.objects.get(activity=activity, source="boards")
+        old_notice = Notice.objects.get(pk=delivery.receipt.stored_event.notice_id)
+        old_ref = old_notice.public_ref
+        old_event = delivery.receipt.stored_event
+
+        # This is the legacy migration shape: the activity is terminal and its
+        # grant is transferred, while the old mutable source payload survived.
+        BoardPostDelivery.objects.filter(pk=delivery.pk).update(
+            state=BoardPostDelivery.State.TRANSFERRED,
+            hint_attempted_at=None,
+            acknowledged_at=None,
+            read_at=None,
+            cleared_at=None,
+            resolved_at=None,
+        )
+        BoardPostActivity.objects.filter(pk=activity.pk).update(
+            state=BoardPostActivity.State.SETTLED,
+            current_source="",
+            current_delivery=None,
+            hint_attempted_at=None,
+            read_at=None,
+            cleared_at=None,
+            resolved_at=None,
+        )
+        NoticeEvent.objects.filter(pk=old_event.pk).update(
+            read_at=None, cleared_at=None, inactive_at=None, inactive_reason=""
+        )
+
+        with self.captureOnCommitCallbacks(execute=True):
+            new_post = Post.create_post(board, self.char2, "Fresh post after stale slot", "")
+        [new_item] = project(self.context, source="boards")
+        self.assertEqual(new_item.events[0].event_id, f"boards-{subscription.pk}-{new_post.pk}")
+        self.assertNotEqual(new_item.notice.public_ref, old_ref)
+        self.assertTrue(Notice.objects.get(pk=old_notice.pk).retired_at)
+
+        with suppress(ValueError):
+            mutate(self.context, old_ref, "read")
+        new_event = NoticeEvent.objects.get(pk=new_item.events[0].pk)
         self.assertIsNone(new_event.read_at)
 
     @override_settings(
@@ -1119,6 +1705,7 @@ class TopicRoutingTests(EvenniaCommandTestMixin, EvenniaTest):
 
         from evennia_boards.models import Board, Post, PostCalendarLink, Subscription
         from evennia_calendar.models import CalendarEvent, EventTag
+        from evennia_notices.board_activity import _topic_receipt_grants
         from evennia_notices.models import (
             BoardPostActivity,
             BoardPostCandidate,
@@ -1150,6 +1737,13 @@ class TopicRoutingTests(EvenniaCommandTestMixin, EvenniaTest):
         delivery = BoardPostDelivery.objects.get(activity=activity, state="active")
         self.assertEqual(delivery.source, "topics")
         self.assertTrue(delivery.evidence.exists())
+        self.assertEqual(
+            [
+                row["account_id"]
+                for row in _topic_receipt_grants(delivery.receipt_id, using="default")
+            ],
+            [self.account.pk],
+        )
 
         outbox = TopicOutbox.objects.get()
         evidence = delivery.evidence.get()

@@ -3,6 +3,7 @@
 """Private enrollments and the Topics producer unit."""
 
 import logging
+import re
 import time
 from collections import defaultdict
 from contextlib import contextmanager
@@ -611,6 +612,108 @@ class TopicsSource:
     def routine_group_key(self, event):
         return event.payload["group"]
 
+    def _legacy_board_projection(self, event, claim, context, using):
+        """Project a prior-wheel Board claim only from its exact retained proof."""
+        if claim is None or claim.recipient.character_id != context.character.pk:
+            return None
+        if claim.delivery_id is None:
+            # During the old-wheel fallback route the claim is created before
+            # route() evaluates its event, and the receipt FK is attached only
+            # after a successful route. Prove this provisional event from the
+            # exact claim, outbox, and current witnessed path. Occurrences need
+            # their durable native decision first, so they remain fail-closed.
+            match = re.fullmatch(r"topic-follow-([1-9][0-9]*)", event.event_id)
+            if (
+                match is None
+                or not isinstance(event.payload, dict)
+                or event.payload.get("claim") != claim.pk
+                or event.recipient_kind != "character"
+                or event.recipient_id != context.character.pk
+            ):
+                return None
+            outbox = (
+                TopicOutbox.objects.using(using)
+                .filter(
+                    pk=int(match.group(1)),
+                    recipient=claim.recipient,
+                    subject=claim.subject,
+                )
+                .first()
+            )
+            if outbox is None or outbox.occurrence:
+                return None
+            return _visible_path(
+                outbox.paths.filter(claim=claim).order_by("pk"),
+                context,
+                using,
+                witnessed_account=context.account.pk,
+            )
+        receipt = claim.delivery
+        if (
+            receipt.source != "topics"
+            or receipt.disposition != "retained"
+            or receipt.stored_event_id is None
+            or receipt.event_id != event.event_id
+            or receipt.stored_event.event_id != event.event_id
+            or receipt.stored_event.notice.recipient_id != claim.recipient_id
+        ):
+            return None
+        try:
+            outbox_id = int(event.event_id.removeprefix("topic-follow-"))
+        except ValueError:
+            return None
+        outbox = (
+            TopicOutbox.objects.using(using)
+            .filter(pk=outbox_id, recipient_id=claim.recipient_id, subject=claim.subject)
+            .first()
+        )
+        if outbox is None:
+            return None
+        if (
+            ViewerSuppression.objects.using(using)
+            .filter(
+                receipt=receipt,
+                account_id=context.account.pk,
+            )
+            .exists()
+        ):
+            return None
+        if outbox.occurrence:
+            occurrence = (
+                TopicOccurrenceReceipt.objects.using(using)
+                .filter(
+                    recipient=claim.recipient,
+                    occurrence=outbox.occurrence,
+                )
+                .first()
+            )
+            if (
+                occurrence is None
+                or occurrence.topics_id != receipt.pk
+                or occurrence.grants.get(str(context.account.pk)) != "topics"
+            ):
+                return None
+        source_event = NoticeEvent(
+            event.event_id,
+            event.occurred_at,
+            event.subject,
+            event.actors,
+            event.payload,
+            event.replacement_key,
+            event.action_kind,
+        )
+        from .services import _fingerprint
+
+        if receipt.fingerprint != _fingerprint(source_event):
+            return None
+        paths = outbox.paths.filter(claim=claim).order_by("pk")
+        return _visible_path(
+            paths,
+            context,
+            using,
+            witnessed_account=context.account.pk,
+        )
+
     def _projection(self, event, context):
         if not context.account or not context.character or not authorize_context(context):
             return None
@@ -638,7 +741,7 @@ class TopicsSource:
             from .models import BoardPostDelivery
 
             if not storage_ready(using):
-                return None
+                return self._legacy_board_projection(event, claim, context, using)
             grant = (
                 BoardPostDelivery.objects.using(using)
                 .filter(
@@ -661,7 +764,7 @@ class TopicsSource:
                     )
                 )
             ):
-                return None
+                return self._legacy_board_projection(event, claim, context, using)
             from .services import _fingerprint
 
             source_event = NoticeEvent(
@@ -888,11 +991,101 @@ def _retain_topic_deliveries(
     return deliveries
 
 
+def _native_plot_decision(owner, outbox, account, paths, using, *, topic_eligible, row, adapter):
+    """Return one account's native Plot/Topics result without writing state."""
+    if not outbox.occurrence:
+        return "topics" if topic_eligible else "none"
+
+    occurrence = (
+        TopicOccurrenceReceipt.objects.using(using)
+        .filter(recipient=owner, occurrence=outbox.occurrence)
+        .first()
+    )
+    grant = occurrence.grants.get(str(account.pk)) if occurrence else None
+    if grant == "plots":
+        return "plots"
+    if grant in {"topics", "boards"}:
+        return "topics" if topic_eligible else "none"
+
+    if row is None:
+        return "topics" if topic_eligible else "none"
+    native = row.State
+    if row.state in {native.PENDING, native.INBOX, native.MANAGED_ATTEMPTING}:
+        if row.state != native.MANAGED_ATTEMPTING:
+            return "defer"
+        if row.last_attempt and row.last_attempt > timezone.now() - timedelta(minutes=5):
+            return "defer"
+    if row.state == native.MANAGED_OFFLINE:
+        return "topics" if topic_eligible else "none"
+    if row.state == native.SUPPRESSED:
+        return "topics" if topic_eligible else "none"
+    if row.state in {native.MANAGED_FALLBACK_DELIVERED, native.MANAGED_UNCERTAIN}:
+        # A previous native attempt is terminal for the viewers it did not
+        # suppress. No account-specific Topic grant is inferred from the
+        # shared character receipt.
+        if account.pk in row.suppressed_accounts:
+            return "topics" if topic_eligible else "none"
+        return "terminal"
+    if row.state not in {native.MANAGED_PENDING, native.MANAGED_INBOX}:
+        return "defer"
+
+    plot_mode = effective_mode(account, "plots")
+    if plot_mode == "off" or adapter is None:
+        return "topics" if topic_eligible else "none"
+    from evennia_plots.integrations.notices import _managed_route, stored_event
+
+    plot_event = stored_event(row)
+    if _native_plot_suppressed(paths, plot_event, account.pk):
+        return "topics" if topic_eligible else "none"
+    token = _managed_route.set((row._state.db, row.character_id, row.event_key))
+    try:
+        outcome = evaluate(adapter, [plot_event], NoticeContext(account, owner.character))[
+            plot_event.event_id
+        ]
+    finally:
+        _managed_route.reset(token)
+    if outcome.status == "defer":
+        return "defer"
+    if outcome.status == "visible" and (
+        not topic_eligible
+        or plot_mode == "immediate"
+        or effective_mode(account, "topics") == "summary"
+    ):
+        return "plots"
+    return "topics" if topic_eligible else "none"
+
+
+def probe_native_plot_for_account(account, outbox, paths, using):
+    """Pure native arbitration for the Board callback's already locked account."""
+    if not outbox.occurrence:
+        return "topics"
+    from django.apps import apps
+
+    if not apps.is_installed("evennia_plots"):
+        return "defer" if "plots" in source_registry() else "topics"
+    owner = outbox.recipient
+    try:
+        row, adapter = _plot_route(owner, outbox, using, lock=False)
+    except (LookupError, RetryRouting):
+        return "defer"
+    return _native_plot_decision(
+        owner,
+        outbox,
+        account,
+        paths,
+        using,
+        topic_eligible=True,
+        row=row,
+        adapter=adapter,
+    )
+
+
 def _compare_native_plot(owner, outbox, accounts, topic_account_ids, paths, using, *, fresh):
     """Compare native Plot and Topics eligibility without creating a Topic receipt.
 
-    The caller commits any Plot winners immediately, then compares only the
-    returned Topic survivors with the independent Boards candidate.
+    The account-level decision helper is shared with the Board-side read-only
+    probe. This path owns the native Plot write and persists only decisions
+    proven for the individual account.
     """
     info = {
         "row": None,
@@ -927,16 +1120,15 @@ def _compare_native_plot(owner, outbox, accounts, topic_account_ids, paths, usin
         return info
 
     native = row.State
-    if row.state in {native.PENDING, native.INBOX}:
-        info["deferred"] = set(topic_account_ids)
-        return info
     if row.state == native.MANAGED_ATTEMPTING:
         if row.last_attempt and row.last_attempt > timezone.now() - timedelta(minutes=5):
-            info["deferred"] = set(topic_account_ids)
-            return info
-        row.state = native.MANAGED_UNCERTAIN
-        row.claim = None
-        row.save(update_fields=("state", "claim"))
+            # The shared decision helper handles exact prior grants first and
+            # leaves only unresolved accounts pending.
+            pass
+        else:
+            row.state = native.MANAGED_UNCERTAIN
+            row.claim = None
+            row.save(update_fields=("state", "claim"))
     existing = (
         DeliveryReceipt.objects.using(using)
         .filter(recipient=owner, source="plots", event_id=outbox.occurrence)
@@ -949,63 +1141,58 @@ def _compare_native_plot(owner, outbox, accounts, topic_account_ids, paths, usin
     )
     if existing is not None:
         info["plot_receipt_id"] = existing.pk
-    if row.state in {native.MANAGED_FALLBACK_DELIVERED, native.MANAGED_UNCERTAIN} or existing:
-        info["settled"] = True
-        # A prior native occurrence is a terminal decision. It must not be
-        # followed by a fresh Topics delivery for the same occurrence.
-        return info
-    if row.state == native.MANAGED_OFFLINE:
-        info["fresh"] = False
-        info["topics"] = set(topic_account_ids)
-        return info
-    if row.state == native.SUPPRESSED:
-        # Native Plot evaluation already denied this account. A separately
-        # witnessed Topics path may still compete with Boards; do not defer
-        # that path or try to create a native fallback.
-        info["topics"] = set(topic_account_ids)
-        return info
-    if row.state != native.MANAGED_PENDING:
-        info["deferred"] = set(topic_account_ids)
-        return info
-
-    from evennia_plots.integrations.notices import _managed_route, event_for, stored_event
-
-    plot_event = stored_event(row)
-    token = _managed_route.set((row._state.db, row.character_id, row.event_key))
-    try:
+    elif existing_occurrence is not None:
+        info["plot_receipt_id"] = existing_occurrence.plots_id
+    if row.state in {native.PENDING, native.INBOX}:
+        # Exact occurrence grants can still settle one account independently;
+        # accounts without that proof remain deferred by the shared helper.
         for account in accounts:
-            if account.pk not in topic_account_ids and effective_mode(account, "plots") == "off":
-                continue
-            if account.pk in topic_account_ids and effective_mode(account, "topics") == "off":
-                continue
-            plot_mode = effective_mode(account, "plots")
-            if plot_mode == "off" or adapter is None:
-                if account.pk in topic_account_ids:
-                    info["topics"].add(account.pk)
-                continue
-            if _native_plot_suppressed(paths, plot_event, account.pk):
-                if account.pk in topic_account_ids:
-                    info["topics"].add(account.pk)
-                continue
-            outcome = evaluate(adapter, [plot_event], NoticeContext(account, owner.character))[
-                plot_event.event_id
-            ]
-            if outcome.status == "defer":
-                info["deferred"].add(account.pk)
-                continue
-            plot_wins = outcome.status == "visible" and (
-                account.pk not in topic_account_ids
-                or plot_mode == "immediate"
-                or effective_mode(account, "topics") == "summary"
+            topic_eligible = account.pk in topic_account_ids
+            if topic_eligible and effective_mode(account, "topics") == "off":
+                topic_eligible = False
+            decision = _native_plot_decision(
+                owner,
+                outbox,
+                account,
+                paths,
+                using,
+                topic_eligible=topic_eligible,
+                row=row,
+                adapter=adapter,
             )
-            if plot_wins:
+            if decision == "plots":
                 info["plots"].add(account.pk)
-            elif account.pk in topic_account_ids:
+            elif decision == "topics":
                 info["topics"].add(account.pk)
-    finally:
-        _managed_route.reset(token)
+            elif decision == "defer":
+                info["deferred"].add(account.pk)
+        return info
+    for account in accounts:
+        topic_eligible = account.pk in topic_account_ids
+        if not topic_eligible and effective_mode(account, "plots") == "off":
+            continue
+        if topic_eligible and effective_mode(account, "topics") == "off":
+            topic_eligible = False
+        decision = _native_plot_decision(
+            owner,
+            outbox,
+            account,
+            paths,
+            using,
+            topic_eligible=topic_eligible,
+            row=row,
+            adapter=adapter,
+        )
+        if decision == "plots":
+            info["plots"].add(account.pk)
+        elif decision == "topics":
+            info["topics"].add(account.pk)
+        elif decision == "defer":
+            info["deferred"].add(account.pk)
 
     if info["plots"]:
+        from evennia_plots.integrations.notices import _managed_route, event_for
+
         plot_event = event_for(row)
         token = _managed_route.set((row._state.db, row.character_id, row.event_key))
         try:
@@ -1140,13 +1327,20 @@ def _create_scoped_topic_delivery(
 
 def _dispatch_fresh_board_subject(subject, using, outbox_ids):
     """Arbitrate one exact fresh Board cohort after its producer unit commits."""
-    if _dispatch_board_subject(subject, using, fresh_ids=outbox_ids):
+    pending = TopicOutbox.objects.using(using)
+    try:
+        if _dispatch_board_subject(subject, using, fresh_ids=outbox_ids):
+            return
+    except Exception:
+        logger.exception("Topics Board cohort dispatch failed for %s", subject)
+        for outbox_id in sorted(set(outbox_ids)):
+            _record_outbox_attempt(pending, outbox_id)
         return
     for outbox_id in sorted(outbox_ids):
         _dispatch(outbox_id, using, fresh=True)
 
 
-def _dispatch_board_subject(subject, using, *, fresh_ids=()):
+def _dispatch_board_subject(subject, using, *, fresh_ids=(), _reconciled=False):
     """Arbitrate all live Topic paths for one canonical Board post together."""
     from django.apps import apps
 
@@ -1156,6 +1350,7 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
     from .board_activity import (
         account_recipient_identities,
         ensure_activity,
+        has_unproven_topic_claim,
         integration_ready,
         parse_board_subject,
         record_board_candidate,
@@ -1172,9 +1367,6 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
         BoardPostActivity,
         BoardPostCandidate,
         BoardPostDelivery,
-    )
-    from .models import (
-        NoticeEvent as StoredNoticeEvent,
     )
 
     pending_topic_evidence = (
@@ -1253,6 +1445,31 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
     )
     account_ids.update(row.account_id for row in saved_candidates)
     account_ids.update(row.account_id for row in active_grants)
+    if account_ids and not _reconciled:
+        from evennia.accounts.models import AccountDB
+
+        from .board_activity import reconcile_legacy_account
+
+        for account_id in sorted(account_ids):
+            account = AccountDB.objects.using(using).filter(pk=account_id).first()
+            if account is None:
+                continue
+            with transaction.atomic(using=using):
+                try:
+                    locked_account = _lock_account(account_id, using=using)
+                except AccountDB.DoesNotExist:
+                    continue
+                reconcile_legacy_account(
+                    locked_account,
+                    using=using,
+                    for_routing=True,
+                )
+        return _dispatch_board_subject(
+            subject,
+            using,
+            fresh_ids=fresh_ids,
+            _reconciled=True,
+        )
     identities = {("account", aid) for aid in account_ids}
     identities.update({("character", cid) for cid in character_ids})
     identities.update(row.recipient.identity for row in active_grants)
@@ -1381,6 +1598,13 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
                         continue
                     if visible is None:
                         continue
+                    if has_unproven_topic_claim(
+                        account_id,
+                        character_id,
+                        outbox.subject,
+                        using=using,
+                    ):
+                        continue
                     if outbox.occurrence:
                         occurrence = (
                             TopicOccurrenceReceipt.objects.using(using)
@@ -1506,7 +1730,7 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
                 account_locked=True,
             ):
                 if read_context.hidden_ids:
-                    read_context.persist_hidden(account_locked=True)
+                    read_context.persist_hidden(account_locked=True, recipients_locked=True)
                 _resolve_notice_activity(
                     account,
                     post_ids={post_id},
@@ -1556,12 +1780,12 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
                 for _, outbox, _, _, _ in candidates:
                     deferred_outboxes.add(outbox.pk)
                 continue
+            for character_id, _, path, _, _ in candidates:
+                owner = owners[("character", character_id)]
+                record_topic_candidate(activity, account, owner, path, using=using)
             if board_candidate:
                 subscription, board_event = board_candidate
                 activity = record_board_candidate(account, subscription, post_fields, using=using)
-                for character_id, _, path, _, _ in candidates:
-                    owner = owners[("character", character_id)]
-                    record_topic_candidate(activity, account, owner, path, using=using)
 
             if not candidates:
                 continue
@@ -1600,7 +1824,6 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
                         BoardPostCandidate.objects.using(using).filter(
                             activity=activity,
                             account_id=account_id,
-                            settled_at__isnull=True,
                         ).update(settled_at=timezone.now(), settled_reason="topics")
                         SubscriptionPostHandling.objects.using(using).get_or_create(
                             subscription_id=board_candidate[0].pk,
@@ -1629,7 +1852,6 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
                             BoardPostCandidate.objects.using(using).filter(
                                 activity=activity,
                                 account_id=account_id,
-                                settled_at__isnull=True,
                             ).update(settled_at=timezone.now(), settled_reason="boards")
                             continue
                         deferred_outboxes.update(row[1].pk for row in candidates)
@@ -1650,7 +1872,6 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
                 BoardPostCandidate.objects.using(using).filter(
                     activity=activity,
                     account_id=account_id,
-                    settled_at__isnull=True,
                 ).update(settled_at=timezone.now(), settled_reason="boards")
                 SubscriptionPostHandling.objects.using(using).get_or_create(
                     subscription_id=board_candidate[0].pk,
@@ -1687,7 +1908,6 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
                     BoardPostCandidate.objects.using(using).filter(
                         activity=activity,
                         account_id=account_id,
-                        settled_at__isnull=True,
                     ).update(settled_at=timezone.now(), settled_reason="topics")
                     if board_candidate:
                         SubscriptionPostHandling.objects.using(using).get_or_create(
@@ -1751,22 +1971,9 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
                 provisional, receipt, claim = routed
             old_delivery = activity.current_delivery
             if old_delivery and old_delivery.pk != provisional.pk:
-                old_delivery.state = BoardPostDelivery.State.TRANSFERRED
-                old_delivery.transferred_at = timezone.now()
-                old_delivery.save(using=using, update_fields=("state", "transferred_at"))
-                if (
-                    old_delivery.receipt_id
-                    and not BoardPostDelivery.objects.using(using)
-                    .filter(
-                        receipt_id=old_delivery.receipt_id,
-                        state=BoardPostDelivery.State.ACTIVE,
-                    )
-                    .exists()
-                ):
-                    StoredNoticeEvent.objects.using(using).filter(
-                        pk=old_delivery.receipt.stored_event_id,
-                        inactive_at__isnull=True,
-                    ).update(inactive_at=timezone.now(), inactive_reason="transferred")
+                from .board_activity import transfer_delivery
+
+                transfer_delivery(old_delivery, using=using)
             activity.current_source = "topics"
             activity.current_delivery = provisional
             activity.delivery_mode = topic_mode
@@ -1790,7 +1997,6 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
             BoardPostCandidate.objects.using(using).filter(
                 activity=activity,
                 account_id=account_id,
-                settled_at__isnull=True,
             ).update(settled_at=timezone.now(), settled_reason="topics")
             if board_candidate:
                 SubscriptionPostHandling.objects.using(using).get_or_create(
@@ -1801,7 +2007,7 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
                 )
 
         for outbox_id, info in native_info.items():
-            if info["settled"] or info["deferred"]:
+            if not occurrence_grants.get(outbox_id) and info["plot_receipt_id"] is None:
                 continue
             outbox = outboxes[outbox_id]
             owner = owners[("character", outbox.recipient.character_id)]
@@ -1822,14 +2028,17 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=()):
                 occurrence.plots_id = info["plot_receipt_id"]
                 fields.append("plots")
             occurrence.save(using=using, update_fields=fields)
-            if info["row"] is not None:
+            if info["row"] is not None and info["row"].state == info["row"].State.MANAGED_PENDING:
                 info["row"].state = (
                     info["row"].State.MANAGED_INBOX
                     if info["plot_receipt_id"] is not None
                     else info["row"].State.SUPPRESSED
+                    if not info["deferred"]
+                    else info["row"].State.MANAGED_PENDING
                 )
-                info["row"].claim = None
-                info["row"].save(update_fields=("state", "claim"))
+                if info["row"].state != info["row"].State.MANAGED_PENDING:
+                    info["row"].claim = None
+                    info["row"].save(update_fields=("state", "claim"))
 
         settled_at = timezone.now()
         TopicOutbox.objects.using(using).filter(
@@ -1900,7 +2109,7 @@ def _managed_projection(sender, recipient_id, event_id, account_id, using, **kwa
     return receipt.grants.get(str(account_id)) == "plots" if receipt else None
 
 
-def _plot_route(owner, outbox, using):
+def _plot_route(owner, outbox, using, *, lock=True):
     from django.apps import apps
 
     if not outbox.occurrence:
@@ -1914,12 +2123,13 @@ def _plot_route(owner, outbox, using):
         model = apps.get_model("evennia_plots", "PlotNoticeReceipt")
     except LookupError:
         raise RetryRouting from None
-    row = (
-        model.objects.using(using)
-        .select_for_update()
-        .filter(character_id=owner.character_id, event_key=outbox.occurrence)
-        .first()
+    rows = model.objects.using(using).filter(
+        character_id=owner.character_id,
+        event_key=outbox.occurrence,
     )
+    if lock:
+        rows = rows.select_for_update()
+    row = rows.first()
     return row, configured
 
 
@@ -2125,6 +2335,62 @@ def drain(character=None, *, using=DEFAULT_DB_ALIAS, limit=100):
         _dispatch(pk, using)
 
 
+def _reversible_candidate_remains(outbox, using):
+    """Check whether an unattempted saved path can still win arbitration."""
+    if not getattr(settings, "NOTICES_TOPICS_ENABLED", True):
+        return False
+    adapter = source_registry().get("topics")
+    if adapter is None:
+        return False
+    from .models import BoardPostActivity, BoardPostCandidate, BoardPostDelivery
+
+    for candidate in (
+        BoardPostCandidate.objects.using(using)
+        .filter(
+            evidence__outbox=outbox,
+            activity__state=BoardPostActivity.State.ACTIVE,
+            activity__hint_attempted_at__isnull=True,
+            activity__current_delivery__state=BoardPostDelivery.State.ACTIVE,
+            activity__current_delivery__hint_attempted_at__isnull=True,
+            activity__current_delivery__acknowledged_at__isnull=True,
+            activity__current_delivery__read_at__isnull=True,
+            activity__current_delivery__cleared_at__isnull=True,
+            activity__current_delivery__resolved_at__isnull=True,
+        )
+        .select_related("account", "recipient__character", "evidence")
+        .order_by("pk")
+    ):
+        account = candidate.account
+        character = candidate.recipient.character
+        if not character or account.pk not in _account_map({character.pk}, using).get(
+            character.pk, set()
+        ):
+            continue
+        if effective_mode(account, "topics") == "off":
+            continue
+        paths = _pending_paths(outbox, using, [candidate.evidence])
+        if not paths:
+            continue
+        context = NoticeContext(account, character)
+        try:
+            if not adapter.available(context):
+                continue
+            if (
+                _visible_path(
+                    paths,
+                    context,
+                    using,
+                    pending=True,
+                    witnessed_account=account.pk,
+                )
+                is not None
+            ):
+                return True
+        except RetryRouting:
+            return True
+    return False
+
+
 def prune_evidence(cutoff):
     """Remove old source attestations after retained grants no longer need them.
 
@@ -2178,14 +2444,10 @@ def prune_evidence(cutoff):
                         )
                         .exists()
                     )
-                    pending_contender = (
-                        BoardPostCandidate.objects.using(using)
-                        .filter(
-                            evidence__outbox=outbox,
-                            settled_at__isnull=True,
-                        )
-                        .exists()
-                    )
+                    pending_contender = BoardPostCandidate.objects.using(using).filter(
+                        evidence__outbox=outbox,
+                        settled_at__isnull=True,
+                    ).exists() or _reversible_candidate_remains(outbox, using)
                     retained_grant = (
                         BoardPostGrantEvidence.objects.using(using)
                         .filter(

@@ -119,6 +119,19 @@ def _raise_marks(account_id, marks):
         ).update(post_number=number)
 
 
+def _reconcile_notice_account(account, *, using=None):
+    """Reconcile Notice grants before the outer operation locks recipients."""
+    if not account or not account.pk or not apps.is_installed("evennia_notices"):
+        return
+    try:
+        from evennia_notices.board_activity import reconcile_legacy_account, storage_ready
+    except (ImportError, LookupError):
+        return
+    using = using or account._state.db or "default"
+    if storage_ready(using):
+        reconcile_legacy_account(account, using=using)
+
+
 def _resolve_notice_activity(
     account,
     *,
@@ -148,9 +161,14 @@ def _resolve_notice_activity(
     using = using or account._state.db or "default"
     if not storage_ready(using):
         return 0
-    if reconcile:
+    if reconcile and not recipients_locked:
         reconcile_legacy_account(account, using=using)
         recipients_locked = True
+    elif recipients_locked:
+        # A recipient lock set was established by the outer read/write
+        # operation. Reconciliation after that point could discover an older
+        # owner and acquire it out of order.
+        reconcile = False
     if not recipients_locked:
         lock_account_recipients(account, using=using)
     candidates = activity_post_ids(account.pk, board_ids=board_ids, post_ids=post_ids, using=using)
@@ -258,6 +276,7 @@ def _save_receipts(
 
     def save():
         if not recipients_locked:
+            _reconcile_notice_account(account)
             _lock_notice_recipients(account)
         posts = list(
             Post.all_objects.filter(pk__in=ids).values_list("pk", "board_id", "post_number")
@@ -284,7 +303,8 @@ def _save_receipts(
         _resolve_notice_activity(
             account,
             post_ids=resolution_ids,
-            recipients_locked=recipients_locked,
+            reconcile=False,
+            recipients_locked=True,
         )
 
     if account_locked:
@@ -330,10 +350,16 @@ def commit_rendered_state(
 
     with transaction.atomic():
         locked_account = _lock_account(account)
+        _reconcile_notice_account(locked_account)
         _lock_notice_recipients(locked_account)
         if board_id is not None and high_water is not None:
             _raise_marks(locked_account.pk, {board_id: high_water})
-            _resolve_notice_activity(locked_account, board_ids={board_id})
+            _resolve_notice_activity(
+                locked_account,
+                board_ids={board_id},
+                reconcile=False,
+                recipients_locked=True,
+            )
         _save_receipts(
             locked_account,
             placeholders,
@@ -366,6 +392,7 @@ def catch_up(account, board_ids):
 
     with transaction.atomic():
         locked_account = _lock_account(account)
+        _reconcile_notice_account(locked_account)
         _lock_notice_recipients(locked_account)
         tops = dict(
             Post.objects.filter(board_id__in=ids)
@@ -375,7 +402,12 @@ def catch_up(account, board_ids):
             .values_list("board_id", "top")
         )
         _raise_marks(locked_account.pk, tops)
-        _resolve_notice_activity(locked_account, board_ids=ids)
+        _resolve_notice_activity(
+            locked_account,
+            board_ids=ids,
+            reconcile=False,
+            recipients_locked=True,
+        )
     return tops
 
 

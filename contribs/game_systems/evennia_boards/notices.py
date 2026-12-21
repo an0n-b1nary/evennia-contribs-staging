@@ -323,6 +323,54 @@ def eligible_subscription_event_locked(
     if not in_scope:
         return None
 
+    if subscription_post_handling_ready(using):
+        handled = (
+            SubscriptionPostHandling.objects.using(using)
+            .filter(
+                subscription_id=subscription.pk,
+                post_id=post_id,
+                post_created_at=created_at,
+            )
+            .first()
+        )
+        if handled is not None:
+            if handled.reason in {
+                SubscriptionPostHandling.Reason.READ,
+                SubscriptionPostHandling.Reason.OFF,
+                SubscriptionPostHandling.Reason.SUPPRESSED,
+            }:
+                return None
+            if handled.reason == SubscriptionPostHandling.Reason.TOPICS:
+                try:
+                    from evennia_notices.board_activity import storage_ready
+                    from evennia_notices.models import BoardPostActivity, BoardPostDelivery
+                except (ImportError, LookupError):
+                    return None
+                if not storage_ready(using):
+                    return None
+
+                reversible_topic = (
+                    BoardPostActivity.objects.using(using)
+                    .filter(
+                        account_id=account.pk,
+                        post_id=post_id,
+                        post_created_at=created_at,
+                        state=BoardPostActivity.State.ACTIVE,
+                        current_source="topics",
+                        hint_attempted_at__isnull=True,
+                        current_delivery__source="topics",
+                        current_delivery__state=BoardPostDelivery.State.ACTIVE,
+                        current_delivery__hint_attempted_at__isnull=True,
+                        current_delivery__acknowledged_at__isnull=True,
+                        current_delivery__read_at__isnull=True,
+                        current_delivery__cleared_at__isnull=True,
+                        current_delivery__resolved_at__isnull=True,
+                    )
+                    .exists()
+                )
+                if not reversible_topic:
+                    return None
+
     event = event_for(subscription, post)
     if event is None:
         return None
@@ -652,7 +700,7 @@ def _set_status(claim, status):
     claim.save(update_fields=["status", "updated_at"])
 
 
-def _legacy_count(account, subscription, scope, policy, *, persist_hidden):
+def _legacy_count(account, subscription, scope, policy, *, persist_hidden, recipients_locked=False):
     from evennia_boards.presentation import unread_post_metadata
 
     posts = _without_handled(
@@ -666,6 +714,7 @@ def _legacy_count(account, subscription, scope, policy, *, persist_hidden):
             context=policy,
             persist_hidden=persist_hidden,
             account_locked=persist_hidden,
+            recipients_locked=recipients_locked,
         )
     )
 
@@ -698,7 +747,7 @@ def _any_session(sessions, account):
     return False
 
 
-def _legacy_activity(account, ranges):
+def _legacy_activity(account, ranges, *, recipients_locked=False):
     from evennia_boards.presentation import PolicyContext
 
     policy = PolicyContext(account)
@@ -706,7 +755,12 @@ def _legacy_activity(account, ranges):
     activity = []
     for subscription in subscriptions:
         count = _legacy_count(
-            account, subscription, ranges[str(subscription.pk)], policy, persist_hidden=True
+            account,
+            subscription,
+            ranges[str(subscription.pk)],
+            policy,
+            persist_hidden=True,
+            recipients_locked=recipients_locked,
         )
         if count:
             activity.append((subscription.board, count))
@@ -730,7 +784,7 @@ def _legacy_signal(account, activity):
         )
 
 
-def _stage_standalone(account):
+def _stage_standalone(account, *, recipients_locked=False):
     from evennia_boards.presentation import PolicyContext
 
     reservations = set()
@@ -738,7 +792,9 @@ def _stage_standalone(account):
         account=account, status__in=(Status.PENDING, Status.ATTEMPTING)
     ).order_by("pk")
     for claim in claims.iterator(chunk_size=BATCH):
-        if claim.status == Status.PENDING and _legacy_activity(account, claim.ranges):
+        if claim.status == Status.PENDING and _legacy_activity(
+            account, claim.ranges, recipients_locked=recipients_locked
+        ):
             return claim
         reservations.update(claim.ranges)
     policy = PolicyContext(account)
@@ -746,7 +802,14 @@ def _stage_standalone(account):
     for subscription in _subscriptions(account.pk).iterator(chunk_size=BATCH):
         scope = _scope(subscription)
         key = str(subscription.pk)
-        count = _legacy_count(account, subscription, scope, policy, persist_hidden=True)
+        count = _legacy_count(
+            account,
+            subscription,
+            scope,
+            policy,
+            persist_hidden=True,
+            recipients_locked=recipients_locked,
+        )
         if count:
             ranges[key] = scope
         _checkpoint(subscription, scope[1], acknowledged=not count and key not in reservations)
@@ -772,8 +835,12 @@ def _standalone_delivery(claim_id, account_id, session):
         account = _account_lock(account_id)
         if _inbox_enabled() or is_guest(account) or not _live_session(session, account):
             return None
+        from evennia_boards.presentation import _lock_notice_recipients, _reconcile_notice_account
+
+        _reconcile_notice_account(account)
+        recipients_locked = _lock_notice_recipients(account)
         claim = StandaloneNoticeClaim.objects.get(pk=claim_id, account=account)
-        activity = _legacy_activity(account, claim.ranges)
+        activity = _legacy_activity(account, claim.ranges, recipients_locked=recipients_locked)
         if activity:
             return account, activity, _legacy_text(activity)
 
@@ -929,7 +996,14 @@ def notify_login(account, session=None):
             locked = _account_lock(account.pk)
             if _inbox_enabled() or not _any_session(sessions, locked):
                 return
-            claim = _stage_standalone(locked)
+            from evennia_boards.presentation import (
+                _lock_notice_recipients,
+                _reconcile_notice_account,
+            )
+
+            _reconcile_notice_account(locked)
+            recipients_locked = _lock_notice_recipients(locked)
+            claim = _stage_standalone(locked, recipients_locked=recipients_locked)
             if claim is not None:
                 transaction.on_commit(
                     lambda: _safe_standalone(claim.pk, locked.pk, sessions),
