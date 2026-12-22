@@ -462,10 +462,20 @@ def _withdraw_native_topics_grant(delivery, *, using):
 
 
 def _transfer_topic_delivery(activity, *, using, now):
-    """Hide only this account's pending Topic grant after a Board transfer."""
+    """Withdraw this account's native Topics grants after a Board transfer.
+
+    Earlier character-specific losers can retain their old native occurrence
+    grants after legacy reconciliation selected one quiet Topics winner.
+    Their original receipts stay bound, but neither character may retain a
+    positive native Topics grant once the Board delivery wins.
+    """
     grants = list(
         BoardPostDelivery.objects.using(using)
-        .filter(activity=activity, source="topics", state=BoardPostDelivery.State.ACTIVE)
+        .filter(
+            activity=activity,
+            source="topics",
+            state__in=(BoardPostDelivery.State.ACTIVE, BoardPostDelivery.State.TRANSFERRED),
+        )
         .select_related("occurrence")
         .order_by("pk")
     )

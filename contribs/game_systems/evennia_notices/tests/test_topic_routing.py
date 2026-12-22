@@ -1126,7 +1126,7 @@ class TopicRoutingTests(EvenniaCommandTestMixin, EvenniaTest):
 
         from django.db import transaction
         from django.utils import timezone
-        from evennia.utils.create import create_account
+        from evennia.utils.create import create_account, create_object
 
         from evennia_boards.integrations.notices import POST_FIELDS, event_for
         from evennia_boards.models import Board, Post, Subscription
@@ -1144,30 +1144,69 @@ class TopicRoutingTests(EvenniaCommandTestMixin, EvenniaTest):
         shared = create_account("Legacy independently cleared owner", None, "topic-test-password")
         shared.characters.add(self.char1)
         shared_context = NoticeContext(shared, self.char1)
+        self.account2.characters.remove(self.char2)
+        self.account.characters.add(self.char2)
+        author_account = create_account(
+            "Separate legacy transfer author", None, "topic-test-password"
+        )
+        author = create_object(
+            "evennia.DefaultCharacter", key="Separate legacy transfer author", nohome=True
+        )
+        author_account.characters.add(author)
         board = Board.objects.create(name="Legacy shared transfer board")
         subscription = Subscription.objects.create(account=self.account, board=board)
-        plot = PlotThread.create_thread("Legacy shared transfer plot", self.char2)
+        plot = PlotThread.create_thread("Legacy shared transfer plot", author)
         plot.activate()
         tag = PlotTag.objects.create(name="Legacy shared transfer tag", is_major=True)
         plot.tags.add(tag)
-        follow_plot(plot, self.char1)
-        change_follow(self.context, make_topic("tag", tag.name).key)
+        for character in (self.char1, self.char2):
+            follow_plot(plot, character)
+            change_follow(NoticeContext(self.account, character), make_topic("tag", tag.name).key)
         for context in (self.context, shared_context):
             set_preference(context, "plots", "off")
             set_preference(context, "topics", "summary")
         set_preference(self.context, "boards", "summary")
         with patch("evennia_boards.notices.post_committed"):
-            post = Post.create_post(board, self.char2, "Legacy independently cleared post", "")
+            post = Post.create_post(board, author, "Legacy independently cleared post", "")
         with (
             patch("evennia_notices.board_activity.integration_ready", return_value=False),
             self.captureOnCommitCallbacks(execute=True),
         ):
-            PlotBoardLink.create_link(plot, post, linked_by=self.char2)
+            PlotBoardLink.create_link(plot, post, linked_by=author)
         subject = f"evennia_boards.post:{post.pk}:{post.created_at.isoformat()}"
-        outbox = TopicOutbox.objects.get(subject=subject)
+        outbox = TopicOutbox.objects.get(subject=subject, recipient__character=self.char1)
+        other_outbox = TopicOutbox.objects.get(subject=subject, recipient__character=self.char2)
         receipt = DeliveryReceipt.objects.get(source="topics", event_id=f"topic-follow-{outbox.pk}")
+        other_receipt = DeliveryReceipt.objects.get(
+            source="topics", event_id=f"topic-follow-{other_outbox.pk}"
+        )
+        receipt_keys = {
+            receipt.pk: receipt.stored_event_id,
+            other_receipt.pk: other_receipt.stored_event_id,
+        }
         reconcile_legacy_account(self.account)
         reconcile_legacy_account(shared)
+        activity = BoardPostActivity.objects.get(account=self.account, post_id=post.pk)
+        topic_deliveries = activity.deliveries.filter(source="topics")
+        self.assertEqual(
+            set(topic_deliveries.values_list("receipt_id", "state")),
+            {
+                (receipt.pk, BoardPostDelivery.State.ACTIVE),
+                (other_receipt.pk, BoardPostDelivery.State.TRANSFERRED),
+            },
+        )
+        occurrence = TopicOccurrenceReceipt.objects.get(
+            occurrence=outbox.occurrence,
+            recipient=outbox.recipient,
+        )
+        other_occurrence = TopicOccurrenceReceipt.objects.get(
+            occurrence=other_outbox.occurrence,
+            recipient=other_outbox.recipient,
+        )
+        self.assertEqual(
+            occurrence.grants, {str(self.account.pk): "topics", str(shared.pk): "topics"}
+        )
+        self.assertEqual(other_occurrence.grants, {str(self.account.pk): "topics"})
         fields = Post.objects.filter(pk=post.pk).values_list(*POST_FIELDS).get()
         with transaction.atomic():
             account = _lock_account(self.account.pk)
@@ -1176,14 +1215,30 @@ class TopicRoutingTests(EvenniaCommandTestMixin, EvenniaTest):
                 account, subscription, fields, event_for(subscription, fields)
             )
         self.assertEqual(result.status, "retained")
-        occurrence = TopicOccurrenceReceipt.objects.get(occurrence=outbox.occurrence)
+        occurrence.refresh_from_db()
+        other_occurrence.refresh_from_db()
         self.assertEqual(
-            occurrence.grants, {str(self.account.pk): "boards", str(shared.pk): "topics"}
+            occurrence.grants,
+            {str(self.account.pk): "boards", str(shared.pk): "topics"},
         )
+        self.assertEqual(other_occurrence.grants, {str(self.account.pk): "boards"})
         self.assertEqual(occurrence.topics_id, receipt.pk)
-        activity = BoardPostActivity.objects.get(account=self.account, post_id=post.pk)
+        self.assertEqual(other_occurrence.topics_id, other_receipt.pk)
+        self.assertEqual(
+            dict(
+                DeliveryReceipt.objects.filter(pk__in=receipt_keys).values_list(
+                    "pk", "stored_event_id"
+                )
+            ),
+            receipt_keys,
+        )
+        activity.refresh_from_db()
         self.assertEqual(activity.current_source, "boards")
-        transferred = activity.deliveries.get(source="topics")
+        self.assertEqual(
+            set(topic_deliveries.values_list("state", flat=True)),
+            {BoardPostDelivery.State.TRANSFERRED},
+        )
+        transferred = activity.deliveries.get(source="topics", receipt=receipt)
         self.assertEqual(transferred.state, BoardPostDelivery.State.TRANSFERRED)
         self.assertEqual(transferred.receipt_id, receipt.pk)
         shared_item = project(shared_context, source="topics")[0]
