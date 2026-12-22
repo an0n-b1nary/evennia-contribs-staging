@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.8.8] - 2026-12-21
+
+- Fix `+scene` in a room with no running scene listing view-private and archived scenes to anyone there. It now lists the newest scenes you can read, still filling the list from older ones.
+
+- In-game scene readers (`+scene/info`, `+scene/desc <number>`, `+log`, the `+log` recent list, `+log/edit`, `/history`, `/diff`) use the website's visibility rule: unknown privacy tiers fail closed, archived scenes are missing for players, and an entry in a scene you can't read is reported as not found. Staff can still open an archived scene in game by number or entry id; lists never show archived scenes.
+
+- A scene's creator can read it unless it is archived, in the game, on the website and through partners that ask `can_view_scene` (Topics, Plots). Added `permissions.visible_scenes`, the queryset form of the rule, and `can_view_scene(..., staff_sees_archived=)`.
+
+- The website's log-entry edit page refuses an author who can no longer read the scene.
+
 - Preserve editor buffers and their save context across reloads and restarts.
 
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.

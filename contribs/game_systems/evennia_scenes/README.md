@@ -178,7 +178,7 @@ dependency is added.
 |---|---|---|
 | `public` | Everyone | Anyone in the room |
 | `pose-private` | Everyone | Only invited characters (`+scene/invite`) |
-| `view-private` | Only invited characters and staff | Only invited characters |
+| `view-private` | Invited characters, the scene's creator and staff | Only invited characters |
 
 `public` and `pose-private` scenes are readable while running and after closing.
 `/scenes/` stays a finished-scene archive; `/scenes/live/` lists public scenes
@@ -188,7 +188,7 @@ JavaScript, use **Refresh latest entries**. OOC remains hidden unless
 `?include_ooc=1`, including during polling and pagination.
 
 Every poll checks the same scene privacy predicate as the initial request.
-Private scenes stay invited-and-staff only, archived scenes return 404, and
+Private scenes stay readable only by invited characters, their creator and staff, archived scenes return 404, and
 unknown privacy tiers fail closed. Public scenes can be spectated anonymously;
 posing still requires the existing in-game permissions. No separate publish
 step is needed. The authenticated REST API defaults its list to closed scenes,
@@ -205,6 +205,20 @@ tier list:
 Scene.objects.filter(privacy__in=Scene.WEB_READABLE_PRIVACY)  # querysets
 Scene.is_web_readable(scene.privacy)  # single scene
 ```
+
+Those answer for an anonymous visitor. For a particular viewer, who may be
+invited, the scene's creator or staff, use the per-viewer forms of the same
+rule:
+
+```python
+from evennia_scenes.permissions import can_view_scene, visible_scenes
+
+can_view_scene(scene, character_id, staff=is_staff)  # one scene, one viewer
+visible_scenes(character_id, staff=is_staff)  # queryset that viewer may read
+```
+
+Both treat archived scenes as unreadable. `visible_scenes` returns a queryset
+you can chain `.filter()` and ordering onto.
 
 Stated as membership rather than "not view-private" on purpose: if you
 subclass or extend the tiers, a tier you have not classified stays private
@@ -228,7 +242,7 @@ as a database PK.
 
 | Switch | Description |
 |---|---|
-| (none) | Show current room's active scene, or list recent scenes |
+| (none) | Show current room's active scene, or list recent scenes you can read |
 | `/open [<title>]` | Open a new scene in this room |
 | `/close` | Pause the active scene |
 | `/resume [<scene_number>]` | Resume a closed scene |
@@ -244,7 +258,7 @@ as a database PK.
 
 | Invocation | Description |
 |---|---|
-| `+log` | List your recent scenes |
+| `+log` | List your recent scenes (ones you can read) |
 | `+log <scene_number>` | View a scene's log entries |
 | `+log <scene_number>=<page>` | View a specific page |
 | `+log/edit <entry_id>` | Edit a log entry (your own, or staff) |
@@ -253,6 +267,17 @@ as a database PK.
 | `+log/diff <entry_id>=<ver>` | View diff against a version |
 | `+log/ic <scene_number>` | Show only IC entries (pose/emit/say) |
 | `+log/ooc <scene_number>` | Show only OOC entries |
+
+### In-game readers
+
+`+scene`'s recent list, `+scene/info`, `+scene/desc <number>`, `+log` (every
+form, including its recent list), `+log/edit`, `/history` and `/diff` use the
+same visibility rule as the website (`permissions.can_view_scene`). Lists never
+include archived scenes, even for staff. Staff can still open an archived scene
+in game by number or entry id; for players it reads as missing. An entry id in
+a scene you can't read gets the same "not found" message as one that doesn't
+exist. Bare `+scene` still shows the room's running scene to anyone in the
+room, since its title is announced there.
 
 ---
 

@@ -21,7 +21,7 @@ Use scene and log commands so edits keep their history. Preserve scene numbers, 
 
 ## Privacy
 
-Pose-private scenes have publicly readable logs; view-private scenes restrict reading and posing to invited characters and staff. Staff can read private logs to support or moderate play. Keep that access within staff, and agree a privacy change with the participants before publishing their scene.
+Pose-private scenes have publicly readable logs; view-private scenes restrict reading and posing to invited characters and staff, and the scene's creator can always read it too. Staff can read private logs to support or moderate play. Archived scenes never appear in `+scene` or `+log` lists or on the website, staff included. In the game, staff can still open one by number with `+scene/info` and `+log`, and an entry's history and diff by entry id. Keep that access within staff, and agree a privacy change with the participants before publishing their scene.
 
 ## Review jobs
 
