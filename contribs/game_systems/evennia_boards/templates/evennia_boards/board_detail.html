@@ -15,7 +15,8 @@
   </ol>
 </nav>
 
-<div class="mb-3">
+<div class="evennia-boards-page-header mb-3">
+  <div class="evennia-boards-page-header-main">
   <h1 class="evennia-boards-heading">{{ board.name }}</h1>
   <p>
     {% if board.board_type == "ic" %}<span class="badge badge-info">IC</span>{% else %}<span class="badge badge-secondary">OOC</span>{% endif %}
@@ -23,6 +24,9 @@
     {% if show_unread and unread_count %}<span class="badge badge-primary">{{ unread_count }} unread</span>{% endif %}
   </p>
   {% if board.description %}<p class="text-muted">{{ board.description }}</p>{% endif %}
+  </div>
+  {% if can_post or can_mark_read %}
+  <div class="evennia-boards-page-header-actions">
   {% if can_post and not post_is_staff_action or can_mark_read %}
   <div class="evennia-boards-actions" role="group" aria-label="Player actions">
     {% if can_post and not post_is_staff_action %}
@@ -39,6 +43,8 @@
   <div class="evennia-boards-actions" role="group" aria-label="Staff actions">
     <span class="text-muted small">Staff:</span>
     <a href="{% url 'evennia_boards:post-create' board.pk %}" class="btn btn-sm btn-outline-warning">New Post</a>
+  </div>
+  {% endif %}
   </div>
   {% endif %}
 </div>
@@ -66,7 +72,7 @@
     {% for post in posts %}
     <tr role="row">
       <td role="cell"><span class="evennia-boards-cell-label" aria-hidden="true">#</span>{{ post.post_number }}</td>
-      <td role="cell"><span class="evennia-boards-cell-label" aria-hidden="true">Title</span>{% if post.parent_post and post.parent_post.is_suppressed %}<span class="text-muted">{{ post.parent_post_label }}</span> {% elif post.parent_post %}<span class="text-muted">Re: #{{ post.parent_post.post_number }}</span> {% endif %}<a href="{% url 'evennia_boards:post-detail' board.pk post.pk %}">{{ post.title }}</a>{% if post.pk in unread_ids %} <span class="badge badge-primary">Unread</span>{% endif %}</td>
+      <td role="cell"><span class="evennia-boards-cell-label" aria-hidden="true">Title</span>{% if post.parent_post and post.parent_post.is_suppressed %}<span class="text-muted">{{ post.parent_post_label }}</span> {% elif post.parent_post %}<span class="text-muted">Re: #{{ post.parent_post.post_number }}</span> {% endif %}<a href="{% url 'evennia_boards:post-detail' board.pk post.pk %}">{{ post.title }}{% if post.pk in unread_ids %} <span class="badge badge-primary">Unread</span>{% endif %}</a></td>
       {% if post.is_placeholder %}
       <td role="cell" class="evennia-boards-cell-empty"></td>
       {% else %}

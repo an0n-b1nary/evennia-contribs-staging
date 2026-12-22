@@ -3,7 +3,17 @@
    retheme them and nothing has to be defined. */
 .evennia-boards-table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .evennia-boards-table-scroll:focus-visible { outline: 2px solid var(--evennia-color-accent, #4a90d9); outline-offset: 2px; }
-.evennia-boards-actions { display: flex; flex-wrap: wrap; }
+/* Page header: actions sit to the right of the heading, and under it below 640px. */
+.evennia-boards-page-header { display: flex; align-items: flex-start; justify-content: space-between; }
+.evennia-boards-page-header-main { flex: 1 1 auto; min-width: 0; }
+.evennia-boards-page-header-actions { flex: 0 1 auto; margin-left: 1rem; }
+.evennia-boards-page-header-actions .evennia-boards-actions { justify-content: flex-end; }
+@media (max-width: 640px) {
+  .evennia-boards-page-header { flex-direction: column; }
+  .evennia-boards-page-header-actions { margin-left: 0; }
+  .evennia-boards-page-header-actions .evennia-boards-actions { justify-content: flex-start; }
+}
+.evennia-boards-actions { display: flex; flex-wrap: wrap; align-items: center; }
 .evennia-boards-actions > * { margin-right: .5rem; margin-bottom: .5rem; }
 .evennia-boards-empty { color: var(--evennia-color-muted, #6c757d); font-style: italic; }
 .evennia-boards-heading,

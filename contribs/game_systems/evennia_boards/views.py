@@ -52,7 +52,14 @@ from evennia_boards.presentation import (
     web_policy,
 )
 
-LOGIN_URL = "/accounts/login/"
+
+def _records_reads(request):
+    """True when rendering this request should write read state.
+
+    Only a logged-in GET does. A HEAD gets the same headers with no body, so
+    the visitor saw nothing and nothing is marked read.
+    """
+    return request.method == "GET" and getattr(request.user, "is_authenticated", False)
 
 
 def _post_url(post):
@@ -74,7 +81,7 @@ class BoardListView(ListView):
         response = super().render_to_response(context, **response_kwargs)
         response["Cache-Control"] = "private, no-store"
         account = self.request.user
-        if getattr(account, "is_authenticated", False):
+        if _records_reads(self.request):
             ids = tuple(getattr(self, "_placeholder_ids", ()))
             response.add_post_render_callback(
                 lambda rendered: commit_rendered_state(account, placeholder_ids=ids)
@@ -137,7 +144,7 @@ class BoardDetailView(DetailView):
         response = super().render_to_response(context, **response_kwargs)
         response["Cache-Control"] = "private, no-store"
         account = self.request.user
-        if getattr(account, "is_authenticated", False):
+        if _records_reads(self.request):
             ids = tuple(getattr(self, "_placeholder_ids", ()))
             # Listing a board marks nothing read but the placeholders it shows.
             response.add_post_render_callback(
@@ -255,7 +262,7 @@ class PostDetailView(TemplateView):
     def render_to_response(self, context, **response_kwargs):
         response = super().render_to_response(context, **response_kwargs)
         response["Cache-Control"] = "private, no-store"
-        if getattr(self.request.user, "is_authenticated", False):
+        if _records_reads(self.request):
             policy, thread = self._policy, self._thread
             response.add_post_render_callback(lambda rendered: policy.commit_thread(thread))
         return response
@@ -276,7 +283,8 @@ class BoardMarkReadView(View):
         board = get_object_or_404(Board, pk=pk)
         board_url = reverse("evennia_boards:board-detail", kwargs={"pk": board.pk})
         if not getattr(request.user, "is_authenticated", False):
-            return redirect_to_login(board_url, login_url=LOGIN_URL)
+            # The host's settings.LOGIN_URL, which returns here after login.
+            return redirect_to_login(board_url)
         catch_up(request.user, [board.pk])
         messages.success(request, f"Marked {board.name} read.", fail_silently=True)
         return HttpResponseRedirect(board_url)

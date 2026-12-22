@@ -765,7 +765,7 @@ class TestCountsAgree(ReadingFixture, EvenniaCommandTest):
         html = board_page.rendered_content
         self.assertIn('<span class="badge badge-primary">2 unread</span>', html)
         badged = re.findall(
-            r'/posts/(\d+)/">[^<]*</a> <span class="badge badge-primary">Unread', html
+            r'/posts/(\d+)/">[^<]* <span class="badge badge-primary">Unread</span></a>', html
         )
         self.assertEqual([int(pk) for pk in badged], [posts[3].pk, posts[9].pk])
         self.assertIn(PLACEHOLDER, html)

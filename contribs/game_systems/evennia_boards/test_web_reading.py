@@ -13,16 +13,20 @@ Links ``ignore_mode_requested`` receiver.
 """
 
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
+from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
 from django.contrib.messages import get_messages
 from django.contrib.messages.storage.fallback import FallbackStorage
 from django.http import Http404
 from django.middleware.csrf import CsrfViewMiddleware
+from django.shortcuts import resolve_url
 from django.test import override_settings
 from django.urls import resolve, reverse
+from django.utils import timezone
 from evennia.utils.test_resources import EvenniaCommandTest
 
 from evennia_boards import presentation
@@ -102,17 +106,26 @@ class WebReadingFixture(ReadingFixture):
         )
 
     def unread_badge_on(self, post, html):
-        """True when the row or reply linking ``post`` carries an Unread badge."""
-        pattern = (
-            re.escape(f'href="{self.url(post)}">')
-            + r"[^<]*</a>[^<]*"
-            + (
-                r'(<span class="text-muted">[^<]*</span> )?'
-                r'(<span class="text-muted">\([^<]*\)</span>)?\s*'
-                r'<span class="badge badge-primary">Unread</span>'
-            )
+        """True when the link to ``post`` carries an Unread badge.
+
+        The badge sits inside the link, so its accessible name says "Unread"
+        (#372).
+        """
+        pattern = re.escape(f'href="{self.url(post)}">') + (
+            r'[^<]* <span class="badge badge-primary">Unread</span></a>'
         )
         return re.search(pattern, html) is not None
+
+    def head(self, view, **kwargs):
+        """Send a logged-in HEAD and finish its response, post-render callbacks included."""
+        response = view.as_view()(self.web_request(self.account, method="head"), **kwargs)
+        response.render()
+        self.assertEqual(response.status_code, 200)
+
+    def page_header(self, html):
+        """The page header's markup: the heading column, then the actions column."""
+        match = re.search(r'<div class="evennia-boards-page-header mb-3">(.*?)\n</div>', html, re.S)
+        return match.group(1)
 
     def next_unread(self, html):
         match = re.search(r'Next unread on this board: <a href="([^"]+)">', html)
@@ -259,6 +272,42 @@ class TestBoardPage(WebReadingFixture, EvenniaCommandTest):
         self.assertIn("Mark board read", player)
         self.assertIsNone(self.actions(html, "Staff actions"))
         self.assertIn('<span class="badge badge-secondary">OOC</span>', html)
+
+    def test_actions_sit_right_of_the_heading_on_desktop_and_under_it_below_640px(self):
+        (post,) = self.posts(1)
+        for html in (self.board_page(), self.post_page(post)):
+            header = self.page_header(html)
+            order = [
+                header.index('<div class="evennia-boards-page-header-main">'),
+                header.index("<h1"),
+                header.index('<div class="evennia-boards-page-header-actions">'),
+                header.index('aria-label="Player actions"'),
+            ]
+            self.assertEqual(order, sorted(order))
+        css = (
+            Path(presentation.__file__).parent / "static/evennia_boards/css/evennia_boards.css"
+        ).read_text()
+        self.assertIn(
+            ".evennia-boards-page-header { display: flex; align-items: flex-start; "
+            "justify-content: space-between; }",
+            css,
+        )
+        blocks = re.findall(r"@media \(max-width: 640px\) \{(.*?)\n\}", css, re.S)
+        mobile = next(block for block in blocks if "evennia-boards-page-header" in block)
+        self.assertIn(".evennia-boards-page-header { flex-direction: column; }", mobile)
+
+    def test_actions_column_is_left_out_when_there_are_no_actions(self):
+        (post,) = self.posts(1)
+        for html in (self.board_page(user=None), self.post_page(post, user=None)):
+            self.assertIn("evennia-boards-page-header-main", html)
+            self.assertNotIn("evennia-boards-page-header-actions", html)
+
+    def test_head_request_reads_nothing(self):
+        placeholder = self.post("SECRET PLACEHOLDER", author=self.placeholder_author)
+        self.head(BoardDetailView, pk=self.general.pk)
+        self.assertNotIn(placeholder.pk, self.receipts())
+        self.board_page()
+        self.assertEqual(self.receipts()[placeholder.pk], "ignored")
 
     def test_empty_state_names_new_post_and_command_and_read_only_says_staff_only(self):
         self.assertIn(
@@ -522,6 +571,22 @@ class TestPostPage(WebReadingFixture, EvenniaCommandTest):
         self.assertEqual(self.next_unread(html), self.url(second))
         self.assertEqual(self.receipts(self.account2), {})
 
+    def test_head_request_opens_nothing(self):
+        root = self.post("Root")
+        placeholder = self.post("SECRET PLACEHOLDER", author=self.placeholder_author, parent=root)
+        self.head(PostDetailView, pk=root.board_id, post_id=root.pk)
+        self.assertEqual(self.receipts(), {})
+        self.post_page(root)
+        self.assertEqual(self.receipts(), {root.pk: "opened", placeholder.pk: "ignored"})
+
+    def test_date_is_utc_whatever_the_active_timezone(self):
+        root = self.post("Root")
+        Post.objects.filter(pk=root.pk).update(created_at=datetime(2026, 1, 2, 12, 0, tzinfo=UTC))
+        with timezone.override("America/Los_Angeles"):
+            html = self.post_page(root)
+        self.assertIn("2026-01-02 12:00 UTC", html)
+        self.assertNotIn("04:00", html)
+
     def test_breadcrumb_is_the_one_way_back(self):
         (post,) = self.posts(1)
         html = self.post_page(post)
@@ -617,7 +682,9 @@ class TestMarkBoardRead(WebReadingFixture, EvenniaCommandTest):
         _request, response = self.mark_read(user=None)
         self.assertEqual(response.status_code, 302)
         board_url = reverse("evennia_boards:board-detail", args=[self.general.pk])
-        self.assertEqual(response["Location"], f"/accounts/login/?next={board_url}")
+        login_url = resolve_url(settings.LOGIN_URL)
+        self.assertEqual(login_url, "/auth/login/")
+        self.assertEqual(response["Location"], f"{login_url}?next={board_url}")
         self.assertFalse(BoardReadMark.objects.exists())
 
     def test_unknown_board_is_404(self):
@@ -879,11 +946,21 @@ class TestBoardIndex(WebReadingFixture, EvenniaCommandTest):
         self.posts(2)
         html = self.index()
         self.assertIn('<span class="badge badge-primary">2 unread</span>', html)
+        # The board link's accessible name carries the count (#372).
+        self.assertIn('>General<span class="sr-only">, 2 unread</span></a>', html)
         catch_up(self.account, [self.general.pk])
         html = self.index()
+        self.assertIn(">General</a>", html)
         self.assertNotIn("unread</span>", html)
         self.assertNotIn(">Read<", html)
         self.assertNotIn("unread", self.index(user=None).lower())
+
+    def test_head_request_reads_nothing(self):
+        placeholder = self.post("SECRET PLACEHOLDER", author=self.placeholder_author)
+        self.head(BoardListView)
+        self.assertNotIn(placeholder.pk, self.receipts())
+        self.index()
+        self.assertEqual(self.receipts()[placeholder.pk], "ignored")
 
     def test_stacked_mobile_markup_keeps_headers_and_labels_every_shown_cell(self):
         Board.objects.create(name="Empty", order=2)
