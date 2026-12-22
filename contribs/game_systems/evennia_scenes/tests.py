@@ -2057,6 +2057,26 @@ class TestInGameSceneReaders(EvenniaTest):
         self.assertIn("Switched Scene", output)  # staff
         self.assertNotIn("Archived Scene", output)  # lists never show archived, staff included
 
+    def test_recent_log_list_keeps_private_scenes_the_caller_can_read(self):
+        invited = _scene(
+            self.room1, self.char1, "Invited Scene", privacy=Scene.Privacy.VIEW_PRIVATE, age_days=2
+        )
+        own = _scene(
+            self.room1, self.char2, "Own Scene", privacy=Scene.Privacy.VIEW_PRIVATE, age_days=1
+        )
+        uninvited = _scene(
+            self.room1, self.char1, "Uninvited Scene", privacy=Scene.Privacy.VIEW_PRIVATE
+        )
+        for scene in (invited, own, uninvited):
+            _add_participant(scene, self.char2)
+        SceneParticipant.objects.filter(scene=invited, character=self.char2).update(is_invited=True)
+        msgs = _capture(self.char2)
+        _log_cmd(self.char2)
+        output = "\n".join(str(m) for m in msgs)
+        self.assertIn("Invited Scene", output)  # invited, not creator
+        self.assertIn("Own Scene", output)  # creator, participant row not invited
+        self.assertNotIn("Uninvited Scene", output)  # participant, neither invited nor creator
+
     def test_info_without_number_checks_the_running_scene(self):
         scene = _scene(
             self.room1,

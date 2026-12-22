@@ -69,7 +69,8 @@ or access fails. A manual reload works without JavaScript. Keep private
 responses out of shared caches.
 
 Retain the existing fail-closed privacy predicate: public and pose-private tiers
-are readable; other tiers require the existing invitation or staff policy.
+are readable; other tiers are readable only by invited characters, the scene's
+creator and staff (`permissions.can_view_scene`).
 Unknown tiers and archived scenes must stay protected. The authenticated API
 keeps its archive default and permits explicit live status filtering and live
 detail/log retrieval only for its existing readable privacy tiers.
