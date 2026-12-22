@@ -2057,6 +2057,26 @@ class TestInGameSceneReaders(EvenniaTest):
         self.assertIn("Switched Scene", output)  # staff
         self.assertNotIn("Archived Scene", output)  # lists never show archived, staff included
 
+    def test_info_without_number_checks_the_running_scene(self):
+        scene = _scene(
+            self.room1,
+            self.char1,
+            "Live Secret",
+            privacy=Scene.Privacy.VIEW_PRIVATE,
+            status=Scene.Status.OPEN,
+        )
+        self.room1.active_scene_id = scene.pk
+        msgs = _capture(self.char2)
+        _scene_cmd(self.char2, ["info"])
+        self.assertEqual(msgs, ["That scene is private."])
+        msgs = _capture(self.char2)
+        _log_cmd(self.char2, ["ic"])
+        self.assertEqual(msgs, ["That scene is private."])
+        Scene.all_objects.filter(pk=scene.pk).update(creator=self.char2)
+        msgs = _capture(self.char2)
+        _scene_cmd(self.char2, ["info"])
+        self.assertTrue(any(f"Scene #{scene.scene_number}:" in str(m) for m in msgs))
+
     def test_desc_by_number_refuses_archived_for_creator(self):
         scene = _scene(self.room1, self.char2, "Old Archive", archived=True)
         n = scene.scene_number
@@ -2127,15 +2147,20 @@ class TestLogEntryReadersFollowSceneVisibility(EvenniaTest):
         self.assertIsNotNone(self.char2.attributes.get("links_editing_context"))
 
     def test_staff_reads_history_and_diff_of_archived_scene_entries(self):
+        self._invite_char2()  # so only the archive, not privacy, can refuse char2
         self.scene.archive()
         self.assertTrue(any("v1" in str(m) for m in self._history(self.char1)))
         self.assertTrue(any("Old text" in str(m) for m in self._diff(self.char1)))
         msgs = _capture(self.char1)
         _log_cmd(self.char1, ["edit"], self.entry_id)
         self.assertEqual(msgs, ["Cannot edit entries in an archived scene."])
-        self.assertEqual(
-            self._history(self.char2), [f"No log entry found with ID #{self.entry_id}."]
-        )
+        missing = [f"No log entry found with ID #{self.entry_id}."]
+        self.assertEqual(self._history(self.char2), missing)
+        self.assertEqual(self._diff(self.char2), missing)
+        msgs = _capture(self.char2)
+        _log_cmd(self.char2, ["edit"], self.entry_id)
+        self.assertEqual(msgs, missing)
+        self.assertIsNone(self.char2.attributes.get("links_editing_context"))
 
     def test_creator_reads_history_in_own_private_scene(self):
         Scene.all_objects.filter(pk=self.scene.pk).update(creator=self.char2)

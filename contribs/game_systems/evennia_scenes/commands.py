@@ -146,7 +146,7 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
     Manage scenes in the current room.
 
     Usage:
-        +scene                              - View current scene or list recent scenes you can read
+        +scene                              - View current scene or list recent
         +scene/open [<title>]               - Open a new scene in this room
         +scene/close                        - Close (pause) the active scene
         +scene/resume [<scene_number>]      - Resume a closed scene
@@ -169,6 +169,8 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
     Scenes represent active RP sessions. Closed public and pose-private scenes
     appear automatically on the web log browser — no separate publish step is
     needed. Scenes can be paused (closed) and resumed multiple times.
+
+    The recent list, +scene/info and +log only show scenes you can read.
     """
 
     switch_options = (

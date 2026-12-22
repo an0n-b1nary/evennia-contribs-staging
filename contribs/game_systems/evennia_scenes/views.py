@@ -297,7 +297,7 @@ class LogEntryEditView(ScenesAuthoringMixin, FormView):
     def check_permission(self, character_id, target):
         if target.scene.is_archived:
             raise PermissionDenied("Cannot edit entries in an archived scene.")
-        if not _can_view_scene(target.scene, self.request):
+        if not can_view_scene(target.scene, character_id, staff=is_staff_user(self.request)):
             raise PermissionDenied("This scene is private.")
         if target.author_id != character_id and not is_staff_user(self.request):
             raise PermissionDenied("You can only edit your own log entries.")

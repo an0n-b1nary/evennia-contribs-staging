@@ -188,8 +188,9 @@ JavaScript, use **Refresh latest entries**. OOC remains hidden unless
 `?include_ooc=1`, including during polling and pagination.
 
 Every poll checks the same scene privacy predicate as the initial request.
-Private scenes stay readable only by invited characters, their creator and staff, archived scenes return 404, and
-unknown privacy tiers fail closed. Public scenes can be spectated anonymously;
+Private scenes stay readable only by invited characters, their creator and
+staff; archived scenes return 404; and unknown privacy tiers fail closed.
+Public scenes can be spectated anonymously;
 posing still requires the existing in-game permissions. No separate publish
 step is needed. The authenticated REST API defaults its list to closed scenes,
 accepts `?status=open` / `?status=active`, and serves live detail/log routes
