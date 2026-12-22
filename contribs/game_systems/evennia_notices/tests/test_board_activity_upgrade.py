@@ -300,7 +300,8 @@ class BoardActivityBackfillTests(EvenniaTestMixin, TransactionTestCase):
         )
         self.assertEqual(visible_events[0].payload["claim"], topic_delivery.item_receipt_id)
         self.assertIn(primary_post.title, visible[0].text)
-        self.assertEqual(visible[0].actions[0].route_args, (board.pk, primary_post.pk))
+        [(_, command, _)] = visible[0].actions
+        self.assertEqual(command, f"+bb {board.name}/{primary_post.post_number}")
         self.assertFalse(project(NoticeContext(appended, self.char1), source="topics"))
         self.assertFalse(project(NoticeContext(suppressed, self.char1), source="topics"))
         self.assertFalse(project(NoticeContext(plot_winner, self.char1), source="topics"))

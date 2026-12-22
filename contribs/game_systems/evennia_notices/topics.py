@@ -1901,11 +1901,7 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=(), _reconciled=False):
                 continue
             character_id, outbox, _selected_path, selected_witness, _ = candidates[0]
             topic_mode = effective_mode(account, "topics")
-            board_mode = (
-                activity.delivery_mode
-                if activity.current_source == "boards" and activity.current_delivery_id
-                else effective_mode(account, "boards")
-            )
+            board_mode = effective_mode(account, "boards")
             board_active = (
                 activity.current_source == "boards"
                 and activity.current_delivery_id is not None
@@ -2116,7 +2112,14 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=(), _reconciled=False):
 
         for outbox_id in sorted(native_info.keys() | occurrence_grants.keys()):
             info = native_info.get(outbox_id, {"row": None, "plot_receipt_id": None})
-            if not occurrence_grants.get(outbox_id) and info["plot_receipt_id"] is None:
+            # A completed negative native decision is durable too. In
+            # particular, do not leave a managed-pending Plot row available
+            # for standalone retry after its Topic work has been consumed.
+            if (
+                not occurrence_grants.get(outbox_id)
+                and info["plot_receipt_id"] is None
+                and (info["row"] is None or outbox_id in deferred_outboxes)
+            ):
                 continue
             outbox = outboxes[outbox_id]
             owner = owners[("character", outbox.recipient.character_id)]

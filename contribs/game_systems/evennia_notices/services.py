@@ -1355,7 +1355,13 @@ def maintain(now=None):
     cutoff = now - timedelta(days=getattr(settings, "NOTICES_RETENTION_DAYS", 30))
     removed = compacted = 0
     board_activity_ready = storage_ready()
-    from .board_activity import account_ids_for_recipient, account_recipient_identities
+    from .board_activity import (
+        account_ids_for_recipient,
+        account_recipient_identities,
+        reconcile_legacy_account,
+        verify_account_recipient_locks,
+    )
+    from .models import TopicItemReceipt
 
     recipient_identities = list(Recipient.objects.values_list("account_id", "character_id"))
     recipient_identities.sort(
@@ -1373,8 +1379,10 @@ def maintain(now=None):
             account_ids = account_ids_for_recipient(
                 Recipient.objects.get(**{f"{owner_identity[0]}_id": owner_identity[1]})
             )
-            for lock_account_id in sorted(account_ids):
-                _lock_account(lock_account_id)
+            locked_accounts = {
+                lock_account_id: _lock_account(lock_account_id)
+                for lock_account_id in sorted(account_ids)
+            }
             if (
                 account_ids_for_recipient(
                     Recipient.objects.get(**{f"{owner_identity[0]}_id": owner_identity[1]})
@@ -1404,6 +1412,33 @@ def maintain(now=None):
             ):
                 raise RetryRouting
             owner = Recipient.objects.get(**{f"{owner_identity[0]}_id": owner_identity[1]})
+            if board_activity_ready and (
+                owner.receipts.filter(
+                    source="boards",
+                    disposition="retained",
+                    stored_event__isnull=False,
+                ).exists()
+                or BoardPostDelivery.objects.filter(
+                    recipient=owner,
+                    receipt__stored_event__isnull=False,
+                ).exists()
+                or TopicItemReceipt.objects.filter(
+                    recipient=owner,
+                    subject__startswith="evennia_boards.post:",
+                    delivery__stored_event__isnull=False,
+                ).exists()
+            ):
+                # Restore exact shared-read clocks before interpreting an
+                # active, already-read Board event as invalid. The account
+                # and complete persisted owner set are already locked.
+                for account in locked_accounts.values():
+                    verify_account_recipient_locks(
+                        account, present_identities, extra_identities={owner_identity}
+                    )
+                    reconcile_legacy_account(
+                        account,
+                        locked_identities=present_identities,
+                    )
             context = NoticeContext(
                 AccountDB.objects.get(pk=account_id) if account_id else None,
                 ObjectDB.objects.get(pk=character_id) if character_id else None,

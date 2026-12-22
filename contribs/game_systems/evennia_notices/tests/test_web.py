@@ -49,7 +49,8 @@ class WebTests(EvenniaTest):
             response.render()
             self.assertContains(response, "My Notices")
         self.assertContains(views.inbox(self.request()).render(), "No notices")
-        self.assertContains(views.inbox(self.request()).render(), "0 unread")
+        self.assertNotContains(views.inbox(self.request()).render(), "0 unread")
+        self.assertNotContains(views.inbox(self.request()).render(), "0 pending")
 
     def test_unread_count_and_status_badge_have_accessible_notice_name(self):
         route(
@@ -66,12 +67,33 @@ class WebTests(EvenniaTest):
         response = views.inbox(self.request()).render()
 
         self.assertContains(response, "1 unread")
-        self.assertContains(response, "0 pending")
+        self.assertNotContains(response, "0 pending")
         self.assertContains(
             response,
             'aria-label="Test source: Unread: A board post was added"',
         )
         self.assertContains(response, '<span class="badge badge-primary">Unread</span>')
+
+    def test_pending_only_inbox_has_no_routine_unread_badge(self):
+        route(
+            self.account,
+            source="test",
+            event=NoticeEvent(
+                "web-pending-decision",
+                timezone.now(),
+                payload={"text": "Decide whether to accept"},
+                action_kind="waitlist_offer",
+            ),
+            context=NoticeContext(self.account),
+        )
+
+        response = views.inbox(self.request()).render()
+
+        self.assertContains(response, "1 pending")
+        self.assertContains(response, "Decide whether to accept")
+        self.assertContains(response, "No notices")
+        self.assertNotContains(response, "1 unread")
+        self.assertNotContains(response, "0 unread")
 
     def test_populated_list_detail_escape_and_get_does_not_read(self):
         route(

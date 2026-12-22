@@ -113,6 +113,42 @@ class BoardsActivityTests(EvenniaTest):
             commit_rendered_state(self.account, opened_ids={post.pk})
             self.assertFalse(self.alerts())
 
+    def test_maintenance_restores_read_history_before_retention_expiry(self):
+        from evennia_notices.models import BoardPostActivity, BoardPostDelivery, DeliveryReceipt
+        from evennia_notices.services import maintain
+
+        post = self.post(author=self.char2)
+        delivery = BoardPostDelivery.objects.get(
+            activity__account=self.account,
+            activity__post_id=post.pk,
+            source="boards",
+        )
+        receipt_id = delivery.receipt_id
+        event_id = delivery.receipt.stored_event_id
+        # A prior Notices wheel does not receive the Board read-resolution hook.
+        with patch("evennia_boards.presentation._resolve_notice_activity", return_value=0):
+            commit_rendered_state(self.account, opened_ids={post.pk})
+        self.assertTrue(PostReadReceipt.objects.filter(account=self.account, post=post).exists())
+        receipt = DeliveryReceipt.objects.get(pk=receipt_id)
+        self.assertIsNone(receipt.stored_event.read_at)
+
+        maintain()
+
+        delivery.refresh_from_db()
+        receipt.refresh_from_db()
+        self.assertEqual(receipt.stored_event_id, event_id)
+        self.assertEqual(delivery.state, BoardPostDelivery.State.RESOLVED)
+        self.assertEqual(delivery.activity.state, BoardPostActivity.State.RESOLVED)
+        self.assertIsNotNone(receipt.stored_event.read_at)
+        self.assertFalse(self.alerts())
+        [history] = self.alerts_for_history()
+        self.assertEqual(history.events[0].event_id, receipt.event_id)
+        self.assertFalse(history.unread)
+        maintain(timezone.now() + timedelta(days=60))
+        receipt.refresh_from_db()
+        self.assertIsNone(receipt.stored_event_id)
+        self.assertFalse(self.alerts_for_history())
+
     @override_settings(
         LINKS_NOTICE_SOURCES={**SOURCE, "topics": "evennia_notices.topics.TopicsSource"}
     )

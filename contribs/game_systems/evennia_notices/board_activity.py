@@ -448,16 +448,30 @@ def transfer_delivery(delivery, *, now=None, using="default"):
     delivery.save(using=using, update_fields=("state", "transferred_at"))
 
 
-def _transfer_topic_delivery(activity, *, using, now, exclude_ids=()):
+def _withdraw_native_topics_grant(delivery, *, using):
+    """Keep the original native receipt and withdraw only this account's winner."""
+    if delivery.occurrence_id is None:
+        return
+    occurrence = delivery.occurrence
+    grants = dict(occurrence.grants or {})
+    account_key = str(delivery.account_id)
+    if grants.get(account_key) == "topics":
+        grants[account_key] = "boards"
+        occurrence.grants = grants
+        occurrence.save(using=using, update_fields=("grants",))
+
+
+def _transfer_topic_delivery(activity, *, using, now):
     """Hide only this account's pending Topic grant after a Board transfer."""
     grants = list(
         BoardPostDelivery.objects.using(using)
         .filter(activity=activity, source="topics", state=BoardPostDelivery.State.ACTIVE)
-        .exclude(pk__in=set(exclude_ids))
+        .select_related("occurrence")
         .order_by("pk")
     )
     for grant in grants:
         transfer_delivery(grant, now=now, using=using)
+        _withdraw_native_topics_grant(grant, using=using)
 
 
 def route_board_post(account, subscription, post, event, *, fresh=False, using="default"):
@@ -518,11 +532,7 @@ def route_board_post(account, subscription, post, event, *, fresh=False, using="
         )
         return RouteResult("settled")
 
-    mode = (
-        activity.delivery_mode
-        if activity.current_source == "boards" and activity.current_delivery_id
-        else preferred_mode
-    )
+    mode = preferred_mode
     topic_candidates = list(
         activity.topic_candidates.filter(
             Q(settled_at__isnull=True)
@@ -1310,6 +1320,12 @@ def reconcile_legacy_account(
             if loser.hint_attempted_at is not None:
                 continue
             transfer_delivery(loser, now=now, using=using)
+            if winner.source == "boards" and loser.source == "topics":
+                _withdraw_native_topics_grant(loser, using=using)
+        if winner.source == "boards":
+            for grant in deliveries:
+                if grant.source == "topics" and grant.state == BoardPostDelivery.State.TRANSFERRED:
+                    _withdraw_native_topics_grant(grant, using=using)
         activity.current_source = winner.source
         activity.current_delivery = winner
         activity.delivery_mode = "immediate" if rank(winner)[0] else "summary"

@@ -96,6 +96,7 @@ class NoticeRunnerTests(unittest.TestCase):
                 "test_consumed_board_off_marker_does_not_block_late_topic_in_frozen_gap",
                 "test_native_plot_winner_does_not_suppress_independent_board_post_alert",
                 "test_topics_winner_transfers_an_unattempted_board_summary_for_linked_post",
+                "test_late_topic_uses_current_boards_preference_for_quiet_winner",
                 "test_read_before_whole_plot_link_does_not_create_topic_receipt_or_hint",
                 "test_own_board_post_does_not_create_topic_receipt_after_plot_link",
                 "test_attempted_board_hint_is_terminal_when_plot_links_later",
