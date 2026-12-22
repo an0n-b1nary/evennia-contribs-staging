@@ -74,6 +74,36 @@ def _open_scene(room, creator, title="Test Scene"):
     return scene
 
 
+def _scene(
+    room,
+    creator,
+    title,
+    *,
+    privacy=Scene.Privacy.PUBLIC,
+    status=Scene.Status.CLOSED,
+    archived=False,
+    age_days=0,
+):
+    """Create a scene without making it the room's active scene.
+
+    *age_days* backdates ``created_at`` so list order is deterministic, and
+    *archived* is applied with an update so no manager or signal hides it.
+    """
+    scene = Scene.objects.create(
+        title=title,
+        room=room,
+        room_name=room.key if room else "",
+        creator=creator,
+        creator_name=creator.key if creator else "",
+        privacy=privacy,
+        status=status,
+    )
+    Scene.all_objects.filter(pk=scene.pk).update(
+        created_at=timezone.now() - timedelta(days=age_days), is_archived=archived
+    )
+    return Scene.all_objects.get(pk=scene.pk)
+
+
 def _add_participant(scene, character, *, is_active=True):
     participant, _ = SceneParticipant.objects.get_or_create(
         scene=scene,
@@ -1747,3 +1777,467 @@ class TestAuthoringNamesTheActingCharacter(EvenniaTest):
         context = view.get_context_data()
         self.assertEqual(context["acting_character"], self.char2)
         self.assertEqual(context["acting_character"].pk, view.get_character())
+
+
+# ---------------------------------------------------------------------------
+# #274 — one visibility rule for every scene reader
+# ---------------------------------------------------------------------------
+
+
+def _stranger(key, location=None):
+    from evennia.utils.create import create_object
+
+    return create_object("evennia.DefaultCharacter", key=key, location=location)
+
+
+def _capture(character):
+    msgs = []
+    character.msg = lambda m=None, **kw: msgs.append(m or kw.get("text"))
+    return msgs
+
+
+class TestSceneVisibilityRule(EvenniaTest):
+    """permissions.can_view_scene and its queryset form visible_scenes."""
+
+    def test_creator_can_view_own_view_private_scene(self):
+        from evennia_scenes.permissions import can_view_scene
+
+        scene = _scene(self.room1, self.char2, "Mine", privacy=Scene.Privacy.VIEW_PRIVATE)
+        stranger = _stranger("Stranger")
+        self.assertTrue(can_view_scene(scene, self.char2.pk))
+        self.assertFalse(can_view_scene(scene, stranger.pk))
+
+    def test_creatorless_private_scene_stays_closed_to_anonymous(self):
+        from evennia_scenes.permissions import can_view_scene, visible_scenes
+
+        scene = _scene(self.room1, None, "Orphan", privacy=Scene.Privacy.VIEW_PRIVATE)
+        self.assertIsNone(scene.creator_id)
+        self.assertFalse(can_view_scene(scene, None))
+        self.assertNotIn(scene, visible_scenes(None))
+
+    def test_archived_is_closed_to_web_staff_and_open_only_to_in_game_staff(self):
+        from evennia_scenes.permissions import can_view_scene
+
+        scene = _scene(self.room1, self.char2, "Shelved", archived=True)
+        invited = _stranger("Invitee")
+        SceneParticipant.objects.create(
+            scene=scene, character=invited, character_name=invited.key, is_invited=True
+        )
+        self.assertFalse(can_view_scene(scene, self.char1.pk, staff=True))
+        self.assertTrue(can_view_scene(scene, self.char1.pk, staff=True, staff_sees_archived=True))
+        for viewer in (self.char2, invited):
+            self.assertFalse(can_view_scene(scene, viewer.pk, staff_sees_archived=True))
+
+    def test_visible_scenes_agrees_with_can_view_scene(self):
+        from evennia_scenes.permissions import can_view_scene, visible_scenes
+
+        invited = _stranger("Invitee")
+        uninvited = _stranger("Uninvited")
+        stranger = _stranger("Stranger")
+        tiers = [*Scene.Privacy.values, "unlisted"]  # "unlisted": a tier nobody classified
+        for tier in tiers:
+            for archived in (False, True):
+                scene = _scene(
+                    self.room1,
+                    self.char2,
+                    f"{tier} {archived}",
+                    privacy=tier,
+                    archived=archived,
+                )
+                SceneParticipant.objects.create(
+                    scene=scene, character=invited, character_name=invited.key, is_invited=True
+                )
+                SceneParticipant.objects.create(
+                    scene=scene, character=uninvited, character_name=uninvited.key
+                )
+        viewers = [
+            (None, False),
+            (stranger.pk, False),
+            (uninvited.pk, False),
+            (invited.pk, False),
+            (self.char2.pk, False),
+            (self.char1.pk, True),
+        ]
+        every_scene = list(Scene.all_objects.all())
+        for viewer, staff in viewers:
+            with self.subTest(viewer=viewer, staff=staff):
+                queryset = visible_scenes(viewer, staff=staff)
+                expected = {s for s in every_scene if can_view_scene(s, viewer, staff=staff)}
+                self.assertEqual(set(queryset), expected)
+                self.assertEqual(queryset.count(), len(expected))
+                self.assertFalse(any(s.is_archived for s in queryset))
+        # The uninvited participant row must not grant access to a private tier.
+        self.assertEqual(
+            {s.privacy for s in visible_scenes(uninvited.pk)}, set(Scene.WEB_READABLE_PRIVACY)
+        )
+
+
+def _run(command_class, caller, *, switches=(), args="", rhs=None):
+    """Run *command_class* for *caller* as if parsed from ``/switches args[=rhs]``."""
+    cmd = command_class()
+    cmd.caller = caller
+    cmd.switches = list(switches)
+    cmd.args = args if rhs is None else f"{args}={rhs}"
+    cmd.lhs = args
+    cmd.rhs = rhs
+    cmd.raw_string = cmd.args
+    cmd.func()
+
+
+def _scene_cmd(caller, switches=(), args=""):
+    from evennia_scenes.commands import CmdScene
+
+    _run(CmdScene, caller, switches=switches, args=args)
+
+
+def _log_cmd(caller, switches=(), args="", rhs=None):
+    from evennia_scenes.commands import CmdLog
+
+    _run(CmdLog, caller, switches=switches, args=args, rhs=rhs)
+
+
+class TestRoomSceneListVisibility(EvenniaTest):
+    """Bare ``+scene`` in a room with no running scene (the #274 report)."""
+
+    def setUp(self):
+        super().setUp()
+        self.room1.active_scene_id = None
+        for title, age in (("Old A", 3), ("Old B", 4), ("Old C", 5)):
+            _scene(self.room1, self.char1, title, age_days=age)
+        self.secret = _scene(
+            self.room1,
+            self.char1,
+            "Secret Meeting",
+            privacy=Scene.Privacy.VIEW_PRIVATE,
+            age_days=1,
+        )
+        self.shelved = _scene(self.room1, self.char1, "Shelved Scene", archived=True)
+
+    def _listing(self, caller):
+        msgs = _capture(caller)
+        _scene_cmd(caller)
+        return "\n".join(str(m) for m in msgs)
+
+    def _invite(self, character):
+        SceneParticipant.objects.create(
+            scene=self.secret,
+            character=character,
+            character_name=character.key,
+            is_invited=True,
+        )
+
+    def test_uninvited_list_skips_private_and_archived_and_still_shows_three(self):
+        output = self._listing(self.char2)
+        for title in ("Old A", "Old B", "Old C"):
+            self.assertIn(title, output)
+        self.assertNotIn("Secret Meeting", output)
+        self.assertNotIn("Shelved Scene", output)
+
+    def test_invited_participant_sees_private_title(self):
+        self._invite(self.char2)
+        output = self._listing(self.char2)
+        self.assertIn("Secret Meeting", output)
+        self.assertIn("Old A", output)
+        self.assertIn("Old B", output)
+        self.assertNotIn("Old C", output)  # still three rows
+
+    def test_creator_sees_own_private_title(self):
+        Scene.all_objects.filter(pk=self.secret.pk).update(creator=self.char2)
+        self.assertIn("Secret Meeting", self._listing(self.char2))
+
+    def test_staff_sees_private_but_never_archived(self):
+        output = self._listing(self.char1)
+        self.assertIn("Secret Meeting", output)
+        self.assertNotIn("Shelved Scene", output)
+
+    def test_privacy_switch_moves_scene_in_and_out_of_the_list(self):
+        for privacy, shown in (
+            (Scene.Privacy.PUBLIC, True),
+            (Scene.Privacy.VIEW_PRIVATE, False),
+            (Scene.Privacy.POSE_PRIVATE, True),
+        ):
+            with self.subTest(privacy=privacy):
+                Scene.all_objects.filter(pk=self.secret.pk).update(privacy=privacy)
+                output = self._listing(self.char2)
+                self.assertEqual("Secret Meeting" in output, shown)
+
+    def test_closed_scene_listed_archived_not(self):
+        self.assertIn("Old A", self._listing(self.char2))
+        Scene.all_objects.get(title="Old A").archive()
+        self.assertNotIn("Old A", self._listing(self.char2))
+
+    def test_nothing_readable_shows_the_open_hint(self):
+        Scene.all_objects.filter(title__startswith="Old").update(privacy=Scene.Privacy.VIEW_PRIVATE)
+        Scene.all_objects.filter(pk=self.secret.pk).delete()
+        output = self._listing(self.char2)
+        self.assertIn("No active scene in this room.", output)
+        self.assertNotIn("Recent scenes", output)
+
+
+class TestInGameSceneReaders(EvenniaTest):
+    """``+scene/info``, ``+scene/desc <n>``, ``+log <n>`` and the ``+log`` list."""
+
+    def setUp(self):
+        super().setUp()
+        self.room1.active_scene_id = None
+
+    def _private_scene(self, creator):
+        scene = _scene(self.room1, creator, "Hidden Plans", privacy=Scene.Privacy.VIEW_PRIVATE)
+        LogEntry.create_entry(scene=scene, author=creator, content="A whispered pose.")
+        return scene
+
+    def test_uninvited_reader_gets_existing_private_message(self):
+        scene = self._private_scene(self.char1)
+        n = str(scene.scene_number)
+        for run in (
+            lambda: _scene_cmd(self.char2, ["info"], n),
+            lambda: _log_cmd(self.char2, args=n),
+            lambda: _log_cmd(self.char2, ["ic"], n),
+        ):
+            msgs = _capture(self.char2)
+            run()
+            self.assertEqual(msgs, ["That scene is private."])
+
+    def test_creator_reads_own_private_scene(self):
+        scene = self._private_scene(self.char2)
+        n = str(scene.scene_number)
+        msgs = _capture(self.char2)
+        _scene_cmd(self.char2, ["info"], n)
+        self.assertTrue(any(f"Scene #{n}:" in str(m) for m in msgs))
+        msgs = _capture(self.char2)
+        _log_cmd(self.char2, args=n)
+        self.assertTrue(any("A whispered pose." in str(m) for m in msgs))
+
+    def test_unknown_tier_fails_closed_in_game(self):
+        scene = self._private_scene(self.char1)
+        Scene.all_objects.filter(pk=scene.pk).update(privacy="unlisted")
+        n = str(scene.scene_number)
+        msgs = _capture(self.char2)
+        _scene_cmd(self.char2, ["info"], n)
+        _log_cmd(self.char2, args=n)
+        self.assertEqual(msgs, ["That scene is private.", "That scene is private."])
+
+    def test_archived_scene_is_missing_for_players_but_open_to_staff(self):
+        scene = _scene(self.room1, self.char2, "Old Archive", archived=True)
+        LogEntry.create_entry(scene=scene, author=self.char2, content="An archived pose.")
+        n = scene.scene_number
+        msgs = _capture(self.char2)
+        _scene_cmd(self.char2, ["info"], str(n))
+        _log_cmd(self.char2, args=str(n))
+        self.assertEqual(
+            msgs, [f"No scene found with number #{n}.", "No scene found with that number."]
+        )
+        msgs = _capture(self.char1)
+        _scene_cmd(self.char1, ["info"], str(n))
+        _log_cmd(self.char1, args=str(n))
+        output = "\n".join(str(m) for m in msgs)
+        self.assertIn(f"Scene #{n}:", output)
+        self.assertIn("An archived pose.", output)
+
+    def test_recent_log_list_hides_archived_and_unreadable_scenes(self):
+        readable = _scene(self.room1, self.char1, "Readable Scene", age_days=3)
+        switched = _scene(self.room1, self.char1, "Switched Scene", age_days=2)
+        archived = _scene(self.room1, self.char1, "Archived Scene", archived=True, age_days=1)
+        for scene in (readable, switched, archived):
+            _add_participant(scene, self.char2)
+            _add_participant(scene, self.char1)
+        Scene.all_objects.filter(pk=switched.pk).update(privacy=Scene.Privacy.VIEW_PRIVATE)
+
+        msgs = _capture(self.char2)
+        _log_cmd(self.char2)
+        output = "\n".join(str(m) for m in msgs)
+        self.assertIn("Readable Scene", output)
+        self.assertNotIn("Switched Scene", output)
+        self.assertNotIn("Archived Scene", output)
+
+        msgs = _capture(self.char1)
+        _log_cmd(self.char1)
+        output = "\n".join(str(m) for m in msgs)
+        self.assertIn("Readable Scene", output)
+        self.assertIn("Switched Scene", output)  # staff
+        self.assertNotIn("Archived Scene", output)  # lists never show archived, staff included
+
+    def test_desc_by_number_refuses_archived_for_creator(self):
+        scene = _scene(self.room1, self.char2, "Old Archive", archived=True)
+        n = scene.scene_number
+        msgs = _capture(self.char2)
+        _scene_cmd(self.char2, ["desc"], str(n))
+        self.assertEqual(msgs, [f"No scene found with number #{n}."])
+        self.assertFalse(self.char2.attributes.get("scenes_description_editor"))
+
+    def test_desc_by_number_refuses_unreadable_private_scene(self):
+        scene = self._private_scene(self.char1)
+        msgs = _capture(self.char2)
+        _scene_cmd(self.char2, ["desc"], str(scene.scene_number))
+        self.assertEqual(msgs, ["That scene is private."])
+        self.assertFalse(self.char2.attributes.get("scenes_description_editor"))
+
+
+class TestLogEntryReadersFollowSceneVisibility(EvenniaTest):
+    """``+log/edit``, ``/history`` and ``/diff`` by entry id."""
+
+    def setUp(self):
+        super().setUp()
+        self.room1.active_scene_id = None
+        self.scene = _scene(self.room1, self.char1, "Turned Private")
+        self.entry = LogEntry.create_entry(scene=self.scene, author=self.char2, content="New text")
+        LogEntryVersion.create_version(parent=self.entry, content="Old text", editor=self.char2)
+        Scene.all_objects.filter(pk=self.scene.pk).update(privacy=Scene.Privacy.VIEW_PRIVATE)
+        self.entry_id = str(self.entry.pk)
+
+    def _history(self, caller, entry_id=None):
+        msgs = _capture(caller)
+        _log_cmd(caller, ["history"], entry_id or self.entry_id)
+        return msgs
+
+    def _diff(self, caller, entry_id=None):
+        msgs = _capture(caller)
+        _log_cmd(caller, ["diff"], entry_id or self.entry_id, rhs="1")
+        return msgs
+
+    def _invite_char2(self):
+        # The entry made char2 a participant; flag that row as invited.
+        SceneParticipant.objects.filter(scene=self.scene, character=self.char2).update(
+            is_invited=True
+        )
+
+    def test_hidden_entry_reads_exactly_like_a_missing_one(self):
+        missing = str(LogEntry.objects.order_by("-pk").first().pk + 100)
+        for entry_id in (self.entry_id, missing):
+            expected = [f"No log entry found with ID #{entry_id}."]
+            history = self._history(self.char2, entry_id)
+            diff = self._diff(self.char2, entry_id)
+            self.assertEqual(history, expected)
+            self.assertEqual(diff, expected)
+            output = "\n".join(str(m) for m in history + diff)
+            self.assertNotIn("Old text", output)
+            self.assertNotIn("v1", output)
+
+    def test_author_who_lost_view_access_cannot_edit(self):
+        msgs = _capture(self.char2)
+        _log_cmd(self.char2, ["edit"], self.entry_id)
+        self.assertEqual(msgs, [f"No log entry found with ID #{self.entry_id}."])
+        self.assertIsNone(self.char2.attributes.get("links_editing_context"))
+
+    def test_invited_author_can_still_edit_and_read_history(self):
+        self._invite_char2()
+        self.assertTrue(any("v1" in str(m) for m in self._history(self.char2)))
+        _capture(self.char2)
+        _log_cmd(self.char2, ["edit"], self.entry_id)
+        self.assertIsNotNone(self.char2.attributes.get("links_editing_context"))
+
+    def test_staff_reads_history_and_diff_of_archived_scene_entries(self):
+        self.scene.archive()
+        self.assertTrue(any("v1" in str(m) for m in self._history(self.char1)))
+        self.assertTrue(any("Old text" in str(m) for m in self._diff(self.char1)))
+        msgs = _capture(self.char1)
+        _log_cmd(self.char1, ["edit"], self.entry_id)
+        self.assertEqual(msgs, ["Cannot edit entries in an archived scene."])
+        self.assertEqual(
+            self._history(self.char2), [f"No log entry found with ID #{self.entry_id}."]
+        )
+
+    def test_creator_reads_history_in_own_private_scene(self):
+        Scene.all_objects.filter(pk=self.scene.pk).update(creator=self.char2)
+        self.assertTrue(any("v1" in str(m) for m in self._history(self.char2)))
+
+
+@override_settings(ROOT_URLCONF=__name__)
+class TestSceneVisibilityOnTheWeb(EvenniaTest):
+    """The creator rule on the web, and the edit view's read check."""
+
+    def setUp(self):
+        super().setUp()
+        self.factory = RequestFactory()
+        self.account2.characters.add(self.char2)
+
+    def _request(self, user, puppet, view, *, method="get", data=None, **kwargs):
+        request = getattr(self.factory, method)("/", data or {})
+        request.user = user
+        request.session = import_module(settings.SESSION_ENGINE).SessionStore()
+        with patch.object(user, "get_all_puppets", return_value=[puppet]):
+            response = view.as_view()(request, **kwargs)
+            if hasattr(response, "render"):
+                response.render()
+        return response
+
+    def _turned_private_entry(self):
+        scene = _scene(self.room1, self.char1, "Turned Private")
+        entry = LogEntry.create_entry(scene=scene, author=self.char2, content="Mine to edit.")
+        Scene.all_objects.filter(pk=scene.pk).update(privacy=Scene.Privacy.VIEW_PRIVATE)
+        return scene, entry
+
+    def test_creator_reads_own_view_private_scene(self):
+        from django.core.exceptions import PermissionDenied
+
+        scene = _scene(self.room1, self.char2, "Creator Only", privacy=Scene.Privacy.VIEW_PRIVATE)
+        response = self._request(self.account2, self.char2, SceneDetailView, pk=scene.pk)
+        self.assertIn("Creator Only", response.content.decode())
+
+        from evennia.utils.create import create_account
+
+        stranger_account = create_account("strangeracct", "stranger@example.com", "testpassword")
+        stranger = _stranger("Stranger", self.room1)
+        stranger_account.characters.add(stranger)
+        with self.assertRaises(PermissionDenied):
+            self._request(stranger_account, stranger, SceneDetailView, pk=scene.pk)
+
+    def test_author_who_lost_view_access_cannot_open_edit_form(self):
+        from django.core.exceptions import PermissionDenied
+
+        scene, entry = self._turned_private_entry()
+        with self.assertRaises(PermissionDenied):
+            self._request(
+                self.account2, self.char2, LogEntryEditView, pk=scene.pk, entry_id=entry.pk
+            )
+
+    def test_author_who_lost_view_access_cannot_submit_edit(self):
+        from django.core.exceptions import PermissionDenied
+
+        scene, entry = self._turned_private_entry()
+        with self.assertRaises(PermissionDenied):
+            self._request(
+                self.account2,
+                self.char2,
+                LogEntryEditView,
+                method="post",
+                data={"content": "Changed"},
+                pk=scene.pk,
+                entry_id=entry.pk,
+            )
+        entry.refresh_from_db()
+        self.assertEqual(entry.content, "Mine to edit.")
+        self.assertEqual(LogEntryVersion.objects.filter(parent=entry).count(), 0)
+
+    def test_invited_author_edit_form_renders(self):
+        scene, entry = self._turned_private_entry()
+        SceneParticipant.objects.filter(scene=scene, character=self.char2).update(is_invited=True)
+        response = self._request(
+            self.account2, self.char2, LogEntryEditView, pk=scene.pk, entry_id=entry.pk
+        )
+        html = response.content.decode()
+        self.assertIn("Edit Log Entry", html)
+        self.assertIn("Mine to edit.", html)
+
+    def test_web_staff_still_cannot_open_archived_scene(self):
+        from django.core.exceptions import PermissionDenied
+        from django.http import Http404
+
+        scene = _scene(self.room1, self.char1, "Shelved", archived=True)
+        entry = LogEntry.create_entry(scene=scene, author=self.char1, content="Shelved pose.")
+        LogEntryVersion.create_version(parent=entry, content="Older.", editor=self.char1)
+        with self.assertRaises(Http404):
+            self._request(self.account, self.char1, SceneDetailView, pk=scene.pk)
+        with self.assertRaises(PermissionDenied):
+            self._request(
+                self.account, self.char1, LogEntryHistoryView, pk=scene.pk, entry_id=entry.pk
+            )
+        with self.assertRaises(PermissionDenied):
+            self._request(
+                self.account,
+                self.char1,
+                LogEntryDiffView,
+                pk=scene.pk,
+                entry_id=entry.pk,
+                version_number=1,
+            )
