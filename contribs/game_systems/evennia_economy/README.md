@@ -68,11 +68,13 @@ surface in this release.
 
 ```text
 +balance                         purse and passive-income cap
++balance/log [number]            your latest purse movements (20, or 1 to 50)
 +offer                           your open offers
 +offer[/secret] character = 40 coins, 3 grain for #12
 +offer character = 3 Grain       a gift, with a resource provider installed
 +accept[/secret] number
-+offer/cancel number             either party can cancel
++offer/cancel number             either party, quietly
++offer/decline number            recipient; the sender is told if connected
 give #12 = character        immediate gift (items only while hidden)
 +economy                         staff reconciliation and account accrual
 +economy/run [dry]
@@ -92,6 +94,18 @@ expires the offer immediately, including leave-and-return teleports. Nothing
 is reserved; acceptance checks current funds, items, partner availability,
 expiry and playable-account membership again, then commits both legs together.
 Five open sent offers and ten-minute expiry are the defaults.
+
+`+offer/cancel` closes an open offer quietly, for either party. Only the
+recipient can `+offer/decline` an open, unexpired offer; it stores its own
+`declined` status and privately tells the sender, if connected, once the
+decline commits. Both work while frozen.
+
+`+balance/log` shows the caller's own purse movements, newest first: rows with
+a nonzero amount where the character is on either side. Labels come from the
+row's kind and structured fields (the other party, the offer or listing number,
+the fee type), never its staff note. A stall or shop sale names the listing,
+not the buyer. Fees keep their own lines, and item-only movements are left
+out. Staff read any character's rows with `+economy/audit`.
 
 Participants see the trade details privately. Others in the room see only
 `A and B complete a trade.` Either party's `/secret` suppresses that room line.
@@ -181,7 +195,7 @@ Database overrides take precedence over host settings and defaults.
 | Setting (`RP_ECONOMY_` prefix) | Default | Meaning |
 |---|---:|---|
 | `REVEALED` | `True` | Hidden commands/help for players; accrual continues |
-| `FROZEN` | `False` | Refuse currency writes, fees, offers and non-item gifts; keep reads, cancellation and item gifts |
+| `FROZEN` | `False` | Refuse currency writes, fees, offers and non-item gifts; keep reads, cancellation, declines and item gifts |
 | `WEEKLY_AMOUNT` | `100` | Passive income before taper |
 | `BASE_CAP_WEEKS` | `5` | Base cap as a multiple of weekly income |
 | `TAPER_FRACTION` | `0.8` | Full income through this fraction of the cap |
@@ -239,6 +253,9 @@ alone, from five minutes doubling to six hours, for up to twelve attempts;
 Writes enforce the freeze and create the currency journal in the caller's
 transaction. Money uses signed 64-bit storage; quantities outside that range
 and overflowing credits raise `EconomyError`. A failed debit leaves no writes.
+`kind` (default `staff`) labels the row in the player's `+balance/log`,
+humanized (`workshop` -> "Workshop"). `note` stays staff-only. Choose a kind
+players may read.
 
 `exchange.create_offer(giver, recipient, give, want=[])` and
 `accept_offer(recipient, offer_id, secret=False)` take canonical specs:
@@ -247,6 +264,12 @@ and overflowing credits raise `EconomyError`. A failed debit leaves no writes.
 [{"kind": "money", "key": "", "quantity": 40},
  {"kind": "resource", "key": "grain", "quantity": 3}]
 ```
+
+`exchange.decline_offer(recipient, offer_id)` closes an open, unexpired offer
+addressed to `recipient`, works while frozen, and raises `EconomyError`
+otherwise; its sender is told after the enclosing transaction commits, only if
+that character is puppeted. `cancel_offer(character, offer_id)` closes an open
+offer for either party and tells no one.
 
 `signals.asset_providers` collects `{kind: provider}`. Providers implement
 `describe(key)`, `check(giver, recipient, key, quantity)`,
@@ -258,6 +281,11 @@ transactional counters, raise `EconomyError` on refusal and perform no external
 work during the transaction. Native `money`/`item` kinds are reserved. Missing
 providers reject affected offers while money and item exchanges keep working.
 Resources 0.1.1 registers its adapter only when economy is installed.
+
+`Offer.status` is one of `open`, `accepted`, `expired`, `cancelled` and
+`declined`. `open` with `expires` in the future is live; `accepted` is
+completed; `cancelled`, `declined` and `expired`, and an `open` row past
+`expires`, are closed.
 
 Item transfers call `at_pre_give`, `at_pre_move` and the recipient's
 `at_pre_object_receive` before changing the database location. Equipment's worn

@@ -100,7 +100,9 @@ five-UBI-week base cap, once-only starting stipends (plus a reveal stipend
 when a hidden economy is revealed), and atomic exchanges
 of money, carried items and resource counters. Demo authors start with 200 coins.
 Use `+balance`, `+offer character=5 coins for 2 grain`, and `+accept number`;
-`/secret` on either offer or acceptance suppresses the room announcement. Stock
+`/secret` on either offer or acceptance suppresses the room announcement.
+`+offer/decline number` turns down an offer made to you and tells its sender if
+they're online, and `+balance/log` lists your latest purse movements. Stock
 `give` is replaced so gifts enforce the same-account rule too; it stays available
 while the economy is hidden (items only) and for item gifts while frozen.
 

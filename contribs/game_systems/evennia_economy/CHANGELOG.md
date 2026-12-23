@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.3] - 2026-12-21
+
+- Add `+offer/decline <number>`: the recipient turns down an open, unexpired offer, which gets its own `declined` status, and its sender is told privately if connected, once the decline commits. An offer that expires while the decline waits on another write is refused. It works while frozen. `+offer/cancel` stays a quiet close for either party. New-offer lines name `+offer/decline`. Migration 0005 changes only the status field's choices; run `evennia migrate`.
+- Add `+balance/log [<number>]`: your own latest purse movements, newest first (20, or 1 to 50). Labels come from each row's kind and structured fields, never its staff note; stall and shop sales name the listing, not the buyer. Fees have their own lines; item-only movements are left out.
+- Partners: `exchange.decline_offer(recipient, offer_id)` is new. Code reading `Offer.status` should treat `cancelled`, `declined` and `expired`, and an `open` row past `expires`, as closed. Crafting 0.12.1 and earlier list a declined modifier service as open and refuse its `/cancel`. Crafting's next release (now under Unreleased) treats `declined` as closed.
+- Partners: a ledger row's `kind` now labels it in the player's `+balance/log`, humanized (`workshop` reads "Workshop"). `note` stays staff-only, so choose a kind players may read.
+
 ## [0.5.2] - 2026-12-11
 
 - Allow Building 0.7 in the optional shops extra.

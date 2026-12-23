@@ -56,7 +56,7 @@ class Offer(models.Model):
     status = models.CharField(
         max_length=16,
         default="open",
-        choices=[(s, s.title()) for s in ("open", "accepted", "expired", "cancelled")],
+        choices=[(s, s.title()) for s in ("open", "accepted", "expired", "cancelled", "declined")],
         db_index=True,
     )
     created = models.DateTimeField(auto_now_add=True)

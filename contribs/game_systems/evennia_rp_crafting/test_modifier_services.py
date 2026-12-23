@@ -31,6 +31,29 @@ class ModifierLifecycleTests(WaveThreeFixture, EvenniaCommandTest):
         row.refresh_from_db()
         self.assertIsNone(row.cancelled_at)
 
+    def test_list_reports_economy_decline_without_mutating_service(self):
+        from evennia_economy.exchange import decline_offer
+
+        row = self.offer()
+        decline_offer(self.char2, row.economy_offer_id)
+        for caller in (self.char1, self.char2):
+            with self.subTest(caller=caller.pk):
+                self.assertIn("[declined]", self.call(CmdModify(), "", caller=caller))
+        row.refresh_from_db()
+        self.assertIsNone(row.cancelled_at)
+
+    def test_declined_then_locally_cancelled_service_still_reads_declined(self):
+        from evennia_economy.exchange import decline_offer
+        from evennia_economy.models import Offer
+
+        row = self.offer()
+        decline_offer(self.char2, row.economy_offer_id)
+        modifiers.cancel(self.char1, row.pk)
+        row.refresh_from_db()
+        self.assertIsNotNone(row.cancelled_at)
+        self.assertEqual(Offer.objects.get(pk=row.economy_offer_id).status, "declined")
+        self.assertIn("[declined]", self.call(CmdModify(), "", caller=self.char2))
+
     def test_list_uses_both_deadlines_and_persisted_economy_expiry(self):
         from evennia_economy.models import Offer
 
@@ -67,11 +90,11 @@ class ModifierLifecycleTests(WaveThreeFixture, EvenniaCommandTest):
         )
         self.assertIn("[cancelled]", self.call(CmdModify(), ""))
 
-    def test_either_party_can_close_an_already_cancelled_or_expired_offer(self):
+    def test_either_party_can_close_an_already_cancelled_declined_or_expired_offer(self):
         from evennia_economy.models import Offer
 
         for actor in (self.char1, self.char2):
-            for status in ("cancelled", "expired"):
+            for status in ("cancelled", "declined", "expired"):
                 with self.subTest(actor=actor.pk, status=status):
                     row = self.offer()
                     Offer.objects.filter(pk=row.economy_offer_id).update(status=status)

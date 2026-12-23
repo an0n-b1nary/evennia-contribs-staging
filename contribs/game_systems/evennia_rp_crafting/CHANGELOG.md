@@ -7,6 +7,7 @@
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.
 - Keep invalid review record numbers readable.
 - Allow Economy 0.5 in the optional `money` extra.
+- Treat a declined Economy offer as closed: the recent-service list shows a modifier service whose offer its customer declined as `[declined]` (even after a local `/cancel`), and either participant can still close it with `/cancel`.
 
 ## 0.12.1
 

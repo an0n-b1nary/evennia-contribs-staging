@@ -189,3 +189,42 @@ def cancel_offer(character, offer_id):
     ).update(status="cancelled")
     if not updated:
         raise EconomyError("No open offer belonging to you.")
+
+
+def _connected(character):
+    return bool(character.sessions.count())
+
+
+def _tell_declined(giver, recipient, offer_id):
+    if _connected(giver):
+        giver.msg(f"{recipient.key} declined your offer #{offer_id}.")
+
+
+def decline_offer(recipient, offer_id):
+    """Close an open, unexpired offer addressed to `recipient` and tell its sender once.
+
+    Available while frozen, like cancellation. The conditional update is the
+    transaction's first statement, so the decline waits for a competing
+    acceptance instead of reading a stale snapshot. Its timestamp was taken
+    before that wait, so expiry is checked again once the update holds the
+    write lock: an offer that ran out meanwhile is refused and rolled back.
+    Only an update that took effect alerts the sender, and only if they are
+    connected.
+    """
+    with transaction.atomic():
+        if Offer.objects.filter(
+            pk=offer_id, recipient=recipient, status="open", expires__gt=timezone.now()
+        ).update(status="declined"):
+            offer = Offer.objects.select_related("giver").get(pk=offer_id)
+            if offer.expires > timezone.now():
+                giver = offer.giver
+                transaction.on_commit(
+                    lambda: _tell_declined(giver, recipient, offer.pk), robust=True
+                )
+                return offer
+        elif Offer.objects.filter(pk=offer_id, giver=recipient, status="open").exists():
+            raise EconomyError(
+                "Only its recipient can decline an offer; use +offer/cancel to withdraw yours."
+            )
+        # Raising inside the block undoes a decline whose offer expired while it waited.
+        raise EconomyError("No open offer addressed to you.")
