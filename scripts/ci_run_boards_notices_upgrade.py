@@ -44,9 +44,7 @@ def worker(game, phase):
     state_path = game / "boards-upgrade-state.json"
     if phase == "before":
         # The base release still names the receipt model PostReadSuppression.
-        from evennia_boards.integrations.notices import POST_FIELDS, event_for
         from evennia_boards.models import PostReadSuppression
-        from evennia_notices.services import route
 
         call_command("migrate", interactive=False, verbosity=0)
         account = create_account("Boards upgrade fixture", None, secrets.token_urlsafe(48))
@@ -64,21 +62,6 @@ def worker(game, phase):
         previously_read = Post.create_post(board, author, "Read title", "Read prose")
         PostReadSuppression.objects.create(account=account, post=previously_read)
         pending = Post.create_post(board, author, "Protected title", "Protected prose")
-        pending_fields = Post.objects.filter(pk=pending.pk).values_list(*POST_FIELDS).get()
-        legacy_result = route(
-            account,
-            source="boards",
-            event=event_for(sub, pending_fields),
-        )
-        assert legacy_result.status in {"retained", "duplicate"}
-        from evennia_notices.models import DeliveryReceipt
-
-        legacy_receipt = DeliveryReceipt.objects.get(
-            recipient__account=account,
-            source="boards",
-            event_id=f"boards-{sub.pk}-{pending.pk}",
-            disposition="retained",
-        )
         Post.create_post(board, None, "Ambiguous title", "Ambiguous prose")
         account.db.boards_web_read = {str(board.pk): 1}
         columns = {
@@ -94,7 +77,6 @@ def worker(game, phase):
                     "board": board.pk,
                     "subscription": sub.pk,
                     "pending": pending.pk,
-                    "legacy_receipt": legacy_receipt.pk,
                     "suppression": previously_read.pk,
                     "columns": columns,
                     "source": snapshot(columns),
@@ -130,18 +112,25 @@ def worker(game, phase):
         assert json.loads(json.dumps(snapshot(state["columns"]), default=str)) == state["source"]
         sub = Subscription.objects.get(pk=state["subscription"])
         assert sub.inbox_start_post_id is None and sub.discovery_post_id is None
-        activity = BoardPostActivity.objects.get(account=account, post_id=state["pending"])
-        legacy_delivery = BoardPostDelivery.objects.get(activity=activity, source="boards")
-        assert str(legacy_delivery.receipt_id) == str(state["legacy_receipt"])
-        assert legacy_delivery.state == BoardPostDelivery.State.ACTIVE
-        receipt_count = DeliveryReceipt.objects.filter(source="boards").count()
+        # This historical release predates the Boards Inbox adapter. Its
+        # eligible pending post should get its first receipt on discovery;
+        # the modern-wheel Topics upgrade independently exercises retained
+        # receipt reconciliation from a release that shipped the adapter.
+        receipts = DeliveryReceipt.objects.filter(recipient__account=account, source="boards")
+        assert not receipts.exists()
         context = NoticeContext(account)
         prepare_account(account.pk)
+        [receipt] = receipts
+        activity = BoardPostActivity.objects.get(account=account, post_id=state["pending"])
+        delivery = BoardPostDelivery.objects.get(activity=activity, source="boards")
+        assert delivery.receipt_id == receipt.pk
+        assert delivery.state == BoardPostDelivery.State.ACTIVE
+        assert receipt.event_id == f"boards-{sub.pk}-{state['pending']}"
         prepare_account(account.pk)
         [item] = project(context)
-        assert item.events[0].payload["post"] == state["pending"]
+        assert [event.payload["post"] for event in item.events] == [state["pending"]]
         assert item.text == "New activity on Upgrade fixture board"
-        assert DeliveryReceipt.objects.filter(source="boards").count() == receipt_count
+        assert list(receipts.values_list("pk", flat=True)) == [receipt.pk]
         mutate(context, item.notice.public_ref, "clear")
         assert not project(context)
         print("Legacy rows preserved, eligible activity transferred quietly once")

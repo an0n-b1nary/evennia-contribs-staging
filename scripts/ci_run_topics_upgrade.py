@@ -112,7 +112,7 @@ def worker(game, phase):
             context = NoticeContext(viewer_account, viewer)
             change_follow(context, make_topic("tag", topic_name).key)
             set_preference(NoticeContext(viewer_account), "boards", "summary")
-            set_preference(NoticeContext(viewer_account), "topics", "immediate")
+            set_preference(context, "topics", "immediate")
             set_preference(NoticeContext(viewer_account), "plots", "off")
             modern_state_path.write_text(
                 json.dumps(
@@ -154,8 +154,19 @@ def worker(game, phase):
                 event_id=f"boards-{state['subscription']}-{post.pk}",
                 disposition="retained",
             )
+            # Use independent subscription slots so the old wheel's one-witness
+            # replacement behavior cannot retire the Board receipt tested below.
+            fallback_board = Board.objects.create(name="Modern prior Boards fallback board")
+            Subscription.objects.create(
+                account=account,
+                board=fallback_board,
+                last_notified_at=timezone.now() - timedelta(days=1),
+            )
             fallback_post = Post.create_post(
-                board, author, "Modern prior Boards Topic fallback", "Old Boards capability path"
+                fallback_board,
+                author,
+                "Modern prior Boards Topic fallback",
+                "Old Boards capability path",
             )
             plot = PlotThread.objects.get(pk=state["plot"])
             PlotBoardLink.create_link(plot, fallback_post, linked_by=author)
@@ -182,8 +193,14 @@ def worker(game, phase):
                 for event in item.events
             )
             assert isinstance(fallback_receipt.stored_event.payload.get("claim"), int)
+            readback_board = Board.objects.create(name="Modern prior Board readback board")
+            readback_subscription = Subscription.objects.create(
+                account=account,
+                board=readback_board,
+                last_notified_at=timezone.now() - timedelta(days=1),
+            )
             readback_post = Post.create_post(
-                board,
+                readback_board,
                 author,
                 "Modern prior Board readback",
                 "A prior-wheel receipt later read by Boards",
@@ -191,7 +208,7 @@ def worker(game, phase):
             readback_receipt = DeliveryReceipt.objects.get(
                 recipient__account=account,
                 source="boards",
-                event_id=f"boards-{state['subscription']}-{readback_post.pk}",
+                event_id=f"boards-{readback_subscription.pk}-{readback_post.pk}",
                 disposition="retained",
             )
             state.update(
@@ -201,6 +218,7 @@ def worker(game, phase):
                 fallback_receipt=fallback_receipt.pk,
                 fallback_event=fallback_receipt.event_id,
                 readback_post=readback_post.pk,
+                readback_subscription=readback_subscription.pk,
                 readback_receipt=readback_receipt.pk,
             )
             modern_state_path.write_text(json.dumps(state))
@@ -355,7 +373,7 @@ def worker(game, phase):
             before = DeliveryReceipt.objects.filter(
                 event_id__in=(
                     f"boards-{state['subscription']}-{state['board_post']}",
-                    f"boards-{state['subscription']}-{state['readback_post']}",
+                    f"boards-{state['readback_subscription']}-{state['readback_post']}",
                     state["topic_event"],
                 )
             ).count()
@@ -372,7 +390,7 @@ def worker(game, phase):
                 DeliveryReceipt.objects.filter(
                     event_id__in=(
                         f"boards-{state['subscription']}-{state['board_post']}",
-                        f"boards-{state['subscription']}-{state['readback_post']}",
+                        f"boards-{state['readback_subscription']}-{state['readback_post']}",
                         state["topic_event"],
                     )
                 ).count()

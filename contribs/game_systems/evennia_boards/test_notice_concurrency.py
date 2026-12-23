@@ -586,7 +586,7 @@ class BoardsRowLockTests(TransactionTestCase):
         from evennia_notices.models import NoticeEvent
         from evennia_notices.services import set_preference
 
-        account = create_account("Marker unsubscribe race", "", "synthetic-marker-unsubscribe")
+        account = create_account("Marker unsubscribe race", "", "synthetic-board-lock-fixture")
         reader = create_object("evennia.DefaultCharacter", key="Marker race reader", nohome=True)
         author = create_object("evennia.DefaultCharacter", key="Marker race author", nohome=True)
         account.characters.add(reader)
