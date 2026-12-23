@@ -16,18 +16,20 @@ Some things that happen in the room are logged too, such as an object being used
 
 ## Who can pose and who can read
 
-| Privacy | Who can read it on the website | Who can pose |
+| Privacy | Who can read it | Who can pose |
 |---|---|---|
 | **Public** | Anyone | Anyone in the room |
 | **Pose-private** | Anyone | Only invited characters |
-| **View-private** | Only invited characters and staff | Only invited characters |
+| **View-private** | Only invited characters, the scene's creator and staff | Only invited characters |
 
 `+scene/privacy` sets it, and `+scene/invite <character>` invites someone.
 
 Public and pose-private scenes appear on the website while they're running, so people can follow along, and stay there afterwards. There's no separate step to publish a log.
 
+The same goes in the game: the recent-scene lists from `+scene` and `+log`, `+scene/info` and `+log <number>` only show you scenes you could read on the website. The person who opened a scene can read it too.
+
 :::insight[Private means private everywhere]
-A view-private scene stays off the website for anyone who wasn't invited, and features that point at scenes, such as a map of where play is happening, leave it out too. A privacy setting the game doesn't recognise counts as private, so a scene is never shown by mistake.
+A view-private scene stays off the website for anyone who wasn't invited and didn't open it, and features that point at scenes, such as a map of where play is happening, leave it out too. A privacy setting the game doesn't recognise counts as private, so a scene is never shown by mistake.
 :::
 
 ## Editing the log

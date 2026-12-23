@@ -13,8 +13,10 @@ Authoring (login + active puppet required):
     /scenes/<pk>/log/<entry_id>/edit/     LogEntryEditView
 
 Permission rules:
-    - View-private scenes: only invited participants or staff can view.
-    - LogEntryEditView: author or staff (SCENES_STAFF_LOCK) may edit.
+    - View-private scenes: only invited participants, the scene's creator, or
+      staff can view (permissions.can_view_scene).
+    - LogEntryEditView: a reader of the scene who is the entry's author, or
+      staff, may edit.
     - Edits snapshot old content via LogEntryVersion before mutating.
 
 Wire into your game's URLconf::
@@ -293,10 +295,12 @@ class LogEntryEditView(ScenesAuthoringMixin, FormView):
         return self._get_entry()
 
     def check_permission(self, character_id, target):
-        if target.author_id != character_id and not is_staff_user(self.request):
-            raise PermissionDenied("You can only edit your own log entries.")
         if target.scene.is_archived:
             raise PermissionDenied("Cannot edit entries in an archived scene.")
+        if not can_view_scene(target.scene, character_id, staff=is_staff_user(self.request)):
+            raise PermissionDenied("This scene is private.")
+        if target.author_id != character_id and not is_staff_user(self.request):
+            raise PermissionDenied("You can only edit your own log entries.")
 
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()

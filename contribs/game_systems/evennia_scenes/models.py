@@ -40,7 +40,8 @@ class Scene(AbstractArchived):
         PUBLIC = "public", "Public"
         # Anyone can view the scene on the web; only invited characters can pose.
         POSE_PRIVATE = "pose_private", "Pose-Private"
-        # Only invited characters (and staff) can view or pose.
+        # Only invited characters, the creator and staff can view; only invited
+        # characters can pose.
         VIEW_PRIVATE = "view_private", "View-Private"
 
     # The single answer to "may a web visitor read this scene's log?" — used

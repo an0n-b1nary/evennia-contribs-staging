@@ -1586,7 +1586,8 @@ Direct live-map links also redirect anonymous visitors to the static map.
 Live logs begin on the newest page, show participants, and poll every ten seconds.
 Numbered earlier pages stay put, OOC filtering survives pagination, and manual
 refresh works without JavaScript. The poll uses the same privacy checks as the
-initial page; view-private scenes still require an invitation or staff access.
+initial page; view-private scenes still require an invitation, being the scene's creator, or
+staff access.
 
 Boards show the latest post and author plus unread counts for the signed-in
 account. Game and website share one account read state: opening a post on the

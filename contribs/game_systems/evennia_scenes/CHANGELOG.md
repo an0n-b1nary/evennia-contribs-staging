@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [0.8.8] - 2026-12-21
+
+- Fix `+scene` in a room with no running scene listing view-private and archived scenes to anyone there. It now lists the newest scenes you can read, still filling the list from older ones.
+
+- In-game scene readers (`+scene/info`, `+scene/desc <number>`, `+log`, the `+log` recent list, `+log/edit`, `/history`, `/diff`) use the website's visibility rule: unknown privacy tiers fail closed, archived scenes are missing for players, and an entry in a scene you can't read is reported as not found. Staff can still open an archived scene in game by number or entry id; lists never show archived scenes.
+
+- A scene's creator can read it unless it is archived, in the game, on the website and through partners that ask `can_view_scene` (Topics, Plots). Added `permissions.visible_scenes`, the queryset form of the rule, and `can_view_scene(..., staff_sees_archived=)`.
+
+- The website's log-entry edit page refuses an author who can no longer read the scene.
+
+- The `+log/edit` and `+scene/desc` editors check access again when a reload restores them and before each save. An author who lost access meanwhile, for example because the scene became view-private, sees nothing new and can't save. Requires evennia-links 0.8.20.
+
+- `+scene/desc <number>` edits the numbered scene even in a room with a running one, instead of the running scene.
+
+- Fix `+log <number>=<page>`, which refused every page, including the one `+log` suggests.
+
 - Preserve editor buffers and their save context across reloads and restarts.
 
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.

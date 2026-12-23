@@ -23,6 +23,7 @@ from evennia.utils.eveditor import EvEditor
 from evennia_links import EditingMixin
 from evennia_links.command_syntax import StrictSwitchMixin
 from evennia_scenes.models import LogEntry, LogEntryVersion, Scene, SceneParticipant
+from evennia_scenes.permissions import can_view_scene, visible_scenes
 from evennia_scenes.signals import scene_closed, scene_opened
 
 # How many log entries to show per page in +log.
@@ -46,9 +47,67 @@ def _is_staff(character):
         return False
 
 
+def _can_read_scene(character, scene):
+    """In-game read rule: can_view_scene plus staff's by-number access to archived scenes."""
+    return can_view_scene(scene, character.pk, staff=_is_staff(character), staff_sees_archived=True)
+
+
+def _find_readable_scene(caller, lookup, missing_msg):
+    """Resolve a scene for an in-game reader, or message the caller and return None.
+
+    Missing, and archived for a non-staff caller, give the same *missing_msg*
+    (archived scenes don't exist for players, as on the web). A scene the
+    caller may not read gives "That scene is private."
+    """
+    scene = Scene.all_objects.filter(**lookup).first()
+    if scene is None or (scene.is_archived and not _is_staff(caller)):
+        caller.msg(missing_msg)
+        return None
+    if not _can_read_scene(caller, scene):
+        caller.msg("That scene is private.")
+        return None
+    return scene
+
+
+def _find_readable_entry(caller, entry_ref, *, include_deleted):
+    """Resolve a log entry whose scene the caller may read, else None.
+
+    A hidden entry and a missing one get the identical message, so entry ids
+    can't be probed for existence. *entry_ref* is the caller's digit string.
+    """
+    entries = LogEntry.objects.select_related("scene")
+    if not include_deleted:
+        entries = entries.filter(is_deleted=False)
+    entry = entries.filter(pk=int(entry_ref)).first()
+    if entry is None or not _can_read_scene(caller, entry.scene):
+        caller.msg(f"No log entry found with ID #{entry_ref}.")
+        return None
+    return entry
+
+
 def _is_scene_owner(character, scene):
     """Check if the character created the scene or is staff."""
     return scene.creator == character or _is_staff(character)
+
+
+def _may_edit_description(character, scene):
+    """+scene/desc's rule: a scene owner who can still read the scene."""
+    return _is_scene_owner(character, scene) and _can_read_scene(character, scene)
+
+
+def _may_edit_entry(character, entry):
+    """+log/edit's rule: the author or staff, on a live entry in a readable, unarchived scene.
+
+    The editor asks this again when a reload restores it and before each save,
+    so a scene that turned private meanwhile shows and saves nothing.
+    """
+    scene = entry.scene
+    return (
+        not entry.is_deleted
+        and not scene.is_archived
+        and _can_read_scene(character, scene)
+        and (entry.author == character or _is_staff(character))
+    )
 
 
 def _scene_web_path(pk):
@@ -66,17 +125,33 @@ def _scene_web_path(pk):
 # ---------------------------------------------------------------------------
 
 
+def _desc_scene(caller, ctx):
+    """Return the scene the description editor edits, or None after saying why not.
+
+    Access is checked again because the editor is persistent: a reload
+    restores it through ``_desc_load``, and a save can come much later.
+    """
+    try:
+        scene = Scene.all_objects.get(pk=ctx["scene_pk"])
+    except Scene.DoesNotExist:
+        caller.msg("|rError: the scene no longer exists.|n")
+        return None
+    if not _may_edit_description(caller, scene):
+        caller.msg(
+            "|rYou can no longer edit this scene's description, so it can't be saved. "
+            "Use |w:q|r to close the editor.|n"
+        )
+        return None
+    return scene
+
+
 def _desc_load(caller):
     """Load the scene description into the editor."""
     ctx = caller.attributes.get("scenes_description_editor")
     if not ctx:
         return ""
-    try:
-        scene = Scene.all_objects.get(pk=ctx["scene_pk"])
-    except Scene.DoesNotExist:
-        caller.msg("|rError: the scene no longer exists.|n")
-        return ""
-    return scene.description
+    scene = _desc_scene(caller, ctx)
+    return scene.description if scene else ""
 
 
 def _desc_save(caller, buffer):
@@ -85,10 +160,8 @@ def _desc_save(caller, buffer):
     if not ctx:
         caller.msg("|rError: no scene editing context found.|n")
         return False
-    try:
-        scene = Scene.all_objects.get(pk=ctx["scene_pk"])
-    except Scene.DoesNotExist:
-        caller.msg("|rError: the scene no longer exists.|n")
+    scene = _desc_scene(caller, ctx)
+    if scene is None:
         return False
     scene.description = buffer.strip()
     scene.save(update_fields=["description"])
@@ -112,7 +185,8 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
         +scene/close                        - Close (pause) the active scene
         +scene/resume [<scene_number>]      - Resume a closed scene
         +scene/title <text>                 - Set or change the scene title
-        +scene/desc                         - Edit scene description (EvEditor)
+        +scene/desc [<scene_number>]        - Edit a scene's description (EvEditor);
+                                              the active scene if no number
         +scene/privacy <public|pose-private|view-private>
                                             - Set scene privacy tier
         +scene/invite <character>           - Invite a character to pose
@@ -124,11 +198,14 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
         public       - Anyone can view on the web; anyone in the room can pose.
         pose-private - Anyone can view on the web; only invited characters can
                        pose. Use +scene/invite to add characters.
-        view-private - Only invited characters (and staff) can view or pose.
+        view-private - Only invited characters, the scene's creator and staff
+                       can read it; only invited characters can pose.
 
     Scenes represent active RP sessions. Closed public and pose-private scenes
     appear automatically on the web log browser — no separate publish step is
     needed. Scenes can be paused (closed) and resumed multiple times.
+
+    The recent list, +scene/info and +log only show scenes you can read.
     """
 
     switch_options = (
@@ -192,7 +269,13 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
         if scene:
             caller.msg(self._format_scene_brief(scene))
         else:
-            recent = Scene.all_objects.filter(room=room).order_by("-created_at")[:3]
+            # Filter in SQL before slicing, so a newer unreadable scene doesn't
+            # crowd out older readable ones.
+            recent = (
+                visible_scenes(caller.pk, staff=_is_staff(caller))
+                .filter(room=room)
+                .order_by("-created_at", "-pk")[:3]
+            )
             if recent:
                 lines = ["|wRecent scenes in this room:|n"]
                 for s in recent:
@@ -375,19 +458,26 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
     def _desc(self):
         """Edit the scene description via EvEditor."""
         caller = self.caller
-        scene = self._get_active_scene()
+        arg = self.args.strip() if self.args else ""
 
-        if not scene and self.args and self.args.strip().isdigit():
-            scene_number = int(self.args.strip())
-            try:
-                scene = Scene.all_objects.get(scene_number=scene_number)
-            except Scene.DoesNotExist:
-                caller.msg(f"No scene found with number #{scene_number}.")
+        # A number names the scene to edit, even in a room with a running one.
+        if arg:
+            if not arg.isdigit():
+                caller.msg("Usage: |w+scene/desc [<scene_number>]|n")
                 return
-
-        if not scene:
-            caller.msg("There is no active scene in this room.")
-            return
+            scene_number = int(arg)
+            scene = _find_readable_scene(
+                caller,
+                {"scene_number": scene_number},
+                f"No scene found with number #{scene_number}.",
+            )
+            if scene is None:
+                return
+        else:
+            scene = self._get_active_scene()
+            if not scene:
+                caller.msg("There is no active scene in this room.")
+                return
 
         if not _is_scene_owner(caller, scene):
             caller.msg("Only the scene creator or staff can edit the description.")
@@ -446,7 +536,7 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
             visibility = (
                 "Readable on the web while it runs."
                 if Scene.is_web_readable(scene.privacy)
-                else "Only invited participants and staff can read the web log."
+                else "Only invited participants, the scene's creator and staff can read it."
             )
             caller.location.msg_contents(
                 f"|yScene privacy set to:|n {scene.get_privacy_display()}. {visibility}"
@@ -567,10 +657,12 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
 
         if self.args and self.args.strip().isdigit():
             scene_number = int(self.args.strip())
-            try:
-                scene = Scene.all_objects.get(scene_number=scene_number)
-            except Scene.DoesNotExist:
-                caller.msg(f"No scene found with number #{scene_number}.")
+            scene = _find_readable_scene(
+                caller,
+                {"scene_number": scene_number},
+                f"No scene found with number #{scene_number}.",
+            )
+            if scene is None:
                 return
         else:
             scene = self._get_active_scene()
@@ -579,12 +671,7 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
                     "No active scene. Use |w+scene/info <scene_number>|n to view a specific scene."
                 )
                 return
-
-        if scene.privacy == Scene.Privacy.VIEW_PRIVATE and not _is_staff(caller):
-            is_invited = SceneParticipant.objects.filter(
-                scene=scene, character=caller, is_invited=True
-            ).exists()
-            if not is_invited:
+            if not _can_read_scene(caller, scene):
                 caller.msg("That scene is private.")
                 return
 
@@ -600,8 +687,8 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
             "  |w+scene/privacy public|n       — visible to everyone (default)\n"
             "  |w+scene/privacy pose-private|n — visible to everyone; "
             "only invited characters can pose\n"
-            "  |w+scene/privacy view-private|n — only invited characters "
-            "can view or pose"
+            "  |w+scene/privacy view-private|n — only invited characters, "
+            "the creator and staff can view; only invited characters can pose"
         )
 
     # --- Helpers -----------------------------------------------------------
@@ -690,7 +777,7 @@ class CmdLog(StrictSwitchMixin, EditingMixin, MuxCommand):
     View and edit scene logs.
 
     Usage:
-        +log                          - List your recent scenes
+        +log                          - List your recent scenes (ones you can read)
         +log <scene_number>           - View a scene's log
         +log <scene_number>=<page>    - View a specific page
         +log/edit <entry_id>          - Edit a log entry (your own)
@@ -739,10 +826,11 @@ class CmdLog(StrictSwitchMixin, EditingMixin, MuxCommand):
     def _list_recent(self):
         """List the caller's recent scenes."""
         caller = self.caller
+        readable = visible_scenes(caller.pk, staff=_is_staff(caller)).values("pk")
         participations = (
-            SceneParticipant.objects.filter(character=caller)
+            SceneParticipant.objects.filter(character=caller, scene__in=readable)
             .select_related("scene")
-            .order_by("-scene__created_at")[:10]
+            .order_by("-scene__created_at", "-scene__pk")[:10]
         )
 
         if not participations:
@@ -769,9 +857,8 @@ class CmdLog(StrictSwitchMixin, EditingMixin, MuxCommand):
         """View a scene's log entries."""
         caller = self.caller
 
-        args = self.args.strip() if self.args else ""
-        if not args and self.lhs:
-            args = self.lhs.strip()
+        # lhs is the scene number; "=<page>", if given, is the rhs.
+        args = self.lhs.strip() if self.lhs else ""
 
         if not args:
             scene_id = getattr(caller.location, "active_scene_id", None)
@@ -789,19 +876,9 @@ class CmdLog(StrictSwitchMixin, EditingMixin, MuxCommand):
         if self.rhs and self.rhs.strip().isdigit():
             page = int(self.rhs.strip())
 
-        try:
-            scene = Scene.all_objects.get(**scene_lookup)
-        except Scene.DoesNotExist:
-            caller.msg("No scene found with that number.")
+        scene = _find_readable_scene(caller, scene_lookup, "No scene found with that number.")
+        if scene is None:
             return
-
-        if scene.privacy == Scene.Privacy.VIEW_PRIVATE and not _is_staff(caller):
-            is_invited = SceneParticipant.objects.filter(
-                scene=scene, character=caller, is_invited=True
-            ).exists()
-            if not is_invited:
-                caller.msg("That scene is private.")
-                return
 
         qs = scene.log_entries.filter(is_deleted=False)
 
@@ -852,10 +929,8 @@ class CmdLog(StrictSwitchMixin, EditingMixin, MuxCommand):
             caller.msg("Usage: |w+log/edit <entry_id>|n")
             return
 
-        try:
-            entry = LogEntry.objects.get(pk=int(args), is_deleted=False)
-        except LogEntry.DoesNotExist:
-            caller.msg(f"No log entry found with ID #{args}.")
+        entry = _find_readable_entry(caller, args, include_deleted=False)
+        if entry is None:
             return
 
         if entry.author != caller and not _is_staff(caller):
@@ -866,7 +941,7 @@ class CmdLog(StrictSwitchMixin, EditingMixin, MuxCommand):
             caller.msg("Cannot edit entries in an archived scene.")
             return
 
-        self.start_edit(entry, "content", LogEntryVersion)
+        self.start_edit(entry, "content", LogEntryVersion, access_check=_may_edit_entry)
 
     def _history(self):
         """View edit history for a log entry."""
@@ -877,10 +952,8 @@ class CmdLog(StrictSwitchMixin, EditingMixin, MuxCommand):
             caller.msg("Usage: |w+log/history <entry_id>[=<page>]|n")
             return
 
-        try:
-            entry = LogEntry.objects.get(pk=int(args))
-        except LogEntry.DoesNotExist:
-            caller.msg(f"No log entry found with ID #{args}.")
+        entry = _find_readable_entry(caller, args, include_deleted=True)
+        if entry is None:
             return
 
         page = 1
@@ -931,10 +1004,8 @@ class CmdLog(StrictSwitchMixin, EditingMixin, MuxCommand):
             caller.msg("Usage: |w+log/diff <entry_id>=<version>|n")
             return
 
-        try:
-            entry = LogEntry.objects.get(pk=int(lhs))
-        except LogEntry.DoesNotExist:
-            caller.msg(f"No log entry found with ID #{lhs}.")
+        entry = _find_readable_entry(caller, lhs, include_deleted=True)
+        if entry is None:
             return
 
         self.view_diff(entry, LogEntryVersion, int(rhs))
