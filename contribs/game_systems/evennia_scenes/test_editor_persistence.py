@@ -40,3 +40,36 @@ class ScenesEditorPersistence(EditorPersistenceMixin, EvenniaCommandTest):
             self.assertFalse(editor._savefunc(self.char1, editor._buffer))
         self.assertIn("no longer exists", msg.call_args[0][0])
         editor.quit()
+
+    def _restore_and_try_saving(self, caller):
+        """Reload *caller*'s editor, then save; return all text they were sent."""
+        with patch.object(caller, "msg") as msg:
+            editor = self.reload_editor(caller)
+            self.assertFalse(editor._savefunc(caller, "An edit after losing access"))
+        editor.quit()
+        return "\n".join(str(call) for call in msg.call_args_list)
+
+    def test_log_edit_restored_after_scene_turns_private_shows_and_saves_nothing(self):
+        entry = LogEntry.create_entry(self.scene, self.char2, "A public pose")
+        self.call(CmdLog(), f"/edit {entry.pk}", caller=self.char2)
+        # The author isn't invited, so a view-private scene shuts them out.
+        Scene.all_objects.filter(pk=self.scene.pk).update(privacy=Scene.Privacy.VIEW_PRIVATE)
+        LogEntry.objects.filter(pk=entry.pk).update(content="A private revision")
+        output = self._restore_and_try_saving(self.char2)
+        self.assertNotIn("A private revision", output)
+        self.assertIn("You can no longer edit this", output)
+        entry.refresh_from_db()
+        self.assertEqual(entry.content, "A private revision")
+        self.assertFalse(LogEntryVersion.objects.filter(parent=entry).exists())
+
+    def test_description_restored_after_archive_shows_and_saves_nothing(self):
+        Scene.all_objects.filter(pk=self.scene.pk).update(creator=self.char2)
+        self.call(CmdScene(), f"/desc {self.scene.scene_number}", caller=self.char2)
+        Scene.all_objects.filter(pk=self.scene.pk).update(
+            is_archived=True, description="An archived summary"
+        )
+        output = self._restore_and_try_saving(self.char2)
+        self.assertNotIn("An archived summary", output)
+        self.assertIn("You can no longer edit this scene's description", output)
+        self.scene.refresh_from_db()
+        self.assertEqual(self.scene.description, "An archived summary")

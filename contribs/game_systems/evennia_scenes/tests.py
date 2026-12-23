@@ -2112,6 +2112,42 @@ class TestInGameSceneReaders(EvenniaTest):
         self.assertEqual(msgs, ["That scene is private."])
         self.assertFalse(self.char2.attributes.get("scenes_description_editor"))
 
+    def test_desc_by_number_edits_that_scene_while_another_runs(self):
+        running = _scene(self.room1, self.char2, "Running", status=Scene.Status.OPEN)
+        self.room1.active_scene_id = running.pk
+        target = _scene(self.room1, self.char2, "Earlier")
+        _capture(self.char2)
+        _scene_cmd(self.char2, ["desc"], str(target.scene_number))
+        self.assertEqual(
+            self.char2.attributes.get("scenes_description_editor"), {"scene_pk": target.pk}
+        )
+        self.char2.ndb._eveditor.quit()
+        # The number is checked too: the running scene can't stand in for it.
+        hidden = self._private_scene(self.char1)
+        msgs = _capture(self.char2)
+        _scene_cmd(self.char2, ["desc"], str(hidden.scene_number))
+        self.assertEqual(msgs, ["That scene is private."])
+        msgs = _capture(self.char2)
+        _scene_cmd(self.char2, ["desc"], "soon")
+        self.assertEqual(msgs, ["Usage: |w+scene/desc [<scene_number>]|n"])
+        self.assertFalse(self.char2.attributes.get("scenes_description_editor"))
+
+    def test_log_number_with_page_shows_that_page(self):
+        from evennia_scenes.commands import LOG_ENTRIES_PER_PAGE
+
+        scene = _scene(self.room1, self.char2, "Long Scene")
+        for i in range(LOG_ENTRIES_PER_PAGE + 1):
+            LogEntry.create_entry(scene=scene, author=self.char2, content=f"Pose {i}.")
+        msgs = _capture(self.char2)
+        _log_cmd(self.char2, args=str(scene.scene_number))
+        self.assertIn(f"Use |w+log {scene.scene_number}=<page>|n", "\n".join(map(str, msgs)))
+        for switches in ((), ["ic"]):
+            msgs = _capture(self.char2)
+            _log_cmd(self.char2, switches, str(scene.scene_number), rhs="2")
+            output = "\n".join(map(str, msgs))
+            self.assertIn("(page 2/2)", output)
+            self.assertIn(f"Pose {LOG_ENTRIES_PER_PAGE}.", output)
+
 
 class TestLogEntryReadersFollowSceneVisibility(EvenniaTest):
     """``+log/edit``, ``/history`` and ``/diff`` by entry id."""

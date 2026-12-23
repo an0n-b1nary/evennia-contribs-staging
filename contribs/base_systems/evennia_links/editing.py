@@ -32,16 +32,47 @@ from evennia.utils.eveditor import EvEditor
 VERSIONS_PER_PAGE = 10
 
 
-def _load_func(caller):
-    """EvEditor loadfunc: return the current field content."""
-    ctx = caller.attributes.get("links_editing_context")
-    if not ctx:
-        return ""
+def _module_function_path(func, what):
+    """Return *func*'s import path, refusing closures, lambdas and bound methods."""
+    path = f"{func.__module__}.{func.__name__}"
+    try:
+        found = import_string(path)
+    except ImportError:
+        found = None
+    if found is not func:
+        raise ValueError(f"Editor {what} must be module-level functions.")
+    return path
+
+
+def _editable_instance(caller, ctx):
+    """Return the record *ctx* edits, or None after telling *caller* why not.
+
+    The access check runs again here because a persistent editor outlives the
+    command that opened it: a reload restores it through ``_load_func``, and a
+    save may come long after access was granted.
+    """
     model_class = apps.get_model(*ctx["model_class"])
     try:
         instance = model_class.objects.get(pk=ctx["instance_pk"])
     except model_class.DoesNotExist:
         caller.msg("|rError: the object you were editing no longer exists.|n")
+        return None
+    check = ctx.get("access_check")
+    if check and not import_string(check)(caller, instance):
+        caller.msg(
+            "|rYou can no longer edit this, so it can't be saved. Use |w:q|r to close the editor.|n"
+        )
+        return None
+    return instance
+
+
+def _load_func(caller):
+    """EvEditor loadfunc: return the current field content."""
+    ctx = caller.attributes.get("links_editing_context")
+    if not ctx:
+        return ""
+    instance = _editable_instance(caller, ctx)
+    if instance is None:
         return ""
     return getattr(instance, ctx["field_name"], "")
 
@@ -53,11 +84,8 @@ def _save_func(caller, buffer):
         caller.msg("|rError: no editing context found.|n")
         return False
 
-    model_class = apps.get_model(*ctx["model_class"])
-    try:
-        instance = model_class.objects.get(pk=ctx["instance_pk"])
-    except model_class.DoesNotExist:
-        caller.msg("|rError: the object you were editing no longer exists.|n")
+    instance = _editable_instance(caller, ctx)
+    if instance is None:
         return False
 
     old_content = getattr(instance, ctx["field_name"], "")
@@ -122,8 +150,17 @@ class EditingMixin:
     Provides start_edit, start_new_edit, view_versions, do_rollback, view_diff.
     """
 
-    def start_edit(self, instance, field_name="content", version_model_class=None):
-        """Begin an EvEditor session on an existing object's text field."""
+    def start_edit(
+        self, instance, field_name="content", version_model_class=None, *, access_check=None
+    ):
+        """Begin an EvEditor session on an existing object's text field.
+
+        *access_check*, a module-level ``check(caller, instance) -> bool``, is
+        asked again whenever the editor loads the record (including when a
+        reload restores it) and before every save. When it returns False the
+        editor shows nothing new and saves nothing. Check access before calling
+        ``start_edit`` as well, so the caller gets a specific refusal.
+        """
         caller = self.caller
         if caller.attributes.get("links_editing_context"):
             caller.msg(
@@ -132,6 +169,7 @@ class EditingMixin:
             )
             return
 
+        check_path = _module_function_path(access_check, "access checks") if access_check else None
         caller.attributes.add(
             "links_editing_context",
             {
@@ -143,6 +181,7 @@ class EditingMixin:
                     if version_model_class
                     else None
                 ),
+                "access_check": check_path,
             },
         )
         EvEditor(
@@ -165,9 +204,7 @@ class EditingMixin:
             return
 
         # Reject closures, lambdas and bound methods before storing any state.
-        path = f"{callback.__module__}.{callback.__name__}"
-        if import_string(path) is not callback:
-            raise ValueError("Editor creation callbacks must be module-level functions.")
+        path = _module_function_path(callback, "creation callbacks")
         caller.attributes.add(
             "links_editing_context",
             {

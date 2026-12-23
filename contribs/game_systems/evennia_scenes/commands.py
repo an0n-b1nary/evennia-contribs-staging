@@ -90,6 +90,26 @@ def _is_scene_owner(character, scene):
     return scene.creator == character or _is_staff(character)
 
 
+def _may_edit_description(character, scene):
+    """+scene/desc's rule: a scene owner who can still read the scene."""
+    return _is_scene_owner(character, scene) and _can_read_scene(character, scene)
+
+
+def _may_edit_entry(character, entry):
+    """+log/edit's rule: the author or staff, on a live entry in a readable, unarchived scene.
+
+    The editor asks this again when a reload restores it and before each save,
+    so a scene that turned private meanwhile shows and saves nothing.
+    """
+    scene = entry.scene
+    return (
+        not entry.is_deleted
+        and not scene.is_archived
+        and _can_read_scene(character, scene)
+        and (entry.author == character or _is_staff(character))
+    )
+
+
 def _scene_web_path(pk):
     """Return a relative or absolute URL for a scene's web page.
 
@@ -105,17 +125,33 @@ def _scene_web_path(pk):
 # ---------------------------------------------------------------------------
 
 
+def _desc_scene(caller, ctx):
+    """Return the scene the description editor edits, or None after saying why not.
+
+    Access is checked again because the editor is persistent: a reload
+    restores it through ``_desc_load``, and a save can come much later.
+    """
+    try:
+        scene = Scene.all_objects.get(pk=ctx["scene_pk"])
+    except Scene.DoesNotExist:
+        caller.msg("|rError: the scene no longer exists.|n")
+        return None
+    if not _may_edit_description(caller, scene):
+        caller.msg(
+            "|rYou can no longer edit this scene's description, so it can't be saved. "
+            "Use |w:q|r to close the editor.|n"
+        )
+        return None
+    return scene
+
+
 def _desc_load(caller):
     """Load the scene description into the editor."""
     ctx = caller.attributes.get("scenes_description_editor")
     if not ctx:
         return ""
-    try:
-        scene = Scene.all_objects.get(pk=ctx["scene_pk"])
-    except Scene.DoesNotExist:
-        caller.msg("|rError: the scene no longer exists.|n")
-        return ""
-    return scene.description
+    scene = _desc_scene(caller, ctx)
+    return scene.description if scene else ""
 
 
 def _desc_save(caller, buffer):
@@ -124,10 +160,8 @@ def _desc_save(caller, buffer):
     if not ctx:
         caller.msg("|rError: no scene editing context found.|n")
         return False
-    try:
-        scene = Scene.all_objects.get(pk=ctx["scene_pk"])
-    except Scene.DoesNotExist:
-        caller.msg("|rError: the scene no longer exists.|n")
+    scene = _desc_scene(caller, ctx)
+    if scene is None:
         return False
     scene.description = buffer.strip()
     scene.save(update_fields=["description"])
@@ -151,7 +185,8 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
         +scene/close                        - Close (pause) the active scene
         +scene/resume [<scene_number>]      - Resume a closed scene
         +scene/title <text>                 - Set or change the scene title
-        +scene/desc                         - Edit scene description (EvEditor)
+        +scene/desc [<scene_number>]        - Edit a scene's description (EvEditor);
+                                              the active scene if no number
         +scene/privacy <public|pose-private|view-private>
                                             - Set scene privacy tier
         +scene/invite <character>           - Invite a character to pose
@@ -423,10 +458,14 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
     def _desc(self):
         """Edit the scene description via EvEditor."""
         caller = self.caller
-        scene = self._get_active_scene()
+        arg = self.args.strip() if self.args else ""
 
-        if not scene and self.args and self.args.strip().isdigit():
-            scene_number = int(self.args.strip())
+        # A number names the scene to edit, even in a room with a running one.
+        if arg:
+            if not arg.isdigit():
+                caller.msg("Usage: |w+scene/desc [<scene_number>]|n")
+                return
+            scene_number = int(arg)
             scene = _find_readable_scene(
                 caller,
                 {"scene_number": scene_number},
@@ -434,10 +473,11 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
             )
             if scene is None:
                 return
-
-        if not scene:
-            caller.msg("There is no active scene in this room.")
-            return
+        else:
+            scene = self._get_active_scene()
+            if not scene:
+                caller.msg("There is no active scene in this room.")
+                return
 
         if not _is_scene_owner(caller, scene):
             caller.msg("Only the scene creator or staff can edit the description.")
@@ -817,9 +857,8 @@ class CmdLog(StrictSwitchMixin, EditingMixin, MuxCommand):
         """View a scene's log entries."""
         caller = self.caller
 
-        args = self.args.strip() if self.args else ""
-        if not args and self.lhs:
-            args = self.lhs.strip()
+        # lhs is the scene number; "=<page>", if given, is the rhs.
+        args = self.lhs.strip() if self.lhs else ""
 
         if not args:
             scene_id = getattr(caller.location, "active_scene_id", None)
@@ -902,7 +941,7 @@ class CmdLog(StrictSwitchMixin, EditingMixin, MuxCommand):
             caller.msg("Cannot edit entries in an archived scene.")
             return
 
-        self.start_edit(entry, "content", LogEntryVersion)
+        self.start_edit(entry, "content", LogEntryVersion, access_check=_may_edit_entry)
 
     def _history(self):
         """View edit history for a log entry."""

@@ -209,6 +209,15 @@ read it from `caller.attributes.get("links_editing_context")["create_context"]`.
 Use plain values such as strings and IDs in that metadata. The editor removes
 its context on quit, including save-and-quit.
 
+A persistent editor outlives the command that opened it, so access granted when it
+opened may be gone by the time it is restored or saved. Pass
+`start_edit(post, ..., access_check=can_edit_post)`, where `can_edit_post(caller, post)`
+is a module-level function returning True or False. The editor asks it again
+whenever it loads the record, including when a reload restores it, and before every
+save. A refusal shows nothing new, saves nothing and tells the caller to close the
+editor with `:q`. Check access before calling `start_edit` too, so the caller gets a
+specific refusal.
+
 `EditingMixin` is imported lazily — bringing in `evennia_links` does **not**
 import `EvEditor` until `EditingMixin` is first accessed, so model-only consumers
 pay no extra import cost.

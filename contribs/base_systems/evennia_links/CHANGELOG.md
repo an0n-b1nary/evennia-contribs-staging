@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.8.20] - 2026-12-22
+
+- `EditingMixin.start_edit` takes an optional `access_check`, a module-level
+  `check(caller, instance)` function. The editor asks it again when it loads the
+  record, including when a reload restores a persistent editor, and before every
+  save. A refusal shows nothing new and saves nothing.
+
 ## [0.8.19] - 2026-12-12
 
 - Add the optional topic catalog and transactional producer capability.

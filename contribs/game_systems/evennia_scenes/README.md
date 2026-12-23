@@ -280,6 +280,12 @@ a scene you can't read gets the same "not found" message as one that doesn't
 exist. Bare `+scene` still shows the room's running scene to anyone in the
 room, since its title is announced there.
 
+`+scene/desc <number>` edits that scene even while another runs in the room;
+without a number it edits the running scene. The `+log/edit` and `+scene/desc`
+editors survive reloads, so they check access again when a reload restores them
+and before each save. An author who lost access meanwhile, for example because
+the scene became view-private, sees nothing new and can't save.
+
 ---
 
 ## Map tile overlays (optional partner: evennia-maps)

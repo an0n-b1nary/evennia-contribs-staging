@@ -12,6 +12,12 @@
 
 - The website's log-entry edit page refuses an author who can no longer read the scene.
 
+- The `+log/edit` and `+scene/desc` editors check access again when a reload restores them and before each save. An author who lost access meanwhile, for example because the scene became view-private, sees nothing new and can't save. Requires evennia-links 0.8.20.
+
+- `+scene/desc <number>` edits the numbered scene even in a room with a running one, instead of the running scene.
+
+- Fix `+log <number>=<page>`, which refused every page, including the one `+log` suggests.
+
 - Preserve editor buffers and their save context across reloads and restarts.
 
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.
