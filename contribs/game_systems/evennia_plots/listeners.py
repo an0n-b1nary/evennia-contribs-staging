@@ -19,8 +19,9 @@ def on_scene_linked_to_thread(sender, thread, scene, linked_by, **kwargs):
     """Auto-create PlotParticipant records when a Scene is linked to a PlotThread.
 
     Called when the scene_linked_to_thread signal fires (from
-    ScenePlotLink.create_link). Creates a PlotParticipant for each active
-    SceneParticipant of the linked scene. Uses get_or_create to be idempotent
+    ScenePlotLink.create_link). Creates a PlotParticipant for each seated
+    (participant-role) active SceneParticipant of the linked scene; observers
+    are skipped. Uses get_or_create to be idempotent
     — safe to call repeatedly if the same scene is linked more than once.
 
     Args:
@@ -32,7 +33,9 @@ def on_scene_linked_to_thread(sender, thread, scene, linked_by, **kwargs):
     from evennia_plots.models import PlotParticipant
 
     try:
-        participants = scene.participants.filter(is_active=True).select_related("character")
+        participants = scene.participants.filter(is_active=True, role="participant").select_related(
+            "character"
+        )
         for sp in participants:
             if sp.character_id is None:
                 continue

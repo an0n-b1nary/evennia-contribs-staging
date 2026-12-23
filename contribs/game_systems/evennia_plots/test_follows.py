@@ -402,6 +402,28 @@ class PlotFollowTests(EvenniaTest):
         self.assertEqual(self.plot.participants.filter(character=self.char2).count(), 1)
         self.assertEqual(len(project_links(self.plot, Kind.SCENE, self.char1)), 1)
 
+    def test_scene_link_adds_seated_participants_not_observers(self):
+        from django.apps import apps
+
+        if not apps.is_installed("evennia_scenes"):
+            self.skipTest("optional Scenes partner is absent")
+        from evennia.utils.create import create_object
+
+        from evennia_plots.models import ScenePlotLink
+        from evennia_scenes.models import Scene, SceneParticipant
+
+        walk_in = create_object("evennia.objects.objects.DefaultCharacter", key="Walk-in")
+        scene = Scene.objects.create(title="Seats and observers", creator=self.char1)
+        SceneParticipant.objects.create(
+            scene=scene, character=self.char2, is_active=True, role="participant"
+        )
+        SceneParticipant.objects.create(
+            scene=scene, character=walk_in, is_active=True, role="observer"
+        )
+        ScenePlotLink.create_link(scene, self.plot, self.char1)
+        self.assertTrue(self.plot.participants.filter(character=self.char2).exists())
+        self.assertFalse(self.plot.participants.filter(character=walk_in).exists())
+
     def test_stale_lifecycle_commands_recheck_under_writer(self):
         from evennia_plots import models, signals
 
