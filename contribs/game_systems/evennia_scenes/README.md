@@ -189,7 +189,7 @@ dependency is added.
 
 | Setting | Default | Description |
 |---|---|---|
-| `SCENES_STAFF_LOCK` | `"cmd:perm(Builder)"` | Lock expression for staff operations in `+scene` and `+log`. |
+| `SCENES_STAFF_LOCK` | `"cmd:perm(Builder)"` | Lock expression for staff operations in `+scene` and `+log`; also grants a seat in pose-private and view-private scenes without an invite. |
 | `SCENES_REGIONS_APP_LABEL` | `"evennia_regions"` | Optional regions app providing room visibility and detail pages. |
 | `SCENES_LORE_APP_LABEL` | `"evennia_lore"` | Optional lore app used for published scene-linked entries. |
 | `SCENES_PLOTS_APP_LABEL` | `"evennia_plots"` | Optional plots app used for public and invite-only scene-linked threads. |

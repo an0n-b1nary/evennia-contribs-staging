@@ -209,10 +209,11 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
         poses still show in the room and are logged, but they stay observers,
         are warned each time, and the creator is told once. OOC never takes a
         seat or counts as a pose. Switching a scene to pose-private or
-        view-private invites everyone who holds a seat. Participant lists and
-        counts show participants only. A scene observer has no seat in that
-        scene's log or participant list. This is separate from +pot/obs,
-        Posing's observe mode.
+        view-private invites its participants (including any who used
+        +scene/leave). Participant lists and counts show participants only.
+        A scene observer isn't listed as a participant, and their poses don't
+        count toward the scene. This is separate from +pot/obs, Posing's
+        observe mode.
 
     Scenes represent active RP sessions. Closed public and pose-private scenes
     appear automatically on the web log browser — no separate publish step is

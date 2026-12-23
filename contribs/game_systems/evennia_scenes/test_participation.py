@@ -291,6 +291,8 @@ class TestRunnerNotice(SeatTestBase):
         self.assertEqual([t for t in _texts(runner_inbox) if NOTICE in t], [])
 
         self.bring_online(self.runner)
+        # The notice reaches the creator wherever they are, not only in the room.
+        self.runner.location = self.room2
         capture_to_scene(self.char2, "again.")
         capture_to_scene(self.char2, "and again.")
         self.assertIsNotNone(self.row(scene, self.char2).runner_notified_at)
@@ -433,10 +435,16 @@ class TestParticipantOnlyReaders(SeatTestBase):
 
         live = self._render(SceneLiveListView)
         self.assertEqual([s.participant_count for s in live.context_data["scenes"]], [1])
-        self.assertIn("</span>1</td>", live.content.decode())
+        cell = 'aria-hidden="true">Participants</span>{}</td>'
+        live_html = live.content.decode()
+        self.assertIn(cell.format(1), live_html)
+        self.assertNotIn(cell.format(2), live_html)
         self.scene.close()
         archive = self._render(SceneListView)
         self.assertEqual([s.participant_count for s in archive.context_data["scenes"]], [1])
+        archive_html = archive.content.decode()
+        self.assertIn(cell.format(1), archive_html)
+        self.assertNotIn(cell.format(2), archive_html)
 
     def test_api_participant_count(self):
         from rest_framework.test import APIRequestFactory, force_authenticate
