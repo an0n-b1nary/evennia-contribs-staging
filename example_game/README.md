@@ -69,7 +69,8 @@ OOC text is logged but never locks a build, counts as IC activity or takes a
 scene seat. The one seam that still can't auto-wire is `Room.at_object_receive`
 → `evennia_scenes`' `register_room_entry`, per that contrib's README ("Evennia
 ships no room-receive signal; you must call this manually"); it records
-arriving characters as scene observers until they pose or are invited.
+arriving characters as scene observers until they take a seat (a pose in a
+public scene, `+scene/join`, or an invite).
 
 ### NPCs
 

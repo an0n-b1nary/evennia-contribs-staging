@@ -129,6 +129,8 @@ class TestSceneParticipationSeams(EvenniaTest):
         self.account.puppet_object(self.session, runner)
         self.assertEqual(runner.sessions.count(), 1)
         scene = self.open_scene(runner, privacy="pose_private")
+        # The notice reaches the creator wherever they are, not only in the room.
+        runner.move_to(self.room2, quiet=True)
         actor_inbox = self.inbox(self.char2)
         runner_inbox = self.inbox(runner)
 
