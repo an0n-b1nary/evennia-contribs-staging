@@ -7,19 +7,20 @@
 
 {% block titleblock %}{{ page_title }}{% endblock %}
 
-{% block breadcrumbs %}
-<nav aria-label="Breadcrumb" class="evennia-boards-breadcrumb container mt-2">
+{% block content %}
+<nav aria-label="Breadcrumb" class="evennia-boards-breadcrumb">
   <ol class="breadcrumb bg-transparent px-0">
     <li class="breadcrumb-item"><a href="{% url 'evennia_boards:board-list' %}">Bulletin Boards</a></li>
     <li class="breadcrumb-item"><a href="{% url 'evennia_boards:board-detail' board.pk %}">{{ board.name }}</a></li>
-    <li class="breadcrumb-item active" aria-current="page">
-      {% if parent_post %}Reply{% else %}New Post{% endif %}
-    </li>
+    {% if parent_post_number %}
+    <li class="breadcrumb-item">{% if parent_post %}<a href="{% url 'evennia_boards:post-detail' board.pk parent_post.pk %}">Post #{{ parent_post_number }}</a>{% else %}Post #{{ parent_post_number }}{% endif %}</li>
+    <li class="breadcrumb-item active" aria-current="page">Reply</li>
+    {% else %}
+    <li class="breadcrumb-item active" aria-current="page">New Post</li>
+    {% endif %}
   </ol>
 </nav>
-{% endblock %}
 
-{% block content %}
 <h1>{{ page_title }}</h1>
 
 {% if parent_post %}
@@ -42,34 +43,12 @@
 </div>
 {% endif %}
 
-{% if form.errors %}
-<div class="alert alert-danger" role="alert">
-  <strong>Please correct the errors below.</strong>
-</div>
-{% endif %}
+{% include "evennia_accessibility/_form_errors.html" with form=form %}
 
 <form method="post" novalidate>
   {% csrf_token %}
-  {% for field in form %}
-  <div class="form-group">
-    <label for="{{ field.id_for_label }}">{{ field.label }}</label>
-    {{ field }}
-    {% if field.errors %}
-    <div class="invalid-feedback d-block" id="{{ field.id_for_label }}_errors">
-      {% for error in field.errors %}{{ error }}{% endfor %}
-    </div>
-    {% endif %}
-    {% if field.help_text %}
-    <small class="form-text text-muted" id="{{ field.id_for_label }}_help">{{ field.help_text }}</small>
-    {% endif %}
-  </div>
-  {% endfor %}
-  {% include "evennia_accessibility/_acting_as.html" %}
-  <div class="d-flex evennia-boards-gap">
-    <button type="submit" class="btn btn-primary"{% if acting_character %} aria-describedby="form-acting-as"{% endif %}>Post</button>
-    {% if cancel_url %}
-    <a href="{{ cancel_url }}" class="btn btn-outline-secondary">Cancel</a>
-    {% endif %}
-  </div>
+  {% include "evennia_accessibility/_form_field.html" with field=form.title %}
+  {% include "evennia_accessibility/_form_field.html" with field=form.content %}
+  {% include "evennia_accessibility/_form_actions.html" with submit_label="Post" cancel_url=cancel_url %}
 </form>
 {% endblock %}

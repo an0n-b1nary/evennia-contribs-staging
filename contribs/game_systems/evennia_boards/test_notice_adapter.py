@@ -609,6 +609,65 @@ class BoardsActivityTests(EvenniaTest):
         [history] = self.alerts_for_history()
         self.assertEqual({event.payload["post"] for event in history.events}, {older.pk, newer.pk})
 
+    def test_web_post_page_and_mark_read_resolve_only_covered_activity(self):
+        from django.conf import settings
+        from django.contrib.messages.storage.fallback import FallbackStorage
+        from django.test import RequestFactory
+        from django.urls import reverse
+
+        from evennia_boards.views import BoardDetailView, BoardMarkReadView, PostDetailView
+        from evennia_notices.models import BoardPostActivity
+
+        first = self.post()
+        second = self.post()
+        factory = RequestFactory()
+
+        def request(method, url):
+            req = getattr(factory, method)(url)
+            req.user = self.account
+            req.session = import_module(settings.SESSION_ENGINE).SessionStore()
+            req._messages = FallbackStorage(req)
+            return req
+
+        board_url = reverse("evennia_boards:board-detail", args=[self.board.pk])
+        BoardDetailView.as_view()(request("get", board_url), pk=self.board.pk).render()
+        self.assertEqual(len(self.alerts()[0].events), 2)
+        self.assertFalse(BoardReadMark.objects.filter(account=self.account).exists())
+
+        post_url = reverse("evennia_boards:post-detail", args=[self.board.pk, first.pk])
+        response = PostDetailView.as_view()(
+            request("get", post_url), pk=self.board.pk, post_id=first.pk
+        )
+        self.assertEqual(len(self.alerts()[0].events), 2)
+        response.render()
+        self.assertEqual(
+            dict(
+                BoardPostActivity.objects.filter(account=self.account).values_list(
+                    "post_id", "state"
+                )
+            ),
+            {first.pk: BoardPostActivity.State.RESOLVED, second.pk: BoardPostActivity.State.ACTIVE},
+        )
+        self.assertContains(response, "Private prose")
+        self.assertEqual([event.payload["post"] for event in self.alerts()[0].events], [second.pk])
+        self.assertContains(
+            response, reverse("evennia_boards:post-detail", args=[self.board.pk, second.pk])
+        )
+        self.assertFalse(BoardReadMark.objects.filter(account=self.account).exists())
+
+        mark_url = reverse("evennia_boards:board-mark-read", args=[self.board.pk])
+        response = BoardMarkReadView.as_view()(request("post", mark_url), pk=self.board.pk)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            set(
+                BoardPostActivity.objects.filter(account=self.account).values_list(
+                    "state", flat=True
+                )
+            ),
+            {BoardPostActivity.State.RESOLVED},
+        )
+        self.assertFalse(self.alerts())
+
     def test_resubscribe_requires_fresh_inbox_activity(self):
         self.post()
         self.subscription.delete()
@@ -1162,7 +1221,7 @@ class StandaloneActivityTests(EvenniaTest):
         Post.create_post(self.board, None, "Third", "Prose")
         before = Subscription.objects.filter(pk=self.subscription.pk).values().get()
         commit_rendered_state(self.account, opened_ids=[second.pk])
-        commit_rendered_state(self.account, board_id=self.board.pk, high_water=1)
+        BoardReadMark.objects.create(account=self.account, board=self.board, post_number=1)
         self.assertEqual(
             Subscription.objects.filter(pk=self.subscription.pk).values().get(), before
         )

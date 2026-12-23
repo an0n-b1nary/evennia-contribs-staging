@@ -10,8 +10,13 @@ It also owns the read state. A post is unread for an account when it is
 active, visible under the reader's current policy, above the account's
 ``BoardReadMark`` for its board, and has no ``PostReadReceipt`` for the
 account. ``unread_posts`` is the one predicate every Boards unread count and
-``+bb/new`` use. Marks and receipts affect unread state only; they never
-change presentation.
+``+bb/new`` use, and ``unread_on_board`` applies it to one board for the
+website's board page, post page, next-unread link and Mark board read
+button. Marks and receipts affect unread state only; they never change
+presentation.
+
+Only ``catch_up`` raises a ``BoardReadMark``. Page views and post reads
+record receipts only.
 """
 
 from dataclasses import dataclass
@@ -94,7 +99,10 @@ def read_marks(account, board_ids=None):
 
 
 def _raise_marks(account_id, marks):
-    """Raise board marks, never lowering one; unknown boards are skipped."""
+    """Raise board marks, never lowering one; unknown boards are skipped.
+
+    Only ``catch_up`` calls this.
+    """
     from evennia_boards.models import Board, BoardReadMark
 
     wanted = {}
@@ -317,15 +325,16 @@ def record_authored(account_id, post_id, using):
     )
 
 
-def commit_rendered_state(
-    account, *, placeholder_ids=(), opened_ids=(), board_id=None, high_water=None
-):
-    """Merge rendered receipts, opened posts and a full-board mark under one lock."""
+def commit_rendered_state(account, *, placeholder_ids=(), opened_ids=()):
+    """Merge rendered placeholder receipts and opened posts under one account lock.
+
+    Never moves a board mark.
+    """
     if not account or not account.pk:
         return
     placeholders = set(placeholder_ids)
     opened = set(opened_ids) - placeholders
-    if not placeholders and not opened and (board_id is None or high_water is None):
+    if not placeholders and not opened:
         # Nothing to write: don't take the account write lock for a plain page view.
         return
     from evennia_boards.models import PostReadReceipt
@@ -333,14 +342,6 @@ def commit_rendered_state(
     with transaction.atomic():
         locked_account = _lock_account(account)
         _lock_notice_recipients(locked_account)
-        if board_id is not None and high_water is not None:
-            _raise_marks(locked_account.pk, {board_id: high_water})
-            _resolve_notice_activity(
-                locked_account,
-                board_ids={board_id},
-                reconcile=False,
-                recipients_locked=True,
-            )
         _save_receipts(
             locked_account,
             placeholders,
@@ -428,6 +429,39 @@ class PostPresentation:
     parent_post: ParentPresentation | None
     parent_post_label: str | None
     is_placeholder: bool
+
+
+_POST_RELATIONS = ("author", "board", "parent_post", "parent_post__author")
+
+
+@dataclass(frozen=True)
+class PostThread:
+    """One post as ``+bb <board>/<post>`` and the website's post page show it.
+
+    ``root`` is None when the root is hidden from this viewer. ``replies``
+    holds the visible replies in ``post_number`` order.
+    """
+
+    root: PostPresentation | None
+    replies: tuple[PostPresentation, ...]
+
+    @property
+    def found(self):
+        """True when there is anything to show."""
+        return self.root is not None or bool(self.replies)
+
+    @property
+    def opened_ids(self):
+        """The root, unless it is hidden or shown as a placeholder."""
+        if self.root is None or self.root.is_placeholder:
+            return ()
+        return (self.root.pk,)
+
+    @property
+    def placeholder_ids(self):
+        """Every placeholder this thread shows, root or reply."""
+        shown = (self.root, *self.replies)
+        return tuple(post.pk for post in shown if post is not None and post.is_placeholder)
 
 
 class PolicyContext:
@@ -557,13 +591,36 @@ class PolicyContext:
         ids = set(post_ids).intersection(self.placeholder_ids)
         _save_receipts(self.account, ids)
 
-    def commit_read(self, opened_ids, shown_ids):
-        """Record opened posts and shown placeholders after a single-post read."""
-        placeholders = set(shown_ids) & self.placeholder_ids
+    def open_thread(self, root):
+        """Project one active post and its active replies for a single-post read.
+
+        ``root`` must be a fresh ``Post.objects`` row. Hide receipts are
+        persisted as for any projection; nothing is marked read until
+        ``commit_thread``.
+        """
+        from evennia_boards.models import Post
+
+        replies = list(
+            Post.objects.filter(parent_post=root)
+            .select_related(*_POST_RELATIONS)
+            .order_by("post_number")
+        )
+        projected = self.project_many([root, *replies])
+        return PostThread(
+            root=projected[root.pk],
+            replies=tuple(projected[row.pk] for row in replies if projected[row.pk] is not None),
+        )
+
+    def commit_thread(self, thread):
+        """Record a shown thread: the root is opened, shown placeholders are read.
+
+        Replies listed under the root stay unread unless they were shown as
+        placeholders. A hidden root opens nothing.
+        """
         commit_rendered_state(
             self.account,
-            placeholder_ids=placeholders,
-            opened_ids=set(opened_ids) - placeholders,
+            placeholder_ids=thread.placeholder_ids,
+            opened_ids=thread.opened_ids,
         )
 
 
@@ -706,6 +763,44 @@ def unread_post_count(
             persist_hidden=persist_hidden,
             account_locked=account_locked,
         )
+    )
+
+
+def unread_on_board(policy, board_id, *, marks=None, will_show_ids=(), persist_hidden=True):
+    """Return one board's unread active posts in ``+bb <board>`` order.
+
+    This applies ``unread_posts`` to the posts above the account's mark, the
+    same candidates ``+bb/new`` walks. No account, no read state: nothing is
+    unread.
+
+    Args:
+        policy (PolicyContext): The viewer's policy and account.
+        board_id (int): The board.
+        marks (dict, optional): A ``read_marks`` lookup to reuse.
+        will_show_ids (iterable, optional): Placeholders the caller shows now.
+        persist_hidden (bool, optional): Persist hide receipts found here.
+
+    Returns:
+        list: Unread ``Post`` rows in ``post_number`` order.
+    """
+    if not policy.account or not getattr(policy.account, "pk", None):
+        return []
+    from evennia_boards.models import Post
+
+    if marks is None:
+        marks = read_marks(policy.account, [board_id])
+    candidates = (
+        Post.objects.filter(board_id=board_id, post_number__gt=marks.get(board_id, 0))
+        .select_related(*_POST_RELATIONS)
+        .order_by("post_number")
+    )
+    return unread_posts(
+        policy.viewer,
+        candidates,
+        context=policy,
+        placeholder_ids=will_show_ids,
+        persist_hidden=persist_hidden,
+        marks=marks,
     )
 
 

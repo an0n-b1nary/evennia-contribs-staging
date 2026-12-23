@@ -30,6 +30,7 @@ from evennia_boards.presentation import (
     catch_up,
     commit_rendered_state,
     read_marks,
+    unread_posts,
 )
 from evennia_boards.test_notice_adapter import SOURCE
 
@@ -198,20 +199,40 @@ class BoardsWriterTests(TransactionTestCase):
             futures = [self.fork(pool, released(operation)) for operation in operations]
             return [future.result(timeout=15) for future in futures]
 
-    def test_concurrent_catchup_and_full_render_keep_the_highest_mark(self):
+    def test_concurrent_catchup_and_new_post_keep_later_posts_unread(self):
         for _ in range(3):
             self.create_post()
-        for render_mark in (5, 2):
-            with self.subTest(render_mark=render_mark):
-                BoardReadMark.objects.all().delete()
-                self.run_together(
-                    lambda: catch_up(self.account, [self.board.pk]),
-                    lambda render_mark=render_mark: commit_rendered_state(
-                        self.account, board_id=self.board.pk, high_water=render_mark
-                    ),
-                )
-                self.assertEqual(read_marks(self.account), {self.board.pk: max(render_mark, 3)})
-                self.assertEqual(BoardReadMark.objects.count(), 1)
+        for _ in range(3):
+            BoardReadMark.objects.all().delete()
+            tops, post = self.run_together(
+                lambda: catch_up(self.account, [self.board.pk]),
+                self.create_post,
+            )
+            top = Post.objects.filter(board=self.board).count()
+            mark = read_marks(self.account)[self.board.pk]
+            self.assertEqual(
+                [
+                    row.pk
+                    for row in unread_posts(self.account, Post.objects.filter(board=self.board))
+                ],
+                [post.pk] if mark < post.post_number else [],
+            )
+            # Catch-up covers the post only if it saw it inside the account lock.
+            self.assertEqual(mark, tops[self.board.pk])
+            self.assertIn(mark, (post.post_number - 1, post.post_number))
+            self.assertLessEqual(mark, top)
+            self.assertEqual(BoardReadMark.objects.count(), 1)
+
+    def test_concurrent_catchups_keep_a_higher_preserved_mark(self):
+        for _ in range(3):
+            self.create_post()
+        BoardReadMark.objects.create(account=self.account, board=self.board, post_number=9)
+        self.run_together(
+            lambda: catch_up(self.account, [self.board.pk]),
+            lambda: catch_up(self.account, [self.board.pk]),
+        )
+        self.assertEqual(read_marks(self.account), {self.board.pk: 9})
+        self.assertEqual(BoardReadMark.objects.count(), 1)
 
     def test_concurrent_open_and_hide_receipts_end_ignored(self):
         for _ in range(3):
@@ -281,8 +302,10 @@ class BoardsRowLockTests(TransactionTestCase):
             "evennia.DefaultCharacter", key="Reverse recipient author", nohome=True
         )
         author_account.characters.add(author)
-        first.characters.add(old_character, current_character)
-        second.characters.add(old_character, current_character)
+        first.characters.add(old_character)
+        first.characters.add(current_character)
+        second.characters.add(old_character)
+        second.characters.add(current_character)
 
         board = Board.objects.create(name="Reverse recipient lock board")
         with patch.object(notices, "post_committed"):
@@ -403,10 +426,11 @@ class BoardsRowLockTests(TransactionTestCase):
         from evennia.utils.create import create_account, create_object
 
         from evennia_links.notices import NoticeContext
+        from evennia_links.topics import make_topic
         from evennia_notices import services as notice_services
         from evennia_notices.models import BoardPostActivity, BoardPostDelivery, Recipient
         from evennia_notices.services import set_preference
-        from evennia_notices.topics import change_follow, make_topic
+        from evennia_notices.topics import change_follow
         from evennia_plots.follows import change_follow as follow_plot
         from evennia_plots.models import PlotBoardLink, PlotTag, PlotThread
 
@@ -425,8 +449,10 @@ class BoardsRowLockTests(TransactionTestCase):
         author_account = create_account("Linked lock author", "", "synthetic-linked-lock")
         author = create_object("evennia.DefaultCharacter", key="Linked lock author", nohome=True)
         author_account.characters.add(author)
-        first.characters.add(old_character, current_character)
-        second.characters.add(old_character, current_character)
+        first.characters.add(old_character)
+        first.characters.add(current_character)
+        second.characters.add(old_character)
+        second.characters.add(current_character)
 
         # Character PK and Recipient PK order deliberately disagree.
         current_recipient = Recipient.objects.create(character=current_character)
@@ -449,8 +475,7 @@ class BoardsRowLockTests(TransactionTestCase):
         set_preference(NoticeContext(second, current_character), "topics", "immediate")
         set_preference(NoticeContext(first, current_character), "plots", "off")
         set_preference(NoticeContext(second, current_character), "plots", "off")
-        with self.captureOnCommitCallbacks(execute=True):
-            PlotBoardLink.create_link(plot, post, linked_by=author)
+        PlotBoardLink.create_link(plot, post, linked_by=author)
 
         self.assertTrue(
             BoardPostDelivery.objects.filter(
@@ -555,9 +580,10 @@ class BoardsRowLockTests(TransactionTestCase):
     def test_handled_marker_serializes_with_native_unsubscribe_and_reenrollment(self):
         from evennia.utils.create import create_account, create_object
 
+        from evennia_boards.models import SubscriptionPostHandling
         from evennia_boards.subscriptions import unsubscribe
         from evennia_links.notices import NoticeContext
-        from evennia_notices.models import NoticeEvent, SubscriptionPostHandling
+        from evennia_notices.models import NoticeEvent
         from evennia_notices.services import set_preference
 
         account = create_account("Marker unsubscribe race", "", "synthetic-marker-unsubscribe")
@@ -673,7 +699,6 @@ class BoardsRowLockTests(TransactionTestCase):
         with (
             patch.object(notices, "_route_witness", side_effect=reserve),
             ThreadPoolExecutor(max_workers=1) as pool,
-            self.assertLogs("evennia", level="WARNING") as logs,
         ):
             with topic_write(Post, author):
                 post.title = "Edited while linking"
@@ -681,11 +706,23 @@ class BoardsRowLockTests(TransactionTestCase):
                 discovery = pool.submit(discover)
                 self.assertTrue(account_locked.wait(timeout=10))
                 linking.set()
+                # Discovery must release its account lock even while this
+                # producer still holds the conflicting post row lock.
+                discovery.result(timeout=10)
+                subscription.refresh_from_db()
+                self.assertEqual(subscription.discovery_post_id, before)
+                self.assertFalse(
+                    DeliveryReceipt.objects.filter(
+                        recipient__account=account, source="boards"
+                    ).exists()
+                )
+                self.assertTrue(
+                    StandaloneNoticeClaim.objects.filter(account=account, status="pending").exists()
+                )
                 _, created = PlotBoardLink.create_link(plot, post, linked_by=author)
                 self.assertTrue(created)
             discovery.result(timeout=15)
 
-        self.assertTrue(any("could not obtain lock on row" in message for message in logs.output))
         subscription.refresh_from_db()
         self.assertEqual(subscription.discovery_post_id, before)
         receipts = DeliveryReceipt.objects.filter(recipient__account=account, source="boards")

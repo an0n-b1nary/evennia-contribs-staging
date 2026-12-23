@@ -65,6 +65,8 @@ DEFAULT_PAGES: list[tuple[str, str]] = [
     ("scene-detail-closed", "/scenes/4/"),
     ("boards", "/boards/"),
     ("board-detail", "/boards/1/"),
+    # The first seeded post, on General.
+    ("board-post", "/boards/1/posts/1/"),
     # Both seeded boards now contain authored examples.
     ("board-detail-second", "/boards/2/"),
     ("lore", "/lore/"),

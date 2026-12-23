@@ -95,6 +95,33 @@ class NoticeSeams(EvenniaTest):
         self.assertNotContains(views.inbox(request).render(), "Example Coast Gazette")
         request.user = self.account
         request.session["puppet"] = self.char1.pk
+        from django.urls import resolve, reverse
+
+        from evennia_boards.models import PostReadReceipt
+
+        post_url = reverse("evennia_boards:post-detail", args=[activity.board_id, activity.post_id])
+        item = next(
+            item
+            for item in project(NoticeContext(self.account, self.char1), source="topics")
+            if "Example Coast linked post" in item.text
+        )
+        detail = views.detail(request, item.notice.public_ref).render()
+        self.assertContains(detail, f'href="{post_url}"')
+        self.assertFalse(
+            PostReadReceipt.objects.filter(account=self.account, post_id=activity.post_id).exists()
+        )
+        post_request = RequestFactory().get(post_url)
+        post_request.user = self.account
+        post_request.session = request.session
+        match = resolve(post_url)
+        match.func(post_request, **match.kwargs).render()
+        activity.refresh_from_db()
+        self.assertEqual(activity.state, BoardPostActivity.State.RESOLVED)
+        self.assertEqual(
+            PostReadReceipt.objects.get(account=self.account, post_id=activity.post_id).reason,
+            PostReadReceipt.Reason.OPENED,
+        )
+        self.assertNotContains(views.inbox(request).render(), "Example Coast linked post")
         LoreEntry.objects.get(title__startswith="Example Coast Gazette").archive()
         self.assertNotContains(views.inbox(request).render(), "Example Coast Gazette")
 

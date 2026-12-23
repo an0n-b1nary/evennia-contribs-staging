@@ -476,20 +476,14 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
             if not quiet_missing:
                 caller.msg("That post is no longer available.")
             return False
-        replies = list(
-            Post.objects.filter(parent_post=root)
-            .select_related("author", "board", "parent_post", "parent_post__author")
-            .order_by("post_number")
-        )
         policy = PolicyContext(caller, staff=is_staff(caller))
-        projected = policy.project_many([root, *replies])
-        root_view = projected[root.pk]
-        reply_views = [projected[row.pk] for row in replies if projected[row.pk] is not None]
+        thread = policy.open_thread(root)
+        root_view, reply_views = thread.root, thread.replies
+        if not thread.found:
+            if not quiet_missing:
+                caller.msg(f"No post #{root.post_number} on {board.name}.")
+            return False
         if root_view is None:
-            if not reply_views:
-                if not quiet_missing:
-                    caller.msg(f"No post #{root.post_number} on {board.name}.")
-                return False
             lines = [HIDDEN_PARENT_LABEL]
             for reply in reply_views:
                 author = "" if reply.is_placeholder else f" — {reply.author_name}"
@@ -499,7 +493,7 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
                 )
             caller.msg("\n".join(lines))
             # A hidden root opens nothing. Only shown placeholder replies count as read.
-            policy.commit_placeholders(reply.pk for reply in reply_views if reply.is_placeholder)
+            policy.commit_thread(thread)
             return True
 
         lines = [
@@ -531,10 +525,7 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
         caller.msg("\n".join(lines))
         # Only the root is opened. Replies listed under it stay unread unless
         # they were shown as placeholders.
-        policy.commit_read(
-            opened_ids=[] if root_view.is_placeholder else [root.pk],
-            shown_ids=[row.pk for row in [root_view, *reply_views] if row.is_placeholder],
-        )
+        policy.commit_thread(thread)
         return True
 
     def _reading_account(self):
@@ -547,17 +538,11 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
 
     def _unread_on(self, policy, boards):
         """Yield ``(board, unread rows)`` for each board, in order."""
-        from evennia_boards.models import Post
-        from evennia_boards.presentation import read_marks, unread_posts
+        from evennia_boards.presentation import read_marks, unread_on_board
 
         marks = read_marks(policy.account, [board.pk for board in boards])
         for board in boards:
-            candidates = (
-                Post.objects.filter(board=board, post_number__gt=marks.get(board.pk, 0))
-                .select_related("author", "board", "parent_post", "parent_post__author")
-                .order_by("post_number")
-            )
-            yield board, unread_posts(self.caller, candidates, context=policy, marks=marks)
+            yield board, unread_on_board(policy, board.pk, marks=marks)
 
     def _read_next(self):
         from evennia_boards.models import Board

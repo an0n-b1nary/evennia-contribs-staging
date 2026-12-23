@@ -43,7 +43,7 @@ visible. Without Social, board posts remain visible.
 
 ## On the website
 
-The website shows each board's newest post and, when you're logged in, how many you haven't read. Reading in game and on the website share one read state, so a post you've read either way isn't counted again in your login message.
+The website lists each board's newest post and, when you're logged in, how many posts you haven't read. A board's page lists its posts by title. Opening one marks just that post read, as `+bb <board>/<post>` does, and offers the next unread post on that board. **Mark board read** does what `+bb/catchup <board>` does: everything now on the board counts as read, and later posts stay unread. After you post, reply or edit on the website you land on that post. Reading in game and on the website share one read state, so a post you've read either way isn't counted again in your login message.
 
 
 In games with My Notices, subscribing starts alerts for future posts. New

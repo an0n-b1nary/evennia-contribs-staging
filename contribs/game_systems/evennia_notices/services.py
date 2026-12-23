@@ -518,23 +518,18 @@ def _route_locked(
         limit = getattr(settings, "NOTICES_ROUTINE_LIMIT", 500)
         if not event.action_kind and len(sources | {source}) > limit:
             raise RetryRouting
-        prior_events = (
-            list(
-                NoticeEvent.objects.using(using)
-                .filter(
-                    notice__recipient=owner,
-                    notice__source=source,
-                    replacement_key=event.replacement_key,
-                    inactive_at__isnull=True,
-                    read_at__isnull=True,
-                    cleared_at__isnull=True,
-                    notice__retired_at__isnull=True,
-                )
-                .select_related("notice__recipient")
+        prior_events = []
+        if event.replacement_key:
+            prior = NoticeEvent.objects.using(using).filter(
+                notice__recipient=owner,
+                notice__source=source,
+                replacement_key=event.replacement_key,
+                inactive_at__isnull=True,
+                notice__retired_at__isnull=True,
             )
-            if event.replacement_key
-            else []
-        )
+            if board_constituent:
+                prior = prior.filter(read_at__isnull=True, cleared_at__isnull=True)
+            prior_events = list(prior.select_related("notice__recipient"))
         if board_constituent and prior_events:
             live_board_event_ids = set(
                 BoardPostDelivery.objects.using(using)
@@ -576,11 +571,7 @@ def _route_locked(
                 replacement_key=event.replacement_key,
                 retired_at__isnull=True,
                 is_compacted=False,
-            ).exclude(
-                events__inactive_at__isnull=True,
-                events__read_at__isnull=True,
-                events__cleared_at__isnull=True,
-            ).update(retired_at=timezone.now())
+            ).exclude(events__inactive_at__isnull=True).update(retired_at=timezone.now())
         key = None
         group_key = getattr(adapter, "routine_group_key", None)
         if not event.action_kind and not event.replacement_key and group_key:
@@ -825,7 +816,7 @@ def project(
                 if storage_ready(using):
                     with transaction.atomic(using=using):
                         account = _lock_account(context.account.pk, using=using)
-                        reconcile_legacy_account(account, using=using)
+                        reconcile_legacy_account(account, using=using, projection=True)
     scoped_history_ids = _scoped_board_event_ids(
         context,
         using=using,
@@ -1370,15 +1361,24 @@ def maintain(now=None):
             identity[0] if identity[0] else identity[1],
         )
     )
-    for identity in recipient_identities:
+
+    def maintain_owner(identity):
         account_id, character_id = identity
         from evennia.objects.models import ObjectDB
 
+        owner_identity = ("account", account_id) if account_id else ("character", character_id)
+        owner_fields = {f"{owner_identity[0]}_id": owner_identity[1]}
+        owner = Recipient.objects.filter(**owner_fields).first()
+        if owner is None:
+            return 0, 0
+        # Outside the transaction, discover the account lock set. SQLite's
+        # first statement inside atomic must be a write to avoid a read snapshot
+        # that cannot be upgraded while another writer holds the database.
+        account_ids = account_ids_for_recipient(owner)
+        owner_removed = 0
         with transaction.atomic():
-            owner_identity = ("account", account_id) if account_id else ("character", character_id)
-            account_ids = account_ids_for_recipient(
-                Recipient.objects.get(**{f"{owner_identity[0]}_id": owner_identity[1]})
-            )
+            if not account_ids:
+                _lock_recipients({owner_identity})
             locked_accounts = {
                 lock_account_id: _lock_account(lock_account_id)
                 for lock_account_id in sorted(account_ids)
@@ -1402,7 +1402,8 @@ def maintain(now=None):
             present_identities = {
                 ("account", aid) if aid else ("character", cid) for aid, cid in present
             }
-            _lock_recipients(present_identities)
+            if account_ids:
+                _lock_recipients(present_identities)
             if (
                 not account_recipient_identities(
                     account_ids,
@@ -1411,7 +1412,9 @@ def maintain(now=None):
                 <= lock_identities
             ):
                 raise RetryRouting
-            owner = Recipient.objects.get(**{f"{owner_identity[0]}_id": owner_identity[1]})
+            owner = Recipient.objects.get(**owner_fields)
+            if account_ids_for_recipient(owner) - account_ids:
+                raise RetryRouting
             if board_activity_ready and (
                 owner.receipts.filter(
                     source="boards",
@@ -1504,7 +1507,7 @@ def maintain(now=None):
             for row in rows:
                 outcome = outcomes[row.pk]
                 if outcome.status == "invalid" or (account_id and outcome.status == "hidden"):
-                    removed += int(remove_event(row))
+                    owner_removed += int(remove_event(row))
                 elif (
                     row.action_kind
                     and outcome.status == "visible"
@@ -1519,10 +1522,16 @@ def maintain(now=None):
                     ]
                     clock = min(clocks) if clocks else None
                     if clock and clock <= cutoff:
-                        removed += int(remove_event(row))
+                        owner_removed += int(remove_event(row))
             Notice.objects.filter(recipient=owner, events__isnull=True).delete()
             owner.routine_groups.filter(expires_at__lte=now).delete()
-            compacted += _compact_locked(owner, now)
+            owner_compacted = _compact_locked(owner, now)
+        return owner_removed, owner_compacted
+
+    for identity in recipient_identities:
+        owner_removed, owner_compacted = _retry(lambda identity=identity: maintain_owner(identity))
+        removed += owner_removed
+        compacted += owner_compacted
     prune_evidence(cutoff)
     return {"removed": removed, "compacted": compacted}
 

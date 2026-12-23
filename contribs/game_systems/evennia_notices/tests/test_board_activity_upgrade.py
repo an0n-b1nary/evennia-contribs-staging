@@ -235,7 +235,13 @@ class BoardActivityBackfillTests(EvenniaTestMixin, TransactionTestCase):
             # the new migrations, including pruning settled evidence.
             old_context = NoticeContext(account, self.char1)
             self.assertIn(primary_post.title, project(old_context, source="topics")[0].text)
-            snapshot_ignore(None, account)
+            with override_settings(
+                LINKS_NOTICE_SOURCES={
+                    "topics": "evennia_notices.topics.TopicsSource",
+                    "boards": "evennia_boards.integrations.notices.BoardNoticeSource",
+                }
+            ):
+                snapshot_ignore(None, account)
             prune_evidence(timezone.now())
             MigrationExecutor(connection).migrate(latest)
         finally:

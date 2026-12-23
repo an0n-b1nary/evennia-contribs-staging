@@ -67,7 +67,7 @@ class ReadStateUpgradeTests(EvenniaTestMixin, TransactionTestCase):
         schema_editor = SimpleNamespace(connection=connection)
         COPY.copy_web_read_marks(global_apps, schema_editor)
         self.assertEqual(read_marks(self.account), {self.board.pk: 2})
-        commit_rendered_state(self.account, board_id=self.board.pk, high_water=5)
+        BoardReadMark.objects.filter(account=self.account, board=self.board).update(post_number=5)
         COPY.copy_web_read_marks(global_apps, schema_editor)
         COPY.copy_web_read_marks(global_apps, schema_editor)
         self.assertEqual(read_marks(self.account), {self.board.pk: 5})
@@ -104,7 +104,7 @@ class ReadStateUpgradeTests(EvenniaTestMixin, TransactionTestCase):
         self.account.db.boards_web_read = {str(self.board.pk): 1}
         PostReadReceipt.objects.create(account=self.account, post=self.posts[1])
         commit_rendered_state(self.account, opened_ids=[self.posts[2].pk])
-        commit_rendered_state(self.account, board_id=self.other.pk, high_water=3)
+        BoardReadMark.objects.create(account=self.account, board=self.other, post_number=3)
         old = self.migrate(BEFORE)
         try:
             Suppression = old.get_model("evennia_boards", "PostReadSuppression")

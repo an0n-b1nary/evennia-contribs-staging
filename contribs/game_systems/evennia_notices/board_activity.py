@@ -789,7 +789,7 @@ def route_board_post(account, subscription, post, event, *, fresh=False, using="
 
 
 def reconcile_legacy_account(
-    account, *, using="default", for_routing=False, locked_identities=None
+    account, *, using="default", for_routing=False, locked_identities=None, projection=False
 ):
     """Attach provable pre-ledger receipts before Board discovery resumes.
 
@@ -815,6 +815,29 @@ def reconcile_legacy_account(
     )
     from .services import _stored_event_fingerprint
 
+    board_receipt_rows = DeliveryReceipt.objects.using(using).filter(
+        recipient__account_id=account.pk, source="boards", disposition="retained"
+    )
+    topic_claim_rows = TopicItemReceipt.objects.using(using).filter(
+        subject__startswith="evennia_boards.post:",
+        delivery__source="topics",
+        delivery__disposition="retained",
+    )
+    scoped_delivery_rows = BoardPostDelivery.objects.using(using).filter(
+        account_id=account.pk,
+        source="topics",
+        receipt__source="topics",
+        receipt__disposition="retained",
+        receipt__stored_event__isnull=False,
+    )
+    # Ordinary Inbox projections without any Board evidence need no roster
+    # scan or recipient locks for legacy reconciliation. Write/route callers
+    # still require their full lock set even when no retained receipt exists.
+    if projection and not (
+        board_receipt_rows.exists() or scoped_delivery_rows.exists() or topic_claim_rows.exists()
+    ):
+        return 0
+
     board_pattern = re.compile(r"^boards-(?P<subscription>[1-9][0-9]*)-(?P<post>[1-9][0-9]*)$")
     topic_pattern = re.compile(r"^topic-follow-(?P<outbox>[1-9][0-9]*)$")
     characters = next(
@@ -827,41 +850,23 @@ def reconcile_legacy_account(
         ),
         [],
     )
-    board_receipts = list(
-        DeliveryReceipt.objects.using(using)
-        .filter(recipient__account_id=account.pk, source="boards", disposition="retained")
-        .select_related("stored_event")
-        .order_by("pk")
-    )
+    board_receipts = list(board_receipt_rows.select_related("stored_event").order_by("pk"))
     topic_claims = list(
-        TopicItemReceipt.objects.using(using)
-        .filter(
-            recipient__character_id__in=characters,
-            subject__startswith="evennia_boards.post:",
-            delivery__source="topics",
-            delivery__disposition="retained",
-        )
+        topic_claim_rows.filter(recipient__character_id__in=characters)
         .select_related("recipient", "delivery__stored_event")
         .order_by("pk")
     )
     scoped_deliveries = list(
-        BoardPostDelivery.objects.using(using)
-        .filter(
-            account_id=account.pk,
-            source="topics",
-            receipt__source="topics",
-            receipt__disposition="retained",
-            receipt__stored_event__isnull=False,
-        )
-        .select_related(
+        scoped_delivery_rows.select_related(
             "activity",
             "recipient",
             "item_receipt",
             "receipt__stored_event__notice__recipient",
             "occurrence",
-        )
-        .order_by("pk")
+        ).order_by("pk")
     )
+    if projection and not board_receipts and not topic_claims and not scoped_deliveries:
+        return 0
     extra_identities = {row.recipient.identity for row in topic_claims}
     if locked_identities is None:
         locked_identities = lock_account_recipients(

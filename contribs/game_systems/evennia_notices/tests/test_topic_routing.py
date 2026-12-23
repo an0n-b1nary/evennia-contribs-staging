@@ -1503,8 +1503,6 @@ class TopicRoutingTests(EvenniaCommandTestMixin, EvenniaTest):
         change_follow(self.context, make_topic("tag", topic_tag.name).key)
         set_preference(self.context, "topics", "summary")
         set_preference(other_context, "topics", "immediate")
-        set_preference(self.context, "plots", "off")
-        set_preference(other_context, "plots", "off")
         first_session = Mock(logged_in=True)
         first_session.get_account.return_value = self.account
         first_session.get_puppet.return_value = self.char1

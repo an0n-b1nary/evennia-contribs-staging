@@ -79,7 +79,9 @@ class PlotNoticeSeams(EvenniaCommandTest):
         self.assertIn("Requested", output)
         self.assertEqual(result.status_code, 302)
         self.assertEqual(PlotNoticeReceipt.objects.filter(plot=plot).count(), 2)
-        self.assertContains(inbox.inbox(request).render(), "ready for review", count=2)
+        response = inbox.inbox(request).render()
+        self.assertEqual(len(response.context_data["notices"]), 2)
+        self.assertContains(response, "ready for review", count=4)
         self.char1.locks.add(f"puppet:pid({self.account.pk})")
         if self.session.get_puppet() is not None:
             self.account.unpuppet_object(self.session)

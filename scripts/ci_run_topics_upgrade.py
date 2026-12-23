@@ -609,7 +609,7 @@ def worker(game, phase):
         from evennia_boards.notices import RetryDiscovery, prepare_account
         from evennia_notices import board_activity
 
-        board = Board.objects.get(pk=Post.objects.get(pk=state["post"]).board_id)
+        board = Board.objects.create(name="Frozen fallback gap board")
         subscription = Subscription.objects.create(
             account=account,
             board=board,
