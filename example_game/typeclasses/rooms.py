@@ -106,10 +106,12 @@ class Room(
         return ""
 
     def at_object_receive(self, moved_obj, source_location, move_type="move", **kwargs):
-        """Auto-register arriving player characters as scene participants.
+        """Record arriving player characters as scene observers.
 
-        evennia_scenes ships no room-receive signal, so this must be wired
-        manually (see its README §"Capture hooks").
+        Arriving never takes a seat; in an invite-only scene a character
+        without one is told they're observing. evennia_scenes ships no
+        room-receive signal, so this must be wired manually (see its README
+        §"Capture hooks").
         """
         super().at_object_receive(moved_obj, source_location, move_type=move_type, **kwargs)
         from django.apps import apps

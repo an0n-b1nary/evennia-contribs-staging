@@ -46,6 +46,7 @@ from world.sandbox.test_npcs import NPCCommandSeams, NPCSeams
 # Keep the resources seam in the standard sandbox gate as well as the
 # explicitly targeted fresh-environment partner profile.
 from world.sandbox.test_resources import ResourceSeams
+from world.sandbox.test_scene_participation import TestSceneParticipationSeams
 
 urlpatterns = [path("", include("web.urls"))]
 
@@ -100,6 +101,23 @@ class TestPoseRecordedGlue(EvenniaTest):
             self.char1.record_pose("waves.", pose_type="pose")
 
             mock_capture.assert_called_once_with(self.char1, "waves.", log_type="pose")
+            mock_record.assert_not_called()
+
+    def test_ooc_is_captured_but_not_tracked(self):
+        # The real +ooc producer fires pose_recorded with pose_type "ooc"; it
+        # never calls record_pose. Scenes logs it, rptracker records nothing.
+        from evennia_social.commands.ooc import CmdOoc
+
+        with (
+            mock.patch("evennia_scenes.capture.capture_to_scene") as mock_capture,
+            mock.patch("evennia_rptracker.record_rp_activity") as mock_record,
+        ):
+            cmd = CmdOoc()
+            cmd.caller = self.char1
+            cmd.args = "brb"
+            cmd.func()
+
+            mock_capture.assert_called_once_with(self.char1, "brb", log_type="ooc")
             mock_record.assert_not_called()
 
 
