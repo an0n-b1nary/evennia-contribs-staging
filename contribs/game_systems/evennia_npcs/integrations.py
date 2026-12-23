@@ -35,7 +35,10 @@ def capture_pose(sender, npc, text, pose_type, **kwargs):
     model = services.partner_model("NPCS_SCENES_APP_LABEL", "Scene")
     if model is not None:
         module = model._meta.app_config.name
-        import_module(f"{module}.capture").capture_to_scene(npc, text, log_type=pose_type)
+        # services.portray already ran require_scene_access, so the pose is seated.
+        import_module(f"{module}.capture").capture_to_scene(
+            npc, text, log_type=pose_type, seated=True
+        )
 
 
 def scene_entry(sender, entry, scene, **kwargs):

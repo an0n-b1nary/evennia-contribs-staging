@@ -101,7 +101,10 @@ later for opposed contests. Use evennia-plots 0.3.3 or later for NPC
 creative-content contributions. The optional extras declare these minimum
 versions.
 
-Scenes capture attributed NPC text through a gated listener. `NPCSceneAppearance`
+Scenes capture attributed NPC text through a gated listener. The NPC contrib
+checks scene access itself (an uninvited controller can't portray in a private
+scene), so NPC poses count as seated: the NPC is a scene participant and its
+poses count. This needs evennia-scenes 0.8.9 or later. `NPCSceneAppearance`
 stores scene integer references independently of the spawned object's lifetime:
 despawning preserves history. History resolves titles against current scene
 privacy; no private text or title is cached. Deleting a scene removes its links.
