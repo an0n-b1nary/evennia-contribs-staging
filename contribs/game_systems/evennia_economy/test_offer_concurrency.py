@@ -3,11 +3,12 @@
 """Declines and acceptances commit one outcome; only a decline that took effect alerts."""
 
 import sqlite3
+from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from django.db import connections
+from django.db import connection, connections
 from django.db.backends.sqlite3.base import DatabaseWrapper
 from django.test import TransactionTestCase
 from evennia.utils.test_resources import EvenniaTestMixin
@@ -99,3 +100,30 @@ class OfferDeclineRaces(EvenniaTestMixin, TransactionTestCase):
             )
         self.assertEqual(self.state(), ("declined", 10, 0))
         self.assertEqual(len(self.alerts()), 1)
+
+    def test_offer_that_expires_while_decline_waits_is_refused(self):
+        """The decline's timestamp is taken before it waits for the write lock."""
+        expires = Offer.objects.get(pk=self.offer.pk).expires
+        clock = [expires - timedelta(seconds=1)]
+
+        def wait_past_expiry(execute, sql, params, many, context):
+            # The update's timestamp is already bound; time passes while it waits.
+            if sql.lstrip().upper().startswith("UPDATE"):
+                clock[0] = expires + timedelta(seconds=1)
+            return execute(sql, params, many, context)
+
+        def decline():
+            with connection.execute_wrapper(wait_past_expiry):
+                return decline_offer(self.char2, self.offer.pk)
+
+        def hold_write_lock():
+            # Any write holds the database lock until this transaction commits.
+            credit(self.char1, 1)
+
+        with (
+            patch("evennia_economy.exchange.timezone.now", lambda: clock[0]),
+            self.assertRaisesMessage(EconomyError, "No open offer addressed to you."),
+        ):
+            committed_race(hold_write_lock, decline)
+        self.assertEqual(self.state(), ("open", 11, 0))
+        self.assertEqual(self.alerts(), [])

@@ -196,7 +196,8 @@ class PurseLogTests(BaseEvenniaCommandTest):
         self.assertEqual(len(newest), 2)
         self.assertIn("Staff adjustment: +25 coins", newest[1])
         self.assertEqual(len(self.log(" 50").splitlines()), 26)
-        for bad in ("0", "51", "-1", "2.5", "abc", "Char2", "#5", "+5", "٣"):
+        # 4,301 digits is past Python's limit for converting text to a number.
+        for bad in ("0", "51", "-1", "2.5", "abc", "Char2", "#5", "+5", "٣", "9" * 4301):
             with self.subTest(bad=bad):
                 self.assertEqual(self.log(f" {bad}"), USAGE)
 

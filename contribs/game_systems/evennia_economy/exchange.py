@@ -205,19 +205,26 @@ def decline_offer(recipient, offer_id):
 
     Available while frozen, like cancellation. The conditional update is the
     transaction's first statement, so the decline waits for a competing
-    acceptance instead of reading a stale snapshot; only an update that took
-    effect alerts the sender, and only if they are connected.
+    acceptance instead of reading a stale snapshot. Its timestamp was taken
+    before that wait, so expiry is checked again once the update holds the
+    write lock: an offer that ran out meanwhile is refused and rolled back.
+    Only an update that took effect alerts the sender, and only if they are
+    connected.
     """
     with transaction.atomic():
-        if not Offer.objects.filter(
+        if Offer.objects.filter(
             pk=offer_id, recipient=recipient, status="open", expires__gt=timezone.now()
         ).update(status="declined"):
-            if Offer.objects.filter(pk=offer_id, giver=recipient, status="open").exists():
-                raise EconomyError(
-                    "Only its recipient can decline an offer; use +offer/cancel to withdraw yours."
+            offer = Offer.objects.select_related("giver").get(pk=offer_id)
+            if offer.expires > timezone.now():
+                giver = offer.giver
+                transaction.on_commit(
+                    lambda: _tell_declined(giver, recipient, offer.pk), robust=True
                 )
-            raise EconomyError("No open offer addressed to you.")
-        offer = Offer.objects.select_related("giver").get(pk=offer_id)
-        giver = offer.giver
-        transaction.on_commit(lambda: _tell_declined(giver, recipient, offer.pk), robust=True)
-        return offer
+                return offer
+        elif Offer.objects.filter(pk=offer_id, giver=recipient, status="open").exists():
+            raise EconomyError(
+                "Only its recipient can decline an offer; use +offer/cancel to withdraw yours."
+            )
+        # Raising inside the block undoes a decline whose offer expired while it waited.
+        raise EconomyError("No open offer addressed to you.")

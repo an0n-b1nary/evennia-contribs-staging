@@ -62,12 +62,14 @@ class CmdBalance(EconomyCommand):
 
     def log(self):
         value = self.args.strip()
-        if not value:
-            limit = history.LOG_DEFAULT
-        elif value.isascii() and value.isdigit() and 1 <= int(value) <= history.LOG_MAX:
-            limit = int(value)
-        else:
-            raise EconomyError(f"Usage: +balance/log [<number from 1 to {history.LOG_MAX}>]")
+        limit = history.LOG_DEFAULT
+        if value:
+            try:
+                limit = int(value) if value.isascii() and value.isdigit() else 0
+            except ValueError:  # Too many digits for Python to convert.
+                limit = 0
+            if not 1 <= limit <= history.LOG_MAX:
+                raise EconomyError(f"Usage: +balance/log [<number from 1 to {history.LOG_MAX}>]")
         movements = history.purse_movements(self.caller, limit)
         if not movements:
             self.msg("No purse movements yet.")

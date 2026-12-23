@@ -5,6 +5,7 @@
 from datetime import timedelta
 from unittest.mock import patch
 
+from django.conf import settings
 from django.db import transaction
 from django.test import override_settings
 from django.utils import timezone
@@ -17,6 +18,9 @@ from .models import Offer
 from .services import EconomyError, balance, credit
 
 ECONOMY = override_settings(
+    # BaseEvenniaCommandTest resets INSTALLED_APPS to Evennia's own. Without
+    # Economy in the app registry, deleting a character skips its cascades.
+    INSTALLED_APPS=settings.INSTALLED_APPS,
     DEFAULT_HOME="#1",
     RP_ECONOMY_REVEALED=True,
     RP_ECONOMY_FROZEN=False,
