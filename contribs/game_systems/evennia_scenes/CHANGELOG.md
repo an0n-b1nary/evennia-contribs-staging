@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [0.8.9] - 2026-12-23
+
+- Entering a scene's room records you as an observer, in every scene. A seat (role participant) comes from an IC action (pose, say, emit, dice, combat) in a public scene, `+scene/join`, `+scene/invite` or opening the scene; the creator and invited characters arrive seated. Participant lists and counts show participants only: `+scene`, `+scene/info`, the website's scene page, scene list and live list, and the API's `participant_count`. The `+log` recent list shows only scenes you took part in.
+
+- OOC never takes a seat in any scene: it is logged, but it doesn't register or promote a participant, count as a pose or move a scene from open to active.
+
+- Fix pose-private and view-private scenes not stopping uninvited characters from posing. An uninvited character's IC action still shows and is logged, but it gives no seat or pose count and doesn't start the scene. They are warned each time, and the scene's creator is told once, wherever they are, when they are online (`SceneParticipant.runner_notified_at`). An uninvited arrival is told the scene is invite-only. Staff hold a seat without an invite.
+
+- Switching a running scene to pose-private or view-private invites every character holding a seat, including those who used `+scene/leave`, and tells the runner who was invited. Observers stay observers.
+
+- `+scene/join` treats an unknown privacy tier as invite-only.
+
+- Added `Scene.has_seat`, `SceneParticipant.objects.seat()`/`arrive()`/`seated()`, `LogEntry.IC_LOG_TYPES`, `create_entry(..., seated=)` with the transient `entry.seat_refused`, `capture_to_scene(..., seated=)` (which now returns the entry) and `permissions.is_scene_staff`.
+
+- Migrations 0003 (`runner_notified_at`) and 0004 recount every participant's pose count from its non-deleted IC entries and make rows with none observers, unless invited or the scene's creator. The 0.8.9 recount counts each character's IC entries. Entries don't record whether they counted as activity, so emits logged with `capture_room_event`/`counts_as_activity=False` before 0.8.9 count toward their author's poses.
+
 ## [0.8.8] - 2026-12-21
 
 - Fix `+scene` in a room with no running scene listing view-private and archived scenes to anyone there. It now lists the newest scenes you can read, still filling the list from older ones.

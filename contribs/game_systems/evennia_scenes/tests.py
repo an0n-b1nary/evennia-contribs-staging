@@ -534,12 +534,11 @@ class TestCaptureHooks(EvenniaTest):
         capture_to_scene(self.char1, "Stale.")
         self.assertIsNone(self.room1.active_scene_id)
 
-    def test_register_room_entry_creates_participant(self):
+    def test_register_room_entry_records_an_observer(self):
         self.room1.active_scene_id = self.scene.pk
         register_room_entry(self.room1, self.char2)
-        self.assertTrue(
-            SceneParticipant.objects.filter(scene=self.scene, character=self.char2).exists()
-        )
+        row = SceneParticipant.objects.get(scene=self.scene, character=self.char2)
+        self.assertEqual(row.role, SceneParticipant.Role.OBSERVER)
 
     def test_register_room_entry_rejoins_inactive(self):
         p = SceneParticipant.objects.create(
@@ -1569,6 +1568,10 @@ class TestLiveSceneReading(EvenniaTest):
         payload = json.loads(self.detail("?poll=1&page=latest").content)
         self.assertIn("&lt;script&gt;unsafe", payload["html"])
         self.assertIn(self.char2.key, payload["html"])
+        # char2 is uninvited in this pose-private scene: logged as an author,
+        # but an observer, so not among the participants.
+        participants = self.detail().context_data["participants"]
+        self.assertNotIn(self.char2.pk, [p.character_id for p in participants])
         self.assertNotIn("OOC secret", payload["html"])
         entry.is_deleted = True
         entry.save()
