@@ -259,7 +259,7 @@ nine; `web/urls.py` mounts the two DRF routers:
 | `/scenes/…` | `evennia_scenes` | Scene list, detail, logs |
 | `/calendar/…` | `evennia_calendar` | Event list and detail |
 | `/plots/…` | `evennia_plots` | Plot list, detail, updates, tags |
-| `/boards/…` | `evennia_boards` | Board list, posts, post history |
+| `/boards/…` | `evennia_boards` | Board list, board pages, post pages, mark board read |
 | `/lore/…` | `evennia_lore` | Compendium, approval queue, version diffs |
 | `/jobs/…` | `evennia_jobs` | The queue you triage `+bug` and `+request` from |
 | `/xp/` | `evennia_xp` | XP summary |
@@ -1587,9 +1587,10 @@ refresh works without JavaScript. The poll uses the same privacy checks as the
 initial page; view-private scenes still require an invitation or staff access.
 
 Boards show the latest post and author plus unread counts for the signed-in
-account. Game and website share one account read state: reading a full board on
-the website, `+bb/new`, `+bb <board>/<post>` and `+bb/catchup [<board>]` all
-mark posts read, and `+bb` shows the unread count per board. Reading leaves
+account. Game and website share one account read state: opening a post on the
+website, `+bb <board>/<post>` and `+bb/new` mark that post read; the website's
+Mark board read and `+bb/catchup [<board>]` mark a board read; listing a board
+marks nothing but shown placeholders. `+bb` shows the unread count per board. Reading leaves
 Inbox alerts unchanged. The synthetic golden database includes the read-mark
 table. Characters show online state, last seen, and
 their `+finger/set role` concept. Last seen records character puppet/unpuppet
