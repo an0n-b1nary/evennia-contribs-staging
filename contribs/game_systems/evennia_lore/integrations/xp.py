@@ -112,8 +112,9 @@ def collect_lore_inspiration(window_end):
     """Yield Awards for each (LoreSceneLink, scene participant) pair in the window.
 
     For each LoreSceneLink created within the window, the scene's participants
-    (excluding the lore author) each receive 0.5 XP. Participant discovery
-    unions SceneParticipants and RPSession partners in the same scene's rooms.
+    (role participant; observers excluded; the lore author excluded) each
+    receive 0.5 XP. Participant discovery unions those SceneParticipants and
+    RPSession partners in the same scene's rooms.
 
     A LoreInspirationCredit bridge row is get_or_created for each
     (link, character_id) pair. Its pk is used as source_ref_id so that
@@ -181,7 +182,8 @@ def collect_lore_inspiration(window_end):
         scene_char_ids = set()
         if SceneParticipant is not None:
             scene_char_ids = set(
-                SceneParticipant.objects.filter(scene_id=link.scene_id)
+                # Seated participants only; observers who walked in earn nothing.
+                SceneParticipant.objects.filter(scene_id=link.scene_id, role="participant")
                 .exclude(character_id__isnull=True)
                 .values_list("character_id", flat=True)
             )

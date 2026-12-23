@@ -1512,3 +1512,38 @@ class TestAuthoringNamesTheActingCharacter(EvenniaTest):
         context = view.get_context_data()
         self.assertEqual(context["acting_character"], self.char2)
         self.assertEqual(context["acting_character"].pk, view.get_character())
+
+
+@unittest.skipUnless(
+    apps.is_installed("evennia_xp") and apps.is_installed("evennia_scenes"),
+    "lore inspiration needs evennia_xp and evennia_scenes",
+)
+class TestLoreInspirationPaysParticipants(EvenniaTest):
+    """Inspiration pays a scene's seated participants, never its observers."""
+
+    def test_participant_paid_observer_not(self):
+        from django.utils import timezone
+
+        SceneParticipant = apps.get_model("evennia_scenes", "SceneParticipant")
+        Scene = apps.get_model("evennia_scenes", "Scene")
+        scene = Scene.objects.create(
+            title="Inspired", room=self.room1, room_name="Room", creator=self.char1
+        )
+        seated = self.obj1
+        SceneParticipant.objects.create(
+            scene=scene, character=seated, character_name="Seated", role="participant"
+        )
+        SceneParticipant.objects.create(
+            scene=scene, character=self.char2, character_name="Walk-in", role="observer"
+        )
+        SceneParticipant.objects.create(
+            scene=scene, character=self.char1, character_name="Author", role="participant"
+        )
+        entry = _make_entry(title="Inspiring", author=self.char1)
+        LoreSceneLink.objects.create(entry=entry, scene_id=scene.pk)
+
+        from evennia_lore.integrations.xp import collect_lore_inspiration
+
+        with patch("evennia_xp.gating.resolve_xp_multiplier", return_value=Decimal("1")):
+            awards = list(collect_lore_inspiration(timezone.now()))
+        self.assertEqual([award.character_id for award in awards], [seated.pk])
