@@ -10,7 +10,7 @@
 
 - Fix pose-private and view-private scenes not stopping uninvited characters from posing. An uninvited character's IC action still shows and is logged, but it gives no seat or pose count and doesn't start the scene. They are warned each time, and the scene's creator is told once, wherever they are, when they are online (`SceneParticipant.runner_notified_at`). An uninvited arrival is told the scene is invite-only. Staff hold a seat without an invite.
 
-- Switching a running scene to pose-private or view-private invites every character holding a seat, including those who used `+scene/leave`, and tells the runner who was invited. Observers stay observers.
+- Switching a running scene to pose-private or view-private invites the scene's participants (including any who used `+scene/leave`; the creator needs no invite) and tells the runner who was invited. Observers stay observers.
 
 - `+scene/join` treats an unknown privacy tier as invite-only.
 

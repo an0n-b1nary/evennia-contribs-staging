@@ -209,8 +209,8 @@ dependency is added.
 Private tiers are soft: an uninvited character's poses still show in the room
 and are logged, but they stay an observer (no seat, no pose count, the scene
 doesn't start), are warned each time and the creator is told once. Switching a
-running scene to a private tier invites every row holding a seat, including
-participants who used `+scene/leave`. An unknown tier counts as invite-only.
+running scene to a private tier invites the scene's participants (including
+any who used `+scene/leave`); the creator needs no invite. An unknown tier counts as invite-only.
 
 `public` and `pose-private` scenes are readable while running and after closing.
 `/scenes/` stays a finished-scene archive; `/scenes/live/` lists public scenes

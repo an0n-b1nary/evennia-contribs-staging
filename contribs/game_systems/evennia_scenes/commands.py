@@ -555,7 +555,7 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
 
     @staticmethod
     def _invite_participants(scene):
-        """Invite every seated row when the scene turns private; return their names.
+        """Invite the participants when the scene turns private; return their names.
 
         Participants who used +scene/leave are invited too (and stay left).
         The creator needs no invite and observers stay observers. Rows already
