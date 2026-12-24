@@ -600,6 +600,16 @@ class MapGeometryTests(unittest.TestCase):
             ):
                 playtest.main(argv)
 
+    def test_places_suite_accepts_a_focused_no_browser_run(self):
+        with patch("playtest.run_host", return_value=0) as run_host:
+            self.assertEqual(
+                playtest.main(
+                    ["run", "--suite", "places", "--profile", "deterministic", "--no-browser"]
+                ),
+                0,
+            )
+        run_host.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
