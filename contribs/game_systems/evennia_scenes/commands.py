@@ -588,8 +588,13 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
         )
         names = []
         for row in rows:
-            SceneParticipant.objects.seat(scene, row.character, invite=True, activate=False)
-            names.append(row.character_name)
+            # Re-checked on the locked row: a +scene/uninvite that lands after
+            # this query demoted the row, and it stays an observer.
+            invited, _change = SceneParticipant.objects.invite(
+                scene, row.character, seated_only=True
+            )
+            if invited is not None and invited.is_invited:
+                names.append(row.character_name)
         return names
 
     def _invite(self):
@@ -630,7 +635,7 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
 
             # An observer already here keeps their place and takes a seat; an
             # absent target gets an inactive, invited row.
-            SceneParticipant.objects.seat(scene, target, invite=True, activate=False)
+            SceneParticipant.objects.invite(scene, target)
 
             title = scene.title or "Untitled"
             caller.msg(f'|g{target.key} is now invited to pose in "{title}".|n')

@@ -147,8 +147,8 @@ These APIs were added in 0.8.2 and require no migration or historical recount.
 ### Observers and seats (0.8.9)
 
 A `SceneParticipant` row with role `observer` is presence only; role
-`participant` is a seat. `SceneParticipant.objects.seat()` is the only writer
-that gives a seat and `arrive()` records presence; participant lists and counts
+`participant` is a seat. `SceneParticipant.objects.seat()` and `invite()` are
+the only writers that give a seat and `arrive()` records presence; participant lists and counts
 use `scene.participants.seated()`. `LogEntry.create_entry(..., seated=False)`
 decides the seat itself and marks the returned entry's transient
 `seat_refused` when an IC entry was logged without one; it sends no messages.
@@ -172,14 +172,28 @@ transient `had_invite`, or None when there is nothing to withdraw (no row, an
 observer without an invite, the creator or scene staff); repeating it writes
 nothing. `+scene/uninvite` is its command.
 
+`SceneParticipant.objects.invite(scene, character, activate=False,
+seated_only=False)` grants an invite and a seat in one guarded save (`role`
+and `is_invited` together), so a concurrent revoke lands wholly before or after
+it. `+scene/invite` uses it. The privacy switch passes `seated_only=True`,
+which invites a row only if it is still a participant when locked, so a row
+uninvited after the switch picked it stays an observer.
+
 `Scene.has_standing_seat(character, seated=)` is the part of `has_seat` that
 needs no invite: vouched, public, creator or staff. A seat that rests on an
 invite is taken only while the invite holds: `seat(..., by_invite=True)`
-re-checks `is_invited` in the flip and creates a missing row as an observer;
-`arrive()` and `+scene/join` use it. `SceneParticipant.objects.seat_for_action()`
-is the seat decision for an IC action (`create_entry` calls it). When the actor
-has no standing seat, it enters the Topics producer unit, takes the writer and
+decides on the locked row, re-checks `is_invited` in the flip and creates a
+missing row as an observer; `arrive()` and `+scene/join` use it, so `/join`
+announces a rejoin only if the seat was kept.
+`SceneParticipant.objects.seat_for_action()` is the seat decision for an IC
+action (`create_entry` calls it). When the actor has no standing seat, it
 decides on the locked row.
+
+Every write that grants, rests on or withdraws an invite (`invite`, a
+by-invite `seat`, `seat_for_action` and `revoke`) enters the Topics producer
+unit first, then takes the row's writer with a no-op UPDATE and reads the row.
+This is the same order every Topics writer uses, and it serialises these writes
+with Topics disabled too.
 
 A participant row without an invite in a pose-private or view-private scene
 (a privacy change that skipped the switch's invites, a row kept by migration

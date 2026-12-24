@@ -11,6 +11,8 @@ Models:
     LogEntryVersion  — append-only edit-history table for LogEntry
 """
 
+from contextlib import contextmanager
+
 from django.db import IntegrityError, models, transaction
 from django.db.models import F, Max
 from django.utils import timezone
@@ -269,31 +271,40 @@ class SceneParticipantQuerySet(models.QuerySet):
 class SceneParticipantManager(models.Manager.from_queryset(SceneParticipantQuerySet)):
     """The only writer of scene rows' role and invite.
 
-    ``seat`` is the only path that gives a row the participant role;
+    ``seat`` and ``invite`` are the only paths that give a row the
+    participant role, and ``invite`` the only one that grants an invite;
     ``seat_for_action`` decides the seat for an IC action; ``arrive`` records
     presence and never seats anyone who has no seat yet; ``revoke`` withdraws
     an invite (or a leftover seat) by demoting the row to observer.
     """
 
-    def seat(self, scene, character, *, invite=False, by_invite=False, activate=True):
+    def seat(self, scene, character, *, by_invite=False, activate=True):
         """Give *character* a seat in *scene*; return ``(participant, change)``.
 
         Creates the row as a participant or flips an observer row to
-        participant (never a second row). ``invite=True`` also sets
-        ``is_invited``. ``activate=False`` leaves a new row inactive and an
-        inactive row inactive (an invite for someone elsewhere).
+        participant (never a second row). ``activate=False`` leaves a new row
+        inactive and an inactive row inactive. To invite as well, use
+        ``invite``.
 
         ``by_invite=True`` says the seat is justified only by the row's
-        invite. The flip then re-checks ``is_invited`` in the same UPDATE, and
-        a missing row is created as an observer, so an invite withdrawn
-        meanwhile leaves the row an observer. Callers check
-        ``participant.role``.
+        invite. The decision is then made on the locked row (as ``revoke``
+        does), the flip re-checks ``is_invited`` in the same UPDATE, and a
+        missing row is created as an observer, so an invite withdrawn
+        meanwhile leaves the row an observer and ``change`` None. Callers
+        check ``participant.role``.
 
         ``change`` is ``"created"`` (a new participant row), ``"seated"``
         (observer became participant), ``"rejoined"`` (inactive participant
         reactivated) or None (nothing changed for the seat, including a
-        by-invite seat that was refused; an invite may still have been added).
+        by-invite seat that was refused).
         """
+        if by_invite:
+            with self._locked(scene, character):
+                return self._seat(scene, character, by_invite=True, activate=activate)
+        return self._seat(scene, character, by_invite=False, activate=activate)
+
+    def _seat(self, scene, character, *, by_invite, activate):
+        """``seat``'s body; a by-invite call holds the row lock (``_locked``)."""
         role = SceneParticipant.Role
         participant, created = self.get_or_create(
             scene=scene,
@@ -301,7 +312,6 @@ class SceneParticipantManager(models.Manager.from_queryset(SceneParticipantQuery
             defaults={
                 "character_name": character.key,
                 "role": role.OBSERVER if by_invite else role.PARTICIPANT,
-                "is_invited": invite,
                 "is_active": activate,
             },
         )
@@ -319,10 +329,6 @@ class SceneParticipantManager(models.Manager.from_queryset(SceneParticipantQuery
                 change = "seated"
             else:
                 participant.refresh_from_db(fields=["role", "is_invited"])
-        if invite and not participant.is_invited:
-            participant.is_invited = True
-            # update_fields names is_invited so the Topics guard sees it.
-            participant.save(update_fields=["is_invited"])
         if activate and not participant.is_active:
             # Presence is recorded even when a by-invite seat was refused.
             participant.rejoin()
@@ -368,6 +374,74 @@ class SceneParticipantManager(models.Manager.from_queryset(SceneParticipantQuery
         rows.update(is_active=F("is_active"))
         return rows.select_for_update().first()
 
+    @contextmanager
+    def _locked(self, scene, character):
+        """Enter the Topics producer unit, then lock and yield *character*'s row (or None).
+
+        Every write that grants, rests on or withdraws an invite decides
+        inside this block, so ``revoke`` and the invite paths serialise: the
+        unit first, in the same order as every other Topics writer, then the
+        row's writer (``_locked_row``).
+        """
+        from django.db import router
+
+        from evennia_links.topics import producer_unit
+
+        using = router.db_for_write(SceneParticipant)
+        with producer_unit(using), transaction.atomic(using=using):
+            yield self._locked_row(scene, character)
+
+    def invite(self, scene, character, *, activate=False, seated_only=False):
+        """Invite *character* to *scene*, giving them a seat; return ``(participant, change)``.
+
+        Decided on the locked row, and the role and the invite are written in
+        one guarded save, so a concurrent ``revoke`` lands wholly before or
+        after it and never leaves an invited observer. ``activate=False``
+        leaves a new row inactive and an inactive row inactive (an invite for
+        someone elsewhere). ``change`` is as for ``seat``.
+
+        ``seated_only=True`` (the privacy switch) invites only a row that is
+        still a participant when it is locked: a row demoted meanwhile by
+        ``+scene/uninvite``, or no row at all, is left alone and the call
+        returns ``(row or None, None)`` with ``row.is_invited`` False.
+        """
+        role = SceneParticipant.Role
+        with self._locked(scene, character) as participant:
+            if participant is None:
+                if seated_only:
+                    return None, None
+                participant, created = self.get_or_create(
+                    scene=scene,
+                    character=character,
+                    defaults={
+                        "character_name": character.key,
+                        "role": role.PARTICIPANT,
+                        "is_invited": True,
+                        "is_active": activate,
+                    },
+                )
+                if created:
+                    return participant, "created"
+            if seated_only and participant.role != role.PARTICIPANT:
+                return participant, None
+            change = None
+            fields = []
+            if participant.role != role.PARTICIPANT:
+                participant.role = role.PARTICIPANT
+                fields.append("role")
+                change = "seated"
+            if not participant.is_invited:
+                participant.is_invited = True
+                fields.append("is_invited")
+            if fields:
+                # One UPDATE for both fields; a Model.save naming is_invited,
+                # so the Topics guard sees it.
+                participant.save(update_fields=fields)
+            if activate and not participant.is_active:
+                participant.rejoin()
+                change = change or "rejoined"
+        return participant, change
+
     def seat_for_action(self, scene, character, *, seated=False):
         """Decide the seat for *character*'s IC action in *scene*; return the row or None.
 
@@ -386,15 +460,9 @@ class SceneParticipantManager(models.Manager.from_queryset(SceneParticipantQuery
         """
         if scene.has_standing_seat(character, seated=seated):
             return self.seat(scene, character)[0]
-        from django.db import router
-
-        from evennia_links.topics import producer_unit
-
         role = SceneParticipant.Role
         private = (Scene.Privacy.POSE_PRIVATE, Scene.Privacy.VIEW_PRIVATE)
-        using = router.db_for_write(SceneParticipant)
-        with producer_unit(using), transaction.atomic(using=using):
-            row = self._locked_row(scene, character)
+        with self._locked(scene, character) as row:
             if row is None:
                 return None
             if not row.is_invited:
@@ -405,7 +473,7 @@ class SceneParticipantManager(models.Manager.from_queryset(SceneParticipantQuery
                 row.is_invited = True
                 # update_fields names is_invited so the Topics guard sees it.
                 row.save(update_fields=["is_invited"])
-            row, _change = self.seat(scene, character, by_invite=True)
+            row, _change = self._seat(scene, character, by_invite=True, activate=True)
         return row if row.role == role.PARTICIPANT else None
 
     def revoke(self, scene, character):
@@ -422,15 +490,10 @@ class SceneParticipantManager(models.Manager.from_queryset(SceneParticipantQuery
         (the command refuses those first; this is a second line of defence).
         Repeating a revoke is harmless.
         """
-        from django.db import router
-
-        from evennia_links.topics import producer_unit
         from evennia_scenes.permissions import is_scene_staff
 
         role = SceneParticipant.Role
-        using = router.db_for_write(SceneParticipant)
-        with producer_unit(using), transaction.atomic(using=using):
-            row = self._locked_row(scene, character)
+        with self._locked(scene, character) as row:
             if row is None or character.pk == scene.creator_id or is_scene_staff(character):
                 return None
             if not row.is_invited and row.role != role.PARTICIPANT:

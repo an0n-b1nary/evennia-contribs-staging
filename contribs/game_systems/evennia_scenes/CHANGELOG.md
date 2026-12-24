@@ -10,11 +10,12 @@
 
 - Participants listed in a private scene without an invite, including rows kept by migration 0004, are invited on their next IC action, which counts as seated. `+scene/uninvite` can remove them first.
 
-- Fix a race where a seat that rests on an invite could be taken after the invite was withdrawn. Arrival, `+scene/join` and IC actions now take such a seat only while the invite holds.
+- Fix a race where a seat that rests on an invite could be taken after the invite was withdrawn. Arrival, `+scene/join` and IC actions now take such a seat only while the invite holds, and `/join` announces a rejoin only if the seat was kept.
+- `+scene/invite` writes the seat and the invite in one save, and the privacy switch re-checks each participant on the locked row before inviting it. A concurrent `+scene/uninvite` can no longer leave an invited observer who can still read a view-private scene. Every invite write, with Topics enabled or not, now takes the row's lock before deciding.
 
 - Removed the dormant `/publish` handler; `+scene/publish` is refused like any unknown switch.
 
-- Added `SceneParticipant.objects.revoke()` and `seat_for_action()`, `seat(..., by_invite=)` and `Scene.has_standing_seat()`. No migration.
+- Added `SceneParticipant.objects.invite()`, `revoke()` and `seat_for_action()`, `seat(..., by_invite=)` and `Scene.has_standing_seat()`. `seat()` no longer takes `invite=`; use `invite()`. No migration.
 
 ## [0.8.9] - 2026-12-23
 

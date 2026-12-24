@@ -78,7 +78,7 @@ class ScenesEditorPersistence(EditorPersistenceMixin, EvenniaCommandTest):
         """char2 is invited to a *privacy* scene by char1 and has its own pose open in the editor."""
         Scene.all_objects.filter(pk=self.scene.pk).update(privacy=privacy)
         self.scene.refresh_from_db()
-        SceneParticipant.objects.seat(self.scene, self.char2, invite=True)
+        SceneParticipant.objects.invite(self.scene, self.char2, activate=True)
         entry = LogEntry.create_entry(self.scene, self.char2, "An invited pose")
         self.assertFalse(entry.seat_refused)
         self.call(CmdLog(), f"/edit {entry.pk}", caller=self.char2)

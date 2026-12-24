@@ -150,7 +150,7 @@ class TestArrival(SeatTestBase):
     def test_creator_and_invited_arrive_seated(self):
         scene = self.open_scene(Scene.Privacy.POSE_PRIVATE)
         guest = self.new_character("Guest")
-        SceneParticipant.objects.seat(scene, guest, invite=True, activate=False)
+        SceneParticipant.objects.invite(scene, guest)
         SceneParticipant.objects.filter(scene=scene, character=self.runner).update(is_active=False)
         register_room_entry(self.room1, self.runner)
         register_room_entry(self.room1, guest)
@@ -186,7 +186,7 @@ class TestArrival(SeatTestBase):
 
         scene = self.open_scene(Scene.Privacy.VIEW_PRIVATE)
         guest = self.new_character("Guest")
-        SceneParticipant.objects.seat(scene, guest, invite=True, activate=False)
+        SceneParticipant.objects.invite(scene, guest)
         for character in (self.runner, guest, self.char1):
             with self.subTest(character=character.key):
                 inbox = self.inbox(character)
@@ -280,7 +280,7 @@ class TestPrivateSoftEnforcement(SeatTestBase):
     def test_staff_creator_and_invited_act_normally(self):
         scene = self.open_scene(Scene.Privacy.POSE_PRIVATE)
         guest = self.new_character("Guest")
-        SceneParticipant.objects.seat(scene, guest, invite=True, activate=False)
+        SceneParticipant.objects.invite(scene, guest)
         register_room_entry(self.room1, guest)
         runner_inbox = self.inbox(self.runner)
         for actor in (self.char1, self.runner, guest):
@@ -730,9 +730,9 @@ class TestSeatPaths(SeatTestBase):
         self.assertEqual(outside, [])
 
 
-def _race_first_seat(action):
-    """Patch ``SceneParticipantManager.seat`` so its first call runs *action* first."""
-    original = SceneParticipantManager.seat
+def _race_first_call(name, action):
+    """Patch ``SceneParticipantManager.<name>`` so its first call runs *action* first."""
+    original = getattr(SceneParticipantManager, name)
     calls = []
 
     def racing(manager, scene, character, **kwargs):
@@ -741,7 +741,12 @@ def _race_first_seat(action):
             action(scene, character)
         return original(manager, scene, character, **kwargs)
 
-    return patch.object(SceneParticipantManager, "seat", racing)
+    return patch.object(SceneParticipantManager, name, racing)
+
+
+def _race_first_seat(action):
+    """Run *action* just before the first seat decision writes (``_seat``, inside any row lock)."""
+    return _race_first_call("_seat", action)
 
 
 def _revoke(scene, character):
@@ -761,7 +766,7 @@ class TestUninvite(SeatTestBase):
     def test_only_the_creator_or_staff_can_uninvite(self):
         scene = self.private()
         guest = self.new_character("Guest")
-        SceneParticipant.objects.seat(scene, guest, invite=True)
+        SceneParticipant.objects.invite(scene, guest, activate=True)
         self.assertFalse(is_scene_staff(guest))
         before = self.snapshot(scene, self.char2)
         text = self.scene_cmd("/uninvite Char2", guest)
@@ -810,7 +815,7 @@ class TestUninvite(SeatTestBase):
             with self.subTest(location=elsewhere):
                 self.char2.location = elsewhere
                 scene = self.open_scene(Scene.Privacy.POSE_PRIVATE)
-                SceneParticipant.objects.seat(scene, self.char2, invite=True, activate=False)
+                SceneParticipant.objects.invite(scene, self.char2)
                 self.assertIn("Invited (not yet joined):", self.scene_cmd("/info", self.runner))
                 text = self.scene_cmd("/uninvite Char2", self.runner)
                 self.assertIn("Char2 is no longer invited", text)
@@ -1144,29 +1149,31 @@ class TestAfterUninvite(SeatTestBase):
             self.assertEqual(self.row(scene, self.char2).role, OBSERVER)
 
     def test_uninvite_racing_an_invite_ends_consistent(self):
+        # The stored row is read directly: an arrival or a pose would reseat
+        # an invited observer and hide the half state the race could leave.
         consistent = {(PARTICIPANT, True), (OBSERVER, False)}
 
         def end_state(scene):
-            register_room_entry(self.room1, self.char2)
             row = self.row(scene, self.char2)
             return (row.role, row.is_invited)
 
-        with self.subTest(revoke="before the flip"):
-            scene = self.open_scene(Scene.Privacy.POSE_PRIVATE)
+        with self.subTest(revoke="before the invite"):
+            scene = self.open_scene(Scene.Privacy.VIEW_PRIVATE)
             register_room_entry(self.room1, self.char2)
-            with _race_first_seat(_revoke):
+            with _race_first_call("invite", _revoke):
                 self.scene_cmd("/invite Char2", self.runner)
             self.assertIn(end_state(scene), consistent)
             scene.close()
 
-        with self.subTest(revoke="after the flip, before the invite save"):
-            scene = self.open_scene(Scene.Privacy.POSE_PRIVATE)
+        with self.subTest(revoke="just before the invite is written"):
+            scene = self.open_scene(Scene.Privacy.VIEW_PRIVATE)
             register_room_entry(self.room1, self.char2)
             orig = SceneParticipant.save
             fired = []
 
             def save(row, *args, **kwargs):
-                if not fired and kwargs.get("update_fields") == ["is_invited"] and row.is_invited:
+                fields = kwargs.get("update_fields") or ()
+                if not fired and "is_invited" in fields and row.is_invited:
                     fired.append(True)
                     SceneParticipant.objects.revoke(scene, self.char2)
                 return orig(row, *args, **kwargs)
@@ -1175,6 +1182,48 @@ class TestAfterUninvite(SeatTestBase):
                 self.scene_cmd("/invite Char2", self.runner)
             self.assertTrue(fired)
             self.assertIn(end_state(scene), consistent)
+            self.assertEqual(
+                can_view_scene(scene, self.char2.pk), end_state(scene) == (PARTICIPANT, True)
+            )
+
+    def test_invite_writes_the_seat_and_the_invite_in_one_save(self):
+        scene = self.open_scene(Scene.Privacy.VIEW_PRIVATE)
+        register_room_entry(self.room1, self.char2)
+        orig = SceneParticipant.save
+        with (
+            CaptureQueriesContext(connection) as ctx,
+            patch.object(SceneParticipant, "save", autospec=True, side_effect=orig) as spy,
+        ):
+            row, change = SceneParticipant.objects.invite(scene, self.char2)
+        self.assertEqual((row.role, row.is_invited, change), (PARTICIPANT, True, "seated"))
+        self.assertEqual(
+            [set(c.kwargs.get("update_fields") or ()) for c in spy.call_args_list],
+            [{"role", "is_invited"}],
+        )
+        role_updates = [
+            q["sql"]
+            for q in ctx.captured_queries
+            if q["sql"].lstrip().upper().startswith("UPDATE")
+            and "evennia_scenes_sceneparticipant" in q["sql"]
+            and '"role"' in q["sql"]
+            and '"is_invited"' not in q["sql"]
+        ]
+        self.assertEqual(role_updates, [])
+
+    def test_privacy_switch_skips_a_participant_uninvited_meanwhile(self):
+        scene = self.open_scene()
+        capture_to_scene(self.char2, "poses in public.")
+        self.assertRow(scene, self.char2, PARTICIPANT, pose_count=1)
+        # The uninvite lands after the switch picked its rows and before it
+        # invites them.
+        with _race_first_call("invite", _revoke):
+            text = self.scene_cmd("/privacy view-private", self.runner)
+        scene.refresh_from_db()
+        row = self.row(scene, self.char2)
+        self.assertEqual((row.role, row.is_invited), (OBSERVER, False))
+        self.assertFalse(can_view_scene(scene, self.char2.pk))
+        self.assertNotIn("Invited the scene's participants", text)
+        self.assertTrue(capture_to_scene(self.char2, "poses again.").seat_refused)
 
     def test_revoke_is_one_guarded_save(self):
         scene = self.invited()
@@ -1239,10 +1288,40 @@ class TestAfterUninvite(SeatTestBase):
             scene = self.invited()
             return lambda: SceneParticipant.objects.revoke(scene, self.char2)
 
+        def invite_command():
+            self.open_scene(Scene.Privacy.VIEW_PRIVATE)
+            register_room_entry(self.room1, self.char2)
+            return lambda: self.scene_cmd("/invite Char2", self.runner)
+
+        def privacy_switch():
+            self.open_scene()
+            capture_to_scene(self.char2, "poses in public.")
+            return lambda: self.scene_cmd("/privacy view-private", self.runner)
+
+        def join_command():
+            self.invited()
+            register_room_entry(self.room1, self.char2)
+            self.scene_cmd("/leave", self.char2)
+            return lambda: self.scene_cmd("/join", self.char2)
+
+        def invited_arrival():
+            scene = self.invited()
+            register_room_entry(self.room1, self.char2)
+            self.row(scene, self.char2).leave()
+            return lambda: register_room_entry(self.room1, self.char2)
+
+        # These paths may read rows before the unit (an early refusal or the
+        # privacy switch's selection), but every write comes after it and the
+        # decision is taken on the locked row.
+        prior_reads = {"invite", "privacy", "join", "arrival"}
         for name, prepare in (
             ("leftover", leftover_pose),
             ("invitee", invitee_pose),
             ("revoke", direct_revoke),
+            ("invite", invite_command),
+            ("privacy", privacy_switch),
+            ("join", join_command),
+            ("arrival", invited_arrival),
         ):
             with self.subTest(path=name):
                 run = prepare()
@@ -1258,12 +1337,15 @@ class TestAfterUninvite(SeatTestBase):
                     with patch.object(links_topics, "producer_unit", spy):
                         run()
                 self.assertTrue(marks)
-                self.assertFalse(
-                    any(
-                        "evennia_scenes_sceneparticipant" in q["sql"]
-                        for q in ctx.captured_queries[: marks[0]]
-                    )
-                )
+                before = [
+                    q["sql"].lstrip().upper()
+                    for q in ctx.captured_queries[: marks[0]]
+                    if "evennia_scenes_sceneparticipant" in q["sql"]
+                ]
+                if name in prior_reads:
+                    self.assertFalse([q for q in before if not q.startswith("SELECT")], before)
+                else:
+                    self.assertEqual(before, [])
                 # Inside the unit the row's writer is taken before it is read.
                 first = next(
                     q["sql"]
