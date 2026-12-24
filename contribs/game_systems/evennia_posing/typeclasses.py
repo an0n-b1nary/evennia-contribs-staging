@@ -4,10 +4,10 @@
 Character and Room mixins for the pose pipeline.
 
 Mix ``PosingCharacterMixin`` into your Character typeclass and
-``PosingRoomMixin`` into your Room typeclass. Both are plain Python mixins
-with no Django models — they only add Evennia ``AttributeProperty`` state and
-override hook methods, so mixing order relative to ``DefaultCharacter`` /
-``DefaultRoom`` only needs the mixin to come first in the MRO::
+``PosingRoomMixin`` into your Room typeclass. The mixins add Evennia
+``AttributeProperty`` state and override hook methods; Places rows are owned
+by the separate ``evennia_posing.models`` module. Put the mixins before
+``DefaultCharacter`` / ``DefaultRoom`` in the MRO::
 
     from evennia_posing import PosingCharacterMixin, PosingRoomMixin
 
@@ -30,12 +30,19 @@ See README "Integration recipe" for the full wiring guide, including the
 game to register.
 """
 
+import logging
 import time
 
+from django.apps import apps
+from django.db import connections
+from django.db.models import F, Q
 from evennia.typeclasses.attributes import AttributeProperty
 
+from evennia_links.transactions import atomic_objects
 from evennia_posing.highlighting import highlight_names
-from evennia_posing.signals import pose_recorded
+from evennia_posing.signals import pose_recorded, table_talk_recorded
+
+_logger = logging.getLogger("evennia")
 
 
 class PosingCharacterMixin:
@@ -54,6 +61,56 @@ class PosingCharacterMixin:
     pose_status = AttributeProperty(default="ic")
     # Full text of the character's most recent pose, for +lastpose.
     last_pose_text = AttributeProperty(default="", autocreate=False)
+
+    def save(self, *args, **kwargs):
+        """Persist movement and Place-seat invalidation in one transaction.
+
+        Non-location writes and first saves retain Evennia's ordinary fast
+        path. A successful location update reserves the character row before
+        reading its prior location, then retires its seat and virtual seats
+        whose place is no longer co-located.
+        """
+        update_fields = kwargs.get("update_fields")
+        location_write = update_fields is None or bool(
+            {"location", "db_location"}.intersection(update_fields)
+        )
+        if not self.pk or not location_write or not apps.is_installed("evennia_posing"):
+            return super().save(*args, **kwargs)
+        return self._save_with_place_invalidation(*args, **kwargs)
+
+    @atomic_objects
+    def _save_with_place_invalidation(self, *args, **kwargs):
+        """Location-save implementation; atomic_objects restores caches on rollback."""
+        from evennia.objects.models import ObjectDB
+
+        from evennia_posing.models import PlaceSeat
+
+        database = kwargs.get("using") or self._state.db or "default"
+        queryset = ObjectDB.objects.using(database).filter(pk=self.pk)
+        connection = connections[database]
+        if connection.vendor == "sqlite":
+            # SQLite ignores select_for_update. This must be the first SQL
+            # statement inside atomic_objects so a competing move cannot leave
+            # us holding a stale read snapshot.
+            queryset.update(db_location_id=F("db_location_id"))
+        elif connection.features.has_select_for_update:
+            # no_key: rows that merely reference this character needn't wait.
+            no_key = connection.vendor == "postgresql"
+            list(queryset.select_for_update(no_key=no_key).values_list("pk", flat=True))
+
+        old_location_id = queryset.values_list("db_location_id", flat=True).first()
+        result = super().save(*args, **kwargs)
+        new_location_id = queryset.values_list("db_location_id", flat=True).first()
+        if old_location_id != new_location_id:
+            # A moving character's own place assignment is no longer a
+            # meaningful action choice. Dependent virtual NPC seats survive
+            # only while their controller remains in the place's room.
+            PlaceSeat.objects.using(database).filter(character_id=self.pk).delete()
+            dependent = PlaceSeat.objects.using(database).filter(virtual_controller_id=self.pk)
+            dependent.filter(
+                Q(place__room_id__isnull=True) | ~Q(place__room_id=new_location_id)
+            ).delete()
+        return result
 
     # -----------------------------------------------------------------
     # Pose dispatch
@@ -75,11 +132,8 @@ class PosingCharacterMixin:
             pose_type (str): One of "pose", "emit", "say" (semipose calls
                 this with pose_type="pose" — see CmdSemipose).
         """
-        self.last_pose_time = time.time()
+        self._advance_pose_clock()
         self.last_pose_text = pose_text
-
-        if self.pose_status == "observing":
-            self.pose_status = "ic"
 
         pose_recorded.send(
             sender=self.__class__,
@@ -88,6 +142,81 @@ class PosingCharacterMixin:
             pose_type=pose_type,
             location=self.location,
         )
+
+    def _advance_pose_clock(self):
+        """Advance IC activity and end observer status without changing recall."""
+        self.last_pose_time = time.time()
+        if self.pose_status == "observing":
+            self.pose_status = "ic"
+
+    def record_table_talk(
+        self,
+        text,
+        *,
+        place_name,
+        location,
+        controller=None,
+        scene_context=None,
+        npc_context=None,
+    ):
+        """Record a private table action without changing public last-pose text."""
+        self._advance_pose_clock()
+        if scene_context is None:
+            scene_id = scene_revision = None
+        elif isinstance(scene_context, dict):
+            scene_id = scene_context.get("scene_id")
+            scene_revision = scene_context.get("run_revision")
+        else:
+            scene_id, scene_revision = scene_context
+        try:
+            table_talk_recorded.send(
+                sender=self.__class__,
+                character=self,
+                text=str(text),
+                place_name=str(place_name),
+                location=location,
+                controller=controller,
+                scene_id=scene_id,
+                scene_revision=scene_revision,
+                npc_context=npc_context,
+            )
+        except Exception:
+            # Exceptions may contain the private transcript. Keep this
+            # diagnostic fixed and transcript-free.
+            _logger.error("evennia_posing: table talk listener failed")
+
+    def _format_pose_text(self, text, from_obj, *, display_name=None):
+        """Apply the usual header/highlighting to one pose-like message."""
+        if not text or not from_obj or not self.account:
+            return text
+        if isinstance(text, tuple) and len(text) >= 2:
+            msg_text, msg_opts = text[0], text[1]
+        else:
+            msg_text, msg_opts = None, {}
+        msg_type = msg_opts.get("type", "")
+        if not msg_text or msg_type not in ("pose", "say"):
+            return text
+
+        should_header = not (msg_type == "say" and from_obj == self)
+        if should_header and self.account.options.get("show_pose_headers", True):
+            poser_name = display_name or from_obj.get_display_name(looker=self)
+            fmt = self.account.options.get("pose_header_format", "--- {name} ---")
+            header = fmt.format(name=poser_name)
+            separator = self.account.options.get("pose_separator", "")
+            prefix = f"{separator}\n{header}" if separator else header
+            msg_text = f"{prefix}\n{msg_text}"
+
+        if self.location and self.account.options.get("highlight_enabled", True):
+            characters = [obj for obj in self.location.contents if hasattr(obj, "last_pose_time")]
+            msg_text = highlight_names(msg_text, self, characters)
+        return (msg_text, msg_opts)
+
+    def receive_table_talk(
+        self, rendered_text, *, source, responsible, session=None, source_name=None
+    ):
+        """Receive one already-authorized table line through ordinary msg output."""
+        formatted = self._format_pose_text(rendered_text, source, display_name=source_name)
+        return super().msg(text=formatted, from_obj=source, session=session)
 
     # -----------------------------------------------------------------
     # Hook overrides
@@ -160,36 +289,7 @@ class PosingCharacterMixin:
         ``highlight_enabled``, etc. — see README) and are no-ops if the
         receiver has no account or the relevant option is off.
         """
-        if text and from_obj and self.account:
-            if isinstance(text, tuple) and len(text) >= 2:
-                msg_text, msg_opts = text[0], text[1]
-            else:
-                msg_text, msg_opts = None, {}
-
-            msg_type = msg_opts.get("type", "")
-
-            if msg_text and msg_type in ("pose", "say"):
-                should_header = True
-                if msg_type == "say" and from_obj == self:
-                    should_header = False
-
-                if should_header and self.account.options.get("show_pose_headers", True):
-                    poser_name = from_obj.get_display_name(looker=self)
-                    fmt = self.account.options.get("pose_header_format", "--- {name} ---")
-                    header = fmt.format(name=poser_name)
-
-                    separator = self.account.options.get("pose_separator", "")
-                    prefix = f"{separator}\n{header}" if separator else header
-
-                    msg_text = f"{prefix}\n{msg_text}"
-
-                if self.location and self.account.options.get("highlight_enabled", True):
-                    characters = [
-                        obj for obj in self.location.contents if hasattr(obj, "last_pose_time")
-                    ]
-                    msg_text = highlight_names(msg_text, self, characters)
-
-                text = (msg_text, msg_opts)
+        text = self._format_pose_text(text, from_obj)
 
         super().msg(text=text, from_obj=from_obj, session=session, options=options, **kwargs)
 
@@ -217,6 +317,52 @@ class PosingRoomMixin:
         ]
         characters.sort(key=lambda c: c.last_pose_time or 0)
         return characters
+
+    def get_pose_order(self, viewer=None):
+        """Return ordinary pose order plus visible, seated virtual NPCs."""
+        characters = list(self.get_characters_by_pose_time())
+        if viewer is not None and apps.is_installed("evennia_npcs"):
+            from evennia_posing.models import PlaceSeat
+            from evennia_posing.places import list_places
+
+            seen = {character.pk for character in characters}
+            try:
+                visible_ids = {
+                    occupant.pk
+                    for roster in list_places(self, viewer)
+                    for occupant in roster.occupants
+                }
+                virtual_ids = set(
+                    PlaceSeat.objects.filter(
+                        place__room_id=self.pk, virtual_controller__isnull=False
+                    ).values_list("character_id", flat=True)
+                )
+                from evennia.objects.models import ObjectDB
+
+                for npc in ObjectDB.objects.filter(pk__in=visible_ids & virtual_ids):
+                    if npc.pk not in seen and hasattr(npc, "last_pose_time"):
+                        characters.append(npc)
+                        seen.add(npc.pk)
+            except Exception:
+                # A host without the optional NPC Places seam keeps the
+                # original +pot population and remains usable.
+                pass
+        characters.sort(key=lambda character: getattr(character, "last_pose_time", None) or 0)
+        return characters
+
+    def get_display_footer(self, looker, **kwargs):
+        """Append the shared visible Places roster after cooperative footers."""
+        from evennia_posing.places import PlaceError, format_places
+
+        footer = super().get_display_footer(looker, **kwargs)
+        try:
+            place_footer = format_places(self, looker)
+        except Exception as exc:
+            # A room must stay lookable whatever happens to its places.
+            if not isinstance(exc, PlaceError):
+                _logger.exception("evennia_posing: places missing from room look")
+            place_footer = ""
+        return "\n".join(part for part in (footer, place_footer) if part)
 
     def get_display_characters(self, looker, **kwargs):
         """Get the character listing for room appearance.

@@ -4,6 +4,11 @@ All notable changes to `evennia_posing` are documented here.
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-24
+
+- Add durable room-local Places, capacity and membership, private table talk, optional fixed murmur cues, room-look rosters, and NPC-aware pose order. Posing now includes an initial migration.
+- Add a transcript-free `table_talk_recorded` activity signal that leaves public last-pose recall and Combat's pose obligation unchanged.
+
 - Test bases register their account options for each test class only, so a host game that runs them keeps its own option definitions and later test classes see its settings unchanged.
 
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.

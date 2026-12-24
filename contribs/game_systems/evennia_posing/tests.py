@@ -20,23 +20,30 @@ Objects available from EvenniaTest/EvenniaCommandTest:
 """
 
 import unittest
+from unittest.mock import patch
 
 from django.conf import settings
 from django.test import TestCase, override_settings
 from evennia.objects.objects import DefaultCharacter, DefaultRoom
+from evennia.utils.ansi import strip_ansi
 from evennia.utils.test_resources import EvenniaCommandTest, EvenniaTest
 
 from evennia_posing.commands import (
     CmdEmit,
     CmdHighlight,
     CmdLastPose,
+    CmdPlace,
+    CmdPlaces,
     CmdPose,
     CmdPoseHeader,
     CmdPot,
     CmdSemipose,
+    CmdTableTalk,
 )
 from evennia_posing.highlighting import format_pose_time, highlight_names
-from evennia_posing.signals import pose_recorded
+from evennia_posing.models import Place, PlaceSeat
+from evennia_posing.places import PlaceError, create_place, join_place, leave_place, table_talk
+from evennia_posing.signals import pose_recorded, table_talk_recorded
 from evennia_posing.typeclasses import PosingCharacterMixin, PosingRoomMixin
 
 _POSING_OPTIONS = {
@@ -635,3 +642,194 @@ class TestScreenreaderFallback(PosingCommandTestCase):
     def test_pot_uses_table_without_accessibility_extra(self):
         result = self.call(CmdPot(), "", caller=self.char1)
         self.assertIn("+====", result)
+
+
+class PlacesTest(PosingCommandTestCase):
+    """Room-local membership and table-talk activity stay separate from recall."""
+
+    def make_place(self, name="Corner Table", **kwargs):
+        with patch("evennia_posing.places.rooms.can", return_value=True):
+            return create_place(self.char1, self.room1, name, **kwargs)
+
+    def test_name_normalization_capacity_and_failed_switch_preserves_seat(self):
+        place = self.make_place("  Corner   Table  ", capacity=1)
+        self.assertEqual(place.name, "Corner Table")
+        join_place(self.char1, self.room1, "corner table")
+        with self.assertRaisesMessage(PlaceError, "full"):
+            join_place(self.char2, self.room1, "Corner Table")
+        self.assertEqual(PlaceSeat.objects.get(character=self.char1).place_id, place.pk)
+        self.assertFalse(PlaceSeat.objects.filter(character=self.char2).exists())
+
+    def test_duplicate_and_ambiguous_names_are_refused(self):
+        self.make_place("Lantern Nook")
+        with self.assertRaisesMessage(PlaceError, "already exists"):
+            self.make_place(" lantern   nook ")
+        with self.assertRaisesMessage(PlaceError, "cannot contain"):
+            self.make_place("north/south")
+
+    def test_move_invalidates_own_and_controller_dependent_seats(self):
+        self.make_place()
+        join_place(self.char1, self.room1, "Corner Table")
+        join_place(
+            self.char2,
+            self.room1,
+            "Corner Table",
+            virtual_controller=self.char1,
+            portrayal_epoch=4,
+        )
+        self.char1.location = self.room2
+        self.assertFalse(PlaceSeat.objects.filter(character=self.char1).exists())
+        self.assertFalse(PlaceSeat.objects.filter(character=self.char2).exists())
+
+    def test_table_talk_updates_only_the_private_activity_clock(self):
+        self.make_place()
+        join_place(self.char1, self.room1, "Corner Table")
+        self.char1.last_pose_text = "The last public pose."
+        self.char1.pose_status = "observing"
+        seen = []
+
+        def capture(sender, **kwargs):
+            seen.append(kwargs)
+
+        table_talk_recorded.connect(capture, weak=False)
+        try:
+            table_talk(self.char1, "A quiet aside.")
+        finally:
+            table_talk_recorded.disconnect(capture)
+
+        self.assertEqual(self.char1.last_pose_text, "The last public pose.")
+        self.assertEqual(self.char1.pose_status, "ic")
+        self.assertIsNotNone(self.char1.last_pose_time)
+        self.assertEqual(seen[0]["place_name"], "Corner Table")
+        self.assertIsNone(seen[0]["scene_id"])
+        self.assertIsNone(seen[0]["scene_revision"])
+        self.assertEqual(seen[0]["text"], 'Char says, "A quiet aside."')
+
+    def test_listener_exception_diagnostic_does_not_include_private_text(self):
+        self.make_place()
+        join_place(self.char1, self.room1, "Corner Table")
+        secret = "The private sentinel phrase."
+
+        def fail(sender, **kwargs):
+            raise RuntimeError(kwargs["text"])
+
+        table_talk_recorded.connect(fail, weak=False)
+        try:
+            with self.assertLogs("evennia", level="ERROR") as logs:
+                table_talk(self.char1, secret)
+        finally:
+            table_talk_recorded.disconnect(fail)
+        self.assertNotIn(secret, "\n".join(logs.output))
+
+    def test_room_roster_and_commands_use_normal_display_names(self):
+        self.make_place(description="A quiet spot.")
+        join_place(self.char1, self.room1, "Corner Table")
+        result = self.call(CmdPlaces(), "", caller=self.char2)
+        self.assertIn("Corner Table — A quiet spot. (Char)", result)
+        self.assertIn("Capacity: unlimited; murmur: off", result)
+
+        self.call(CmdPlace(), "/join Corner Table", "You join", caller=self.char2)
+        self.assertTrue(PlaceSeat.objects.filter(character=self.char2).exists())
+        self.call(CmdTableTalk(), "", "Usage", caller=self.char2)
+
+    def test_table_talk_poses_read_like_ordinary_poses(self):
+        self.make_place()
+        join_place(self.char1, self.room1, "Corner Table")
+        seen = []
+
+        def capture(sender, **kwargs):
+            seen.append(kwargs["text"])
+
+        table_talk_recorded.connect(capture, weak=False)
+        self.addCleanup(table_talk_recorded.disconnect, capture)
+        # A display name may carry a short description; a pose must not.
+        with patch.object(
+            type(self.char1), "get_display_name", return_value="Char - a tall man in red"
+        ):
+            for line in (":nods.", ":'s eyes narrow.", "Hello."):
+                self.call(CmdTableTalk(), line, caller=self.char1)
+        self.assertEqual(seen, ["Char nods.", "Char's eyes narrow.", 'Char says, "Hello."'])
+
+    def test_table_talk_never_sends_the_ordinary_pose_signal(self):
+        """Combat clears an owed pose on pose_recorded; a private line must not."""
+        self.make_place()
+        join_place(self.char1, self.room1, "Corner Table")
+        public = []
+
+        def capture(sender, **kwargs):
+            public.append(kwargs["pose_text"])
+
+        pose_recorded.connect(capture, weak=False)
+        self.addCleanup(pose_recorded.disconnect, capture)
+        self.call(CmdTableTalk(), ":nods.", caller=self.char1)
+        self.assertEqual(public, [])
+        self.call(CmdPose(), " nods.", caller=self.char1)
+        self.assertEqual(len(public), 1)
+
+    def test_place_commands_have_usable_help(self):
+        for command, usage in (
+            (CmdPlaces, "+places"),
+            (CmdPlace, "+place/capacity <place>="),
+            (CmdTableTalk, "tt :slides"),
+        ):
+            with self.subTest(command=command.key):
+                text = command().get_help(self.char1, None)
+                self.assertIn("Usage:", text)
+                self.assertIn(usage, text)
+        for switch in CmdPlace.switch_options:
+            self.assertIn(f"+place/{switch}", CmdPlace.__doc__)
+
+    def test_leaving_without_a_seat_says_so(self):
+        self.make_place()
+        self.call(CmdPlace(), "/leave", "You aren't at a place.", caller=self.char1)
+        self.call(CmdPlace(), "/join corner table", "You join Corner Table.", caller=self.char1)
+        self.call(CmdPlace(), "/leave", "You leave your place.", caller=self.char1)
+
+    def test_capacity_cannot_drop_below_the_people_seated(self):
+        self.make_place()
+        for character in (self.char1, self.char2):
+            join_place(character, self.room1, "Corner Table")
+        with patch("evennia_posing.places.rooms.can", return_value=True):
+            self.call(CmdPlace(), "/capacity Corner Table=1", "Capacity cannot be lowered")
+            self.call(CmdPlace(), "/capacity Corner Table=2", "Capacity for Corner Table is now 2")
+            self.call(
+                CmdPlace(),
+                "/capacity Corner Table=unlimited",
+                "Capacity for Corner Table is now unlimited",
+            )
+            self.call(CmdPlace(), "/remove Corner Table", "Removed Corner Table; cleared 2")
+        self.assertFalse(PlaceSeat.objects.exists())
+
+    def test_only_managers_change_places(self):
+        self.make_place()
+        self.char2.permissions.clear()
+        self.account2.permissions.clear()
+        with patch("evennia_posing.places.rooms.can", return_value=False):
+            for line in ("/create Nook", "/desc Corner Table=x", "/remove Corner Table"):
+                self.call(CmdPlace(), line, "You do not have permission", caller=self.char2)
+        self.assertEqual(Place.objects.count(), 1)
+
+    def test_room_look_lists_places_and_survives_their_failure(self):
+        self.make_place(description="A quiet spot.")
+        join_place(self.char1, self.room1, "Corner Table")
+        look = strip_ansi(self.room1.return_appearance(self.char2))
+        self.assertIn("Corner Table — A quiet spot. (Char)", look)
+        with (
+            patch("evennia_posing.places._place_rosters", side_effect=RuntimeError("broken")),
+            self.assertLogs("evennia", level="ERROR"),
+        ):
+            self.assertNotIn("Corner Table", self.room1.return_appearance(self.char2))
+
+
+class PlaceManagementCommandTest(PosingCommandTestCase):
+    def test_create_command_refuses_unknown_stacked_switch_and_empty_name(self):
+        with patch("evennia_posing.places.rooms.can", return_value=True):
+            result = self.call(CmdPlace(), "/create", "Enter a place name", caller=self.char1)
+            self.call(CmdPlace(), "/create Corner Table", "Created", caller=self.char1)
+        self.assertNotIn("Created", result)
+        self.call(
+            CmdPlace(),
+            "/join/leave Corner Table",
+            "Use one switch at a time",
+            caller=self.char1,
+        )
