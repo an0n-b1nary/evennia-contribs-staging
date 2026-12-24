@@ -7,24 +7,103 @@ Called by the game's character pose hooks and room receive hooks to feed
 activity into the scene log. No Evennia typeclass inheritance is required —
 games call these functions from their own typeclasses.
 
-``capture_to_scene(character, content, log_type)`` — call from your
-character's pose/emit/say recording hook whenever the character performs an IC
-action.
+``capture_to_scene(character, content, log_type, *, seated=False)`` — call from
+your character's pose/emit/say recording hook whenever the character performs
+an IC action (or OOC, which is logged but never takes a seat). In a private
+scene an actor without a seat is still logged but stays an observer; they are
+warned each time, and the scene's creator is told once.
 
 ``capture_room_event(room, author, content)`` — log an attributed item or
 environmental event without counting participation or activity. The author
 need not be in the room (for example, a neighbouring room's Broadcast).
 
 ``register_room_entry(room, character)`` — call from your Room.at_object_receive
-inside whatever guard identifies player characters. Evennia ships no room-receive
-signal, so this hook cannot be auto-wired in ScenesConfig.ready() — the game
-must call it manually.
+inside whatever guard identifies player characters. It records the arrival as
+a scene observer (the creator and invited characters arrive seated). Evennia
+ships no room-receive signal, so this hook cannot be auto-wired in
+ScenesConfig.ready() — the game must call it manually.
 """
 
 
-def capture_to_scene(character, content, log_type="pose"):
+def _open_scene(room):
+    """Return the room's open/active scene, clearing a stale id; or None."""
+    scene_id = getattr(room, "active_scene_id", None)
+    if not scene_id:
+        return None
+
+    from evennia_scenes.models import Scene
+
+    try:
+        return Scene.objects.get(
+            pk=scene_id,
+            status__in=(Scene.Status.OPEN, Scene.Status.ACTIVE),
+        )
+    except Scene.DoesNotExist:
+        # Stale active_scene_id — clear it.
+        room.active_scene_id = None
+        return None
+
+
+def _runner_name(scene):
+    return scene.creator_name or "the scene's creator"
+
+
+def _tell_unseated(scene, character):
+    """Warn an actor without a seat; tell the scene's runner once.
+
+    The warning goes out on every unseated IC action. The runner (the scene's
+    creator) is told once per character per scene, wherever they are, and
+    only when they have a live session. Sessions are resolved before the
+    row's ``runner_notified_at`` is claimed (a cached session count can be
+    stale), the claim is a conditional update so concurrent actions can't
+    notify twice, and the claim is released if sending fails. An offline
+    runner, or a failed send, is tried again on the next action.
+    """
+    from django.utils import timezone
+    from evennia.utils import logger
+
+    from evennia_scenes.models import SceneParticipant
+
+    character.msg(
+        "This scene is invite-only, so you're observing. "
+        f"Ask {_runner_name(scene)} for an invite before posing."
+    )
+    runner = scene.creator
+    if runner is None or runner.pk == character.pk:
+        return
+    sessions = runner.sessions.all()
+    if not sessions:
+        return
+    stamp = timezone.now()
+    unclaimed = SceneParticipant.objects.filter(
+        scene=scene, character=character, runner_notified_at__isnull=True
+    )
+    if unclaimed.update(runner_notified_at=stamp) != 1:
+        return
+    title = scene.title or "Untitled"
+    try:
+        runner.msg(
+            f'{character.key} is posing without an invite in your scene "{title}" '
+            f"(#{scene.scene_number}, {scene.room_name}). "
+            f"Use |w+scene/invite {character.key}|n there to give them a seat.",
+            session=sessions,
+        )
+    except Exception:
+        # Release only this claim, so the next action tries again.
+        SceneParticipant.objects.filter(
+            scene=scene, character=character, runner_notified_at=stamp
+        ).update(runner_notified_at=None)
+        logger.log_trace("evennia_scenes: runner notice could not be sent")
+
+
+def capture_to_scene(character, content, log_type="pose", *, seated=False):
     """
     Create a LogEntry in the character's room's active scene, if any.
+
+    An IC action by a character with a seat (``Scene.has_seat``) seats them,
+    counts the pose and starts the scene. In a private scene an actor without
+    a seat is still logged but stays an observer: they are warned and the
+    scene's creator is told once. OOC is logged and never seats anyone.
 
     This is a no-op if:
     - The character has no location.
@@ -37,77 +116,71 @@ def capture_to_scene(character, content, log_type="pose"):
         content: The text to log.
         log_type: One of the LogEntry.LogType values (e.g., "pose",
             "emit", "say", "ooc").
+        seated: True when the caller has already checked that *character*
+            may act in this scene (the NPC contrib does), so the seat rule is
+            skipped and no warning or notice is sent.
+
+    Returns:
+        The LogEntry, or None when nothing was logged.
     """
     location = character.location
     if not location:
-        return
+        return None
 
-    scene_id = getattr(location, "active_scene_id", None)
-    if not scene_id:
-        return
+    scene = _open_scene(location)
+    if scene is None:
+        return None
 
-    from evennia_scenes.models import LogEntry, Scene
+    from evennia_scenes.models import LogEntry
 
-    try:
-        scene = Scene.objects.get(
-            pk=scene_id,
-            status__in=(Scene.Status.OPEN, Scene.Status.ACTIVE),
-        )
-    except Scene.DoesNotExist:
-        # Stale active_scene_id — clear it.
-        location.active_scene_id = None
-        return
-
-    LogEntry.create_entry(
+    entry = LogEntry.create_entry(
         scene=scene,
         author=character,
         content=content,
         log_type=log_type,
+        seated=seated,
     )
+    if entry.seat_refused:
+        _tell_unseated(scene, character)
+    return entry
 
 
 def register_room_entry(room, character):
     """
-    Auto-register an arriving character as a scene participant.
+    Record an arriving character as present in the room's scene.
 
     Call this from the game's Room.at_object_receive inside whatever guard
     confirms that the arriving object is a player character. Evennia ships no
     room-receive signal, so this hook cannot be auto-wired in
     ScenesConfig.ready() — the game must call it manually.
 
+    A new arrival is an observer: entering the room never takes a seat. The
+    scene's creator and invited characters arrive seated, and a row that
+    already holds a seat keeps it; a row that had left is reactivated. In a
+    private scene a character without a seat is told, once per arrival, that
+    they are observing.
+
     This is a no-op if:
     - The room has no ``active_scene_id`` attribute.
     - The referenced scene no longer exists or is not open/active
       (stale id is cleared from the room).
-    - The character is already an active participant (idempotent).
 
     Args:
         room: The Room (ObjectDB) instance the character entered.
         character: The ObjectDB (Character) instance that arrived.
     """
-    scene_id = getattr(room, "active_scene_id", None)
-    if not scene_id:
+    scene = _open_scene(room)
+    if scene is None:
         return
 
     from evennia_scenes.models import Scene, SceneParticipant
 
-    try:
-        scene = Scene.objects.get(
-            pk=scene_id,
-            status__in=(Scene.Status.OPEN, Scene.Status.ACTIVE),
+    SceneParticipant.objects.arrive(scene, character)
+    if scene.privacy != Scene.Privacy.PUBLIC and not scene.has_seat(character):
+        character.msg(
+            "An invite-only scene is running here, so you're observing. "
+            f"Ask {_runner_name(scene)} for an invite before posing."
         )
-    except Scene.DoesNotExist:
-        # Stale active_scene_id — clear it.
-        room.active_scene_id = None
-        return
-
-    participant, created = SceneParticipant.objects.get_or_create(
-        scene=scene,
-        character=character,
-        defaults={"character_name": character.key},
-    )
-    if not created and not participant.is_active:
-        participant.rejoin()
 
 
 def capture_room_event(room, author, content):

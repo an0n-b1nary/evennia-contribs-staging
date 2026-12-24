@@ -3,26 +3,38 @@ key: scenes
 title: Scenes and logs
 category: Roleplaying
 order: 20
-summary: Opening a scene, who can pose and read it, and finding logs afterwards.
+summary: Opening a scene, who gets a seat and who can read it, and finding logs afterwards.
 ---
 A **scene** is a stretch of roleplay in one room, logged as it happens. Poses, emits and says in the room go into the log while the scene is running, along with OOC chatter, which is kept separate.
 
 Some things that happen in the room are logged too, such as an object being used, credited to whoever caused it. They don't count as anyone's pose.
 
 - `+scene/open <title>` starts a scene in your room, and `+scene` shows the one that's running.
-- `+scene/join` and `+scene/leave` add you to the scene or take you out of it. Arriving in the room while a scene is running usually adds you too.
+- `+scene/join` takes a seat in the scene, and `+scene/leave` takes you out of it.
 - `+scene/close` pauses the scene, and `+scene/resume <number>` picks it up again.
-- `+log` lists your recent scenes, and `+log <number>` reads one.
+- `+log` lists recent scenes you took part in (not ones you only watched), and `+log <number>` reads any scene you can read.
 
-## Who can pose and who can read
+## Observers and seats
 
-| Privacy | Who can read it | Who can pose |
+Walking into a room while a scene is running makes you an **observer**. You can watch, but you aren't listed as a participant. To take part you need a **seat**: you're listed as a participant, your poses are counted, and your first pose can start the scene.
+
+In a public scene your first pose, say or emit takes a seat, and so does `+scene/join`. OOC never takes a seat and never counts as a pose, in any scene.
+
+A scene observer isn't listed as a participant, and their poses don't count toward the scene. This is separate from `+pot/obs`, Posing's observe mode.
+
+## Who gets a seat and who can read
+
+| Privacy | Who can read it | Who gets a seat |
 |---|---|---|
-| **Public** | Anyone | Anyone in the room |
-| **Pose-private** | Anyone | Only invited characters |
-| **View-private** | Only invited characters, the scene's creator and staff | Only invited characters |
+| **Public** | Anyone | Anyone in the room who poses or joins |
+| **Pose-private** | Anyone | Invited characters, the scene's creator and staff |
+| **View-private** | Only invited characters, the scene's creator and staff | Invited characters, the scene's creator and staff |
 
-`+scene/privacy` sets it, and `+scene/invite <character>` invites someone.
+`+scene/privacy` sets it, and `+scene/invite <character>` invites someone, which gives them a seat.
+
+In a private scene, anyone else's poses still show in the room and go into the log, but they stay an observer. They're told the scene is invite-only when they arrive and each time they pose, and the scene's creator is told once that they're posing without an invite.
+
+Switching a running scene to pose-private or view-private invites its participants (including any who used `+scene/leave`). Observers stay observers. Participant lists and counts, in the game and on the website, show participants only.
 
 Public and pose-private scenes appear on the website while they're running, so people can follow along, and stay there afterwards. There's no separate step to publish a log.
 

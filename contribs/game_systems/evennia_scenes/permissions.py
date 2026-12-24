@@ -21,10 +21,26 @@ Usage::
     character_id = require_character(request)  # raises PermissionDenied if no character
 """
 
+from django.conf import settings
 from django.core.exceptions import PermissionDenied
 
 from evennia_links import is_staff_user as is_staff_user
 from evennia_links.characters import web_character
+
+
+def is_scene_staff(character) -> bool:
+    """Return True if *character* passes ``SCENES_STAFF_LOCK`` (default ``cmd:perm(Builder)``).
+
+    The in-game staff rule for scene actions: staff may run any scene, hold a
+    seat in a private scene without an invite and read archived scenes by
+    number. Any error checking the lock counts as not staff.
+    """
+    lock_expr = getattr(settings, "SCENES_STAFF_LOCK", "cmd:perm(Builder)")
+    expr = lock_expr[4:] if lock_expr.startswith("cmd:") else lock_expr
+    try:
+        return bool(character.locks.check_lockstring(character, expr))
+    except Exception:
+        return False
 
 
 def get_character_id(user) -> int | None:

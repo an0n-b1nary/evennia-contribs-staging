@@ -36,7 +36,7 @@
     <tr role="row">
       <td role="cell"><span class="evennia-scenes-cell-label" aria-hidden="true">Title</span><a href="{% url 'evennia_scenes:scene-detail' scene.pk %}">#{{ scene.scene_number }} — {{ scene.title|default:"Untitled" }}</a></td>
       <td role="cell"><span class="evennia-scenes-cell-label" aria-hidden="true">Room</span>{{ scene.room_name|default:"Not recorded" }}</td>
-      <td role="cell"><span class="evennia-scenes-cell-label" aria-hidden="true">Participants</span>{{ scene.participants.count }}</td>
+      <td role="cell"><span class="evennia-scenes-cell-label" aria-hidden="true">Participants</span>{{ scene.participant_count }}</td>
       <td role="cell"><span class="evennia-scenes-cell-label" aria-hidden="true">Entries</span>{{ scene.log_entries.count }}</td>
       <td role="cell"><span class="evennia-scenes-cell-label" aria-hidden="true">Date</span>{% if scene.ended_at %}{{ scene.ended_at|date:"Y-m-d" }}{% else %}{{ scene.created_at|date:"Y-m-d" }}{% endif %}</td>
     </tr>

@@ -98,10 +98,22 @@ def at_server_start():
         return
     if not Path(settings.GAME_DIR, "fixtures.json").is_file():
         raise RuntimeError("Playtest fixture initialization did not finish.")
-    Path(settings.GAME_DIR, "ready.json").write_text(
-        json.dumps({"run_id": settings.PLAYTEST_RUN_ID, "server_pid": os.getpid()}),
-        encoding="utf-8",
+    publish_ready(
+        Path(settings.GAME_DIR, "ready.json"),
+        {"run_id": settings.PLAYTEST_RUN_ID, "server_pid": os.getpid()},
     )
+
+
+def publish_ready(marker, data):
+    """Write the ready marker atomically, so the runner never reads half of it.
+
+    The runner polls for the marker while the server starts. Writing a
+    temporary file beside it and renaming it into place means the marker
+    appears complete or not at all.
+    """
+    partial = marker.with_name(f".{marker.name}.{os.getpid()}.tmp")
+    partial.write_text(json.dumps(data), encoding="utf-8")
+    os.replace(partial, marker)
 
 
 def at_server_stop():

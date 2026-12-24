@@ -23,7 +23,7 @@ from evennia.utils.eveditor import EvEditor
 from evennia_links import EditingMixin
 from evennia_links.command_syntax import StrictSwitchMixin
 from evennia_scenes.models import LogEntry, LogEntryVersion, Scene, SceneParticipant
-from evennia_scenes.permissions import can_view_scene, visible_scenes
+from evennia_scenes.permissions import can_view_scene, is_scene_staff, visible_scenes
 from evennia_scenes.signals import scene_closed, scene_opened
 
 # How many log entries to show per page in +log.
@@ -38,13 +38,12 @@ except ImportError:
 
 
 def _is_staff(character):
-    """Check if character has staff permissions via SCENES_STAFF_LOCK setting."""
-    lock_expr = getattr(settings, "SCENES_STAFF_LOCK", "cmd:perm(Builder)")
-    expr = lock_expr[4:] if lock_expr.startswith("cmd:") else lock_expr
-    try:
-        return bool(character.locks.check_lockstring(character, expr))
-    except Exception:
-        return False
+    """Check if character has staff permissions via SCENES_STAFF_LOCK setting.
+
+    Kept for the partners that import it; the rule lives in
+    ``permissions.is_scene_staff``.
+    """
+    return is_scene_staff(character)
 
 
 def _can_read_scene(character, scene):
@@ -189,17 +188,32 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
                                               the active scene if no number
         +scene/privacy <public|pose-private|view-private>
                                             - Set scene privacy tier
-        +scene/invite <character>           - Invite a character to pose
-        +scene/join                         - Join the active scene
+        +scene/invite <character>           - Invite a character (gives a seat)
+        +scene/join                         - Take a seat in the active scene
         +scene/leave                        - Leave the active scene
         +scene/info [<scene_number>]        - View scene details
 
     Privacy tiers:
-        public       - Anyone can view on the web; anyone in the room can pose.
-        pose-private - Anyone can view on the web; only invited characters can
-                       pose. Use +scene/invite to add characters.
+        public       - Anyone can view on the web; anyone in the room gets a
+                       seat by posing or with +scene/join.
+        pose-private - Anyone can view on the web; only invited characters,
+                       the creator and staff get a seat. Use +scene/invite.
         view-private - Only invited characters, the scene's creator and staff
-                       can read it; only invited characters can pose.
+                       can read it, and only they get a seat.
+
+    Observers and seats:
+        Entering a scene's room makes you an observer. In a public scene your
+        first pose, say or emit, or +scene/join, gives you a seat: you're
+        listed as a participant and your poses count. In a private scene only
+        invited characters, the creator and staff have seats. Anyone else's
+        poses still show in the room and are logged, but they stay observers,
+        are warned each time, and the creator is told once. OOC never takes a
+        seat or counts as a pose. Switching a scene to pose-private or
+        view-private invites its participants (including any who used
+        +scene/leave). Participant lists and counts show participants only.
+        A scene observer isn't listed as a participant, and their poses don't
+        count toward the scene. This is separate from +pot/obs, Posing's
+        observe mode.
 
     Scenes represent active RP sessions. Closed public and pose-private scenes
     appear automatically on the web log browser — no separate publish step is
@@ -322,11 +336,7 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
         )
         room.active_scene_id = scene.pk
 
-        SceneParticipant.objects.create(
-            scene=scene,
-            character=caller,
-            character_name=caller.key,
-        )
+        SceneParticipant.objects.seat(scene, caller)
 
         LogEntry.create_entry(
             scene=scene,
@@ -414,13 +424,7 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
         # has_account is Evennia's standard check for player-controlled objects.
         chars_in_room = [obj for obj in room.contents if obj.has_account]
         for char in chars_in_room:
-            participant, created = SceneParticipant.objects.get_or_create(
-                scene=scene,
-                character=char,
-                defaults={"character_name": char.key},
-            )
-            if not created and not participant.is_active:
-                participant.rejoin()
+            SceneParticipant.objects.arrive(scene, char)
 
         LogEntry.create_entry(
             scene=scene,
@@ -532,6 +536,7 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
 
             scene.privacy = privacy_value
             scene.save(update_fields=["privacy"])
+            invited = self._invite_participants(scene)
 
             visibility = (
                 "Readable on the web while it runs."
@@ -541,9 +546,40 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
             caller.location.msg_contents(
                 f"|yScene privacy set to:|n {scene.get_privacy_display()}. {visibility}"
             )
+            if invited:
+                notice = f"Invited the scene's participants: {', '.join(invited)}."
+                caller.msg(notice)
+                creator = scene.creator
+                if creator is not None and creator != caller:
+                    sessions = creator.sessions.all()
+                    if sessions:
+                        creator.msg(notice, session=sessions)
+
+    @staticmethod
+    def _invite_participants(scene):
+        """Invite the participants when the scene turns private; return their names.
+
+        Participants who used +scene/leave are invited too (and stay left).
+        The creator needs no invite and observers stay observers. Rows already
+        invited are skipped, so switching again invites nobody new.
+        """
+        if scene.privacy == Scene.Privacy.PUBLIC:
+            return []
+        rows = (
+            scene.participants.seated()
+            .filter(is_invited=False)
+            .exclude(character__isnull=True)
+            .exclude(character_id=scene.creator_id)
+            .select_related("character")
+        )
+        names = []
+        for row in rows:
+            SceneParticipant.objects.seat(scene, row.character, invite=True, activate=False)
+            names.append(row.character_name)
+        return names
 
     def _invite(self):
-        """Invite a character to pose in a non-public scene."""
+        """Invite a character to a non-public scene, giving them a seat."""
         from evennia_links.topics import topic_write
 
         with topic_write(Scene, self.caller):
@@ -560,9 +596,9 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
 
             if scene.privacy == Scene.Privacy.PUBLIC:
                 caller.msg(
-                    "This scene is public — anyone in the room can pose. "
+                    "This scene is public — anyone in the room gets a seat by posing. "
                     "Use |w+scene/privacy pose-private|n first if you want "
-                    "to restrict posing to invited characters."
+                    "to restrict seats to invited characters."
                 )
                 return
 
@@ -578,14 +614,9 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
             if isinstance(target, list):
                 target = target[0]
 
-            participant, _created = SceneParticipant.objects.get_or_create(
-                scene=scene,
-                character=target,
-                defaults={"character_name": target.key, "is_active": False},
-            )
-            if not participant.is_invited:
-                participant.is_invited = True
-                participant.save(update_fields=["is_invited"])
+            # An observer already here keeps their place and takes a seat; an
+            # absent target gets an inactive, invited row.
+            SceneParticipant.objects.seat(scene, target, invite=True, activate=False)
 
             title = scene.title or "Untitled"
             caller.msg(f'|g{target.key} is now invited to pose in "{title}".|n')
@@ -596,7 +627,7 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
                 )
 
     def _join(self):
-        """Join the active scene as a participant."""
+        """Take a seat in the active scene."""
         caller = self.caller
         scene = self._get_active_scene()
 
@@ -604,27 +635,19 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
             caller.msg("There is no active scene in this room.")
             return
 
-        if scene.privacy in (Scene.Privacy.POSE_PRIVATE, Scene.Privacy.VIEW_PRIVATE):
-            already_invited = SceneParticipant.objects.filter(
-                scene=scene, character=caller, is_invited=True
-            ).exists()
-            if not already_invited and not _is_scene_owner(caller, scene):
-                caller.msg(
-                    "This scene is invite-only. Ask the scene creator "
-                    "for an invite via |w+scene/invite|n."
-                )
-                return
+        # Public, creator, staff or invited; an unknown tier counts as invite-only.
+        if not scene.has_seat(caller):
+            caller.msg(
+                "This scene is invite-only. Ask the scene creator "
+                "for an invite via |w+scene/invite|n."
+            )
+            return
 
-        participant, created = SceneParticipant.objects.get_or_create(
-            scene=scene,
-            character=caller,
-            defaults={"character_name": caller.key},
-        )
+        _participant, change = SceneParticipant.objects.seat(scene, caller)
 
-        if created:
+        if change in ("created", "seated"):
             caller.location.msg_contents(f"|y{caller.key} has joined the scene.|n")
-        elif not participant.is_active:
-            participant.rejoin()
+        elif change == "rejoined":
             caller.location.msg_contents(f"|y{caller.key} has rejoined the scene.|n")
         else:
             caller.msg("You are already in this scene.")
@@ -686,9 +709,9 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
             "Use |w+scene/privacy|n to control visibility:\n"
             "  |w+scene/privacy public|n       — visible to everyone (default)\n"
             "  |w+scene/privacy pose-private|n — visible to everyone; "
-            "only invited characters can pose\n"
+            "only invited characters, the creator and staff get a seat\n"
             "  |w+scene/privacy view-private|n — only invited characters, "
-            "the creator and staff can view; only invited characters can pose"
+            "the creator and staff can view, and only they get a seat"
         )
 
     # --- Helpers -----------------------------------------------------------
@@ -712,7 +735,7 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
     def _format_scene_brief(scene):
         """Format a brief scene status display."""
         title = scene.title or "Untitled"
-        participant_count = scene.participants.filter(is_active=True).count()
+        participant_count = scene.participants.seated().filter(is_active=True).count()
         entry_count = scene.log_entries.filter(is_deleted=False).count()
         return (
             f"|wActive Scene:|n {title} (#{scene.scene_number})\n"
@@ -742,7 +765,8 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
         if scene.ended_at:
             lines.append(f"  Ended: {scene.ended_at.strftime('%Y-%m-%d %H:%M')}")
 
-        participants = scene.participants.all()
+        # Participants only: observers are never listed.
+        participants = scene.participants.seated()
         if participants:
             lines.append("  |wParticipants:|n")
             for p in participants:
@@ -777,7 +801,7 @@ class CmdLog(StrictSwitchMixin, EditingMixin, MuxCommand):
     View and edit scene logs.
 
     Usage:
-        +log                          - List your recent scenes (ones you can read)
+        +log                          - List your recent scenes (ones you took part in and can read)
         +log <scene_number>           - View a scene's log
         +log <scene_number>=<page>    - View a specific page
         +log/edit <entry_id>          - Edit a log entry (your own)
@@ -828,7 +852,8 @@ class CmdLog(StrictSwitchMixin, EditingMixin, MuxCommand):
         caller = self.caller
         readable = visible_scenes(caller.pk, staff=_is_staff(caller)).values("pk")
         participations = (
-            SceneParticipant.objects.filter(character=caller, scene__in=readable)
+            SceneParticipant.objects.seated()
+            .filter(character=caller, scene__in=readable)
             .select_related("scene")
             .order_by("-scene__created_at", "-scene__pk")[:10]
         )

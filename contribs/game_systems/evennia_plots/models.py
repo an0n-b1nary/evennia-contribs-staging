@@ -915,8 +915,9 @@ class PlotParticipant(models.Model):
     """Tracks who has participated in a PlotThread.
 
     Auto-created (get_or_create) by the scene_linked_to_thread signal listener
-    when a Scene is linked: each SceneParticipant of the linked scene becomes
-    a PlotParticipant. Players can also become participants by posting a
+    when a Scene is linked: each seated (participant-role) active
+    SceneParticipant of the linked scene becomes a PlotParticipant; observers
+    don't. Players can also become participants by posting a
     PlotUpdate.
 
     Uniqueness: one record per (thread, character) pair.
@@ -1453,8 +1454,8 @@ class ScenePlotLink(AbstractAuthoredLink):
     """Links a Scene (integer soft-ref) to a PlotThread.
 
     On creation fires the scene_linked_to_thread signal so that
-    PlotsConfig.ready() can auto-create PlotParticipant records for all
-    SceneParticipants of the linked scene.
+    PlotsConfig.ready() can auto-create PlotParticipant records for each
+    seated (participant-role) active SceneParticipant of the linked scene.
 
     The scene reference is an integer soft-ref (scene_id); no DB dependency
     on the scenes app. Hard-deletion of a Scene is compensated by the

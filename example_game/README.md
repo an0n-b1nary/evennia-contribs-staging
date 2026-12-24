@@ -65,10 +65,12 @@ and `<OUT>` tags. Pose/say/emit activity reaches `evennia_rptracker` and
 listener in `world/sandbox/glue.py`, which calls `capture_to_scene`, then
 `record_rp_activity`, then chargen's `note_ic_action`. The last call runs
 after tracking so expiry of an old session cannot leave the new pose unlocked.
-OOC text is logged but never locks a build or counts as IC activity. The one
-seam that still can't auto-wire is `Room.at_object_receive` →
-`evennia_scenes`' `register_room_entry`, per that contrib's README ("Evennia
-ships no room-receive signal; you must call this manually").
+OOC text is logged but never locks a build, counts as IC activity or takes a
+scene seat. The one seam that still can't auto-wire is `Room.at_object_receive`
+→ `evennia_scenes`' `register_room_entry`, per that contrib's README ("Evennia
+ships no room-receive signal; you must call this manually"); it records
+arriving characters as scene observers until they take a seat (a pose in a
+public scene, `+scene/join`, or an invite).
 
 ### NPCs
 

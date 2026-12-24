@@ -12,6 +12,18 @@ the old app.
 
 ---
 
+## Observers and seats (added in v0.8.9)
+
+`0003_sceneparticipant_runner_notified_at` adds the field that records when a
+scene's creator was told a character posed without an invite.
+`0004_recount_participation` recounts every row's `pose_count` from its
+non-deleted IC entries (OOC, web OOC and system excluded) and turns a row with
+none into an observer unless it is invited or belongs to the scene's creator.
+Rows whose character was deleted are matched to authorless entries by name.
+Entries don't record whether they counted as activity, so room events logged
+with `counts_as_activity=False` before 0.8.9 count toward their author. The
+reverse is a no-op: earlier counts can't be restored.
+
 ## Public scene numbers (added in v0.4.0)
 
 `Scene.scene_number` is the immutable, player-facing identifier used by

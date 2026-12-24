@@ -111,14 +111,23 @@ This avoids a hard dependency on `evennia_scenes` being installed.
 
 Three functions in `evennia_scenes.capture` form the public hook API:
 
-- **`capture_to_scene(character, content, log_type)`** — call from your
-  character's pose/say/emit recording point. No-op if the room has no active
-  scene.
+- **`capture_to_scene(character, content, log_type, *, seated=False)`** — call
+  from your character's pose/say/emit recording point. No-op if the room has
+  no active scene; otherwise returns the `LogEntry`. An IC entry (pose, emit,
+  say, dice, combat) by a character with a seat (`Scene.has_seat`) seats them,
+  counts the pose and starts the scene. In a private scene an actor without a
+  seat is logged but stays an observer, is warned each time, and the scene's
+  creator is told once (when online; recorded in
+  `SceneParticipant.runner_notified_at`). OOC is logged and never seats or
+  counts. Pass `seated=True` only when your code has already checked the actor
+  may act here (the NPC contrib does).
 
 - **`register_room_entry(room, character)`** — call from your room's
-  `at_object_receive`. Auto-registers arriving player characters as scene
-  participants. **Cannot be auto-wired**: Evennia ships no room-receive
-  signal; you must call this manually.
+  `at_object_receive`. Records arriving player characters as scene
+  **observers**; the creator and invited characters arrive seated, and a row
+  that holds a seat keeps it. In a private scene an arrival without a seat is
+  told they're observing. **Cannot be auto-wired**: Evennia ships no
+  room-receive signal; you must call this manually.
 
 - **`capture_room_event(room, author, content)`** — capture attributed item or
   environmental output in the room's newest open/active scene, even when its
@@ -132,6 +141,23 @@ for integrations that already resolved their scene. Ordering, authorship and
 `log_entry_created` signals remain intact. The default is `True`, so ordinary
 player-authored emits and existing capture hooks retain their activity behavior.
 These APIs were added in 0.8.2 and require no migration or historical recount.
+
+### Observers and seats (0.8.9)
+
+A `SceneParticipant` row with role `observer` is presence only; role
+`participant` is a seat. `SceneParticipant.objects.seat()` is the only writer
+that gives a seat and `arrive()` records presence; participant lists and counts
+use `scene.participants.seated()`. `LogEntry.create_entry(..., seated=False)`
+decides the seat itself and marks the returned entry's transient
+`seat_refused` when an IC entry was logged without one; it sends no messages.
+`LogEntry.IC_LOG_TYPES` names the types that can seat and count.
+
+Migration 0004 recounts every row's `pose_count` from its non-deleted IC
+entries (not OOC, web OOC or system) and makes a row with none an observer
+unless it is invited or the scene's creator. The 0.8.9 recount counts each
+character's IC entries. Entries don't record whether they counted as activity,
+so emits logged with `capture_room_event`/`counts_as_activity=False` before
+0.8.9 count toward their author's poses.
 
 ### Why no bridges ship in this contrib
 
@@ -163,7 +189,7 @@ dependency is added.
 
 | Setting | Default | Description |
 |---|---|---|
-| `SCENES_STAFF_LOCK` | `"cmd:perm(Builder)"` | Lock expression for staff operations in `+scene` and `+log`. |
+| `SCENES_STAFF_LOCK` | `"cmd:perm(Builder)"` | Lock expression for staff operations in `+scene` and `+log`; also grants a seat in pose-private and view-private scenes without an invite. |
 | `SCENES_REGIONS_APP_LABEL` | `"evennia_regions"` | Optional regions app providing room visibility and detail pages. |
 | `SCENES_LORE_APP_LABEL` | `"evennia_lore"` | Optional lore app used for published scene-linked entries. |
 | `SCENES_PLOTS_APP_LABEL` | `"evennia_plots"` | Optional plots app used for public and invite-only scene-linked threads. |
@@ -174,11 +200,17 @@ dependency is added.
 
 ## Privacy tiers
 
-| Tier | Web visibility | Who can pose |
+| Tier | Web visibility | Who gets a seat |
 |---|---|---|
-| `public` | Everyone | Anyone in the room |
-| `pose-private` | Everyone | Only invited characters (`+scene/invite`) |
-| `view-private` | Invited characters, the scene's creator and staff | Only invited characters |
+| `public` | Everyone | Anyone in the room who poses or uses `+scene/join` |
+| `pose-private` | Everyone | Invited characters (`+scene/invite`), the creator and staff |
+| `view-private` | Invited characters, the scene's creator and staff | Invited characters, the creator and staff |
+
+Private tiers are soft: an uninvited character's poses still show in the room
+and are logged, but they stay an observer (no seat, no pose count, the scene
+doesn't start), are warned each time and the creator is told once. Switching a
+running scene to a private tier invites the scene's participants (including
+any who used `+scene/leave`); the creator needs no invite. An unknown tier counts as invite-only.
 
 `public` and `pose-private` scenes are readable while running and after closing.
 `/scenes/` stays a finished-scene archive; `/scenes/live/` lists public scenes
@@ -250,8 +282,8 @@ as a database PK.
 | `/title <text>` | Set or change the scene title |
 | `/desc` | Edit the scene description (EvEditor) |
 | `/privacy <public\|pose-private\|view-private>` | Set scene privacy tier |
-| `/invite <character>` | Invite a character to pose |
-| `/join` | Join the active scene |
+| `/invite <character>` | Invite a character (gives them a seat) |
+| `/join` | Take a seat in the active scene |
 | `/leave` | Leave the active scene |
 | `/info [<scene_number>]` | View detailed scene info |
 
@@ -259,7 +291,7 @@ as a database PK.
 
 | Invocation | Description |
 |---|---|
-| `+log` | List your recent scenes (ones you can read) |
+| `+log` | List recent scenes you took part in (not ones you only watched) and can read |
 | `+log <scene_number>` | View a scene's log entries |
 | `+log <scene_number>=<page>` | View a specific page |
 | `+log/edit <entry_id>` | Edit a log entry (your own, or staff) |

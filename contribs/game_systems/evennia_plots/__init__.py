@@ -41,7 +41,7 @@ Web/API surface (requires [web] extra):
     from evennia_plots.api.views import PlotThreadViewSet
 """
 
-__version__ = "0.8.6"
+__version__ = "0.8.7"
 
 from evennia_plots.signals import (
     arc_currency_changed,

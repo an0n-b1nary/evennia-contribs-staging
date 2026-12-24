@@ -5,8 +5,8 @@ Scene and log entry models for evennia_scenes.
 
 Models:
     Scene            — RP session in a room (lifecycle: open → active → closed)
-    SceneParticipant — tracks a character's participation: join/leave, pose count,
-                       observer/active status, invite flag
+    SceneParticipant — a character's presence in a scene: observer or seated
+                       participant, join/leave, pose count, invite flag
     LogEntry         — single captured pose/say/emit/ooc/dice/combat/system entry
     LogEntryVersion  — append-only edit-history table for LogEntry
 """
@@ -26,9 +26,11 @@ class Scene(AbstractArchived):
     AbstractArchived (separate from the status lifecycle).
 
     A scene is created when a player uses the open command in an IC room.
-    It transitions to active automatically when the first pose is recorded.
+    It transitions to active automatically when the first seated IC action
+    (pose, say, emit, dice, combat) is recorded; OOC never starts it.
     closed pauses the scene (resumable). Web visibility is controlled by
-    privacy tier, not a separate publish step.
+    privacy tier, not a separate publish step. Who may take a seat is
+    ``has_seat``.
     """
 
     class Status(models.TextChoices):
@@ -38,10 +40,11 @@ class Scene(AbstractArchived):
 
     class Privacy(models.TextChoices):
         PUBLIC = "public", "Public"
-        # Anyone can view the scene on the web; only invited characters can pose.
+        # Anyone can view the scene on the web; only invited characters, the
+        # creator and staff get a seat.
         POSE_PRIVATE = "pose_private", "Pose-Private"
-        # Only invited characters, the creator and staff can view; only invited
-        # characters can pose.
+        # Only invited characters, the creator and staff can view, and only
+        # they get a seat.
         VIEW_PRIVATE = "view_private", "View-Private"
 
     # The single answer to "may a web visitor read this scene's log?" — used
@@ -192,8 +195,33 @@ class Scene(AbstractArchived):
             if previous is not None and self.scene_number != previous:
                 raise ValueError("scene_number is immutable")
 
+    def has_seat(self, character, *, seated=False):
+        """Return True if *character* may take a seat in this scene.
+
+        A seat makes an IC action count: it promotes the character's row to
+        participant, counts the pose and starts the scene. Without one the
+        action is still logged but the character stays an observer.
+
+        Seated when the caller vouches for it (``seated=True``, e.g. the NPC
+        contrib after its own access check), the scene is public, or the
+        character is the creator, scene staff (``SCENES_STAFF_LOCK``) or holds
+        an invite. Public is a membership test, so an unknown privacy tier
+        counts as invite-only.
+        """
+        if character is None:
+            return False
+        if seated or self.privacy == self.Privacy.PUBLIC:
+            return True
+        if self.creator_id is not None and character.pk == self.creator_id:
+            return True
+        from evennia_scenes.permissions import is_scene_staff
+
+        if is_scene_staff(character):
+            return True
+        return self.participants.filter(character_id=character.pk, is_invited=True).exists()
+
     def start(self):
-        """Transition from OPEN to ACTIVE on first pose."""
+        """Transition from OPEN to ACTIVE on the first seated IC action."""
         if self.status == self.Status.OPEN:
             self.status = self.Status.ACTIVE
             self.started_at = timezone.now()
@@ -218,13 +246,104 @@ class Scene(AbstractArchived):
             self.save(update_fields=["status", "ended_at"])
 
 
+class SceneParticipantQuerySet(models.QuerySet):
+    """Queries over scene rows."""
+
+    def seated(self):
+        """Rows holding a seat (role participant). Observers are excluded."""
+        return self.filter(role=SceneParticipant.Role.PARTICIPANT)
+
+
+class SceneParticipantManager(models.Manager.from_queryset(SceneParticipantQuerySet)):
+    """The only writer of scene rows.
+
+    ``seat`` is the only path that gives a row the participant role;
+    ``arrive`` records presence and never seats anyone who has no seat yet.
+    """
+
+    def seat(self, scene, character, *, invite=False, activate=True):
+        """Give *character* a seat in *scene*; return ``(participant, change)``.
+
+        Creates the row as a participant or flips an observer row to
+        participant (never a second row). ``invite=True`` also sets
+        ``is_invited``. ``activate=False`` leaves a new row inactive and an
+        inactive row inactive (an invite for someone elsewhere).
+
+        ``change`` is ``"created"``, ``"seated"`` (observer became
+        participant), ``"rejoined"`` (inactive participant reactivated) or
+        None (nothing changed for the seat; an invite may still have been
+        added).
+        """
+        role = SceneParticipant.Role
+        participant, created = self.get_or_create(
+            scene=scene,
+            character=character,
+            defaults={
+                "character_name": character.key,
+                "role": role.PARTICIPANT,
+                "is_invited": invite,
+                "is_active": activate,
+            },
+        )
+        if created:
+            return participant, "created"
+        change = None
+        if participant.role != role.PARTICIPANT:
+            # Conditional so concurrent first poses flip the row once.
+            flipped = self.filter(pk=participant.pk, role=role.OBSERVER).update(
+                role=role.PARTICIPANT
+            )
+            if flipped:
+                participant.role = role.PARTICIPANT
+                change = "seated"
+            else:
+                participant.refresh_from_db(fields=["role"])
+        if invite and not participant.is_invited:
+            participant.is_invited = True
+            # update_fields names is_invited so the Topics guard sees it.
+            participant.save(update_fields=["is_invited"])
+        if activate and not participant.is_active:
+            participant.rejoin()
+            change = change or "rejoined"
+        return participant, change
+
+    def arrive(self, scene, character):
+        """Record *character* as present in *scene*; return the row.
+
+        A new row is an observer, except for the creator, who is seated. An
+        existing row keeps its role (never demoted); an invited row or the
+        creator's row is seated through ``seat``. A row that had left is
+        reactivated.
+        """
+        if scene.creator_id is not None and character.pk == scene.creator_id:
+            return self.seat(scene, character)[0]
+        participant, created = self.get_or_create(
+            scene=scene,
+            character=character,
+            defaults={
+                "character_name": character.key,
+                "role": SceneParticipant.Role.OBSERVER,
+            },
+        )
+        if created:
+            return participant
+        if participant.is_invited:
+            return self.seat(scene, character)[0]
+        if not participant.is_active:
+            participant.rejoin()
+        return participant
+
+
 class SceneParticipant(models.Model):
     """
-    Through-model tracking a character's participation in a scene.
+    A character's presence in a scene, as an observer or a seated participant.
 
-    Created automatically when a character enters a room with an active
-    scene or when they pose in one. Tracks join/leave times, pose count,
-    and whether they are an active participant or observer.
+    Entering the room records an observer (``SceneParticipantManager.arrive``);
+    the creator and invited characters arrive seated. A seat comes from an IC
+    action where ``Scene.has_seat`` allows it, ``+scene/join``,
+    ``+scene/invite`` or opening the scene (``SceneParticipantManager.seat``).
+    Tracks join/leave times, pose count (seated IC actions only) and the
+    invite flag. Lists and counts of participants use ``seated()``.
     """
 
     class Role(models.TextChoices):
@@ -269,6 +388,13 @@ class SceneParticipant(models.Model):
         default=False,
         help_text=("True if explicitly invited to pose in POSE_PRIVATE or VIEW_PRIVATE scenes."),
     )
+    runner_notified_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When the scene's runner was told this character acted without a seat.",
+    )
+
+    objects = SceneParticipantManager()
 
     class Meta:
         unique_together = [("scene", "character")]  # noqa: RUF012
@@ -320,6 +446,11 @@ class LogEntry(models.Model):
         COMBAT = "combat", "Combat"
         SYSTEM = "system", "System"
 
+    # IC log types: only these (when they count as activity) can seat a
+    # character, count a pose or start a scene. A membership test, so a type
+    # added later neither seats nor counts until it is named here.
+    IC_LOG_TYPES = (LogType.POSE, LogType.EMIT, LogType.SAY, LogType.DICE, LogType.COMBAT)
+
     scene = models.ForeignKey(
         Scene,
         on_delete=models.CASCADE,
@@ -370,13 +501,18 @@ class LogEntry(models.Model):
         self.save(update_fields=["is_deleted"])
 
     @classmethod
-    def create_entry(cls, scene, author, content, log_type="pose", *, counts_as_activity=True):
+    def create_entry(
+        cls, scene, author, content, log_type="pose", *, counts_as_activity=True, seated=False
+    ):
         """
         Create a new log entry in the scene.
 
-        Handles auto-incrementing order, transitioning the scene from
-        OPEN to ACTIVE on the first entry, auto-registering the author
-        as a participant, and incrementing the participant's pose count.
+        Handles auto-incrementing order. An IC entry (``IC_LOG_TYPES``) that
+        counts as activity and whose author has a seat (``Scene.has_seat``)
+        starts the scene, seats the author and counts the pose. An IC entry
+        without a seat is still logged, but only records the author as an
+        observer: no seat, no pose count, and the scene does not start. OOC,
+        web OOC and system entries never seat, count or start anything.
 
         Args:
             scene: The Scene instance.
@@ -387,9 +523,13 @@ class LogEntry(models.Model):
                 These retain ordering and signals without starting the scene,
                 registering/rejoining a participant, or incrementing pose counts.
                 Ordinary player-authored emits retain the default True.
+            seated: True when the caller has already checked that the author
+                may act in this scene (the NPC contrib). Skips ``has_seat``.
 
         Returns:
-            The newly created LogEntry instance.
+            The newly created LogEntry instance. Its transient
+            ``seat_refused`` attribute is True when an IC entry was logged
+            for an author without a seat. This method sends no messages.
         """
         current_max = (
             cls.objects.filter(scene=scene)
@@ -405,23 +545,20 @@ class LogEntry(models.Model):
             log_type=log_type,
             order=current_max + 1,
         )
+        entry.seat_refused = False
 
-        # Transition scene OPEN -> ACTIVE on first non-system, non-web-ooc entry.
-        activity = counts_as_activity and log_type not in (cls.LogType.SYSTEM, cls.LogType.WEB_OOC)
-        if activity:
-            scene.start()
-
-        # Auto-register author as participant and increment pose count.
-        # WEB_OOC authors are not room participants — skip registration.
-        if author and activity:
-            participant, _created = SceneParticipant.objects.get_or_create(
-                scene=scene,
-                character=author,
-                defaults={"character_name": author.key},
-            )
-            if not participant.is_active:
-                participant.rejoin()
-            participant.increment_pose_count()
+        # Only a seated author's IC action starts the scene: an authorless
+        # entry has nobody to seat, so it is logged without starting anything.
+        ic = counts_as_activity and log_type in cls.IC_LOG_TYPES
+        if ic and author is not None:
+            if scene.has_seat(author, seated=seated):
+                scene.start()
+                participant, _change = SceneParticipant.objects.seat(scene, author)
+                participant.increment_pose_count()
+            else:
+                # Presence only: logged, but no seat, no count, no start.
+                SceneParticipant.objects.arrive(scene, author)
+                entry.seat_refused = True
 
         # Fire signal for cross-system listeners.
         from evennia_scenes.signals import log_entry_created

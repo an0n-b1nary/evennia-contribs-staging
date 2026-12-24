@@ -329,6 +329,29 @@ class NPCTests(EvenniaTest):
         )
         self.assertEqual(profile.boss_check_schedule, [2, 4])
 
+    def test_capture_pose_tells_scenes_the_pose_is_seated(self):
+        # Stubbed partner, so this holds with Scenes absent as well.
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        from . import integrations
+
+        capture = Mock()
+        model = SimpleNamespace(
+            _meta=SimpleNamespace(app_config=SimpleNamespace(name="evennia_scenes"))
+        )
+        with (
+            patch.object(integrations.services, "partner_model", return_value=model),
+            patch.object(
+                integrations,
+                "import_module",
+                return_value=SimpleNamespace(capture_to_scene=capture),
+            ) as importer,
+        ):
+            integrations.capture_pose(sender=None, npc=self.char2, text="bows", pose_type="pose")
+        importer.assert_called_once_with("evennia_scenes.capture")
+        capture.assert_called_once_with(self.char2, "bows", log_type="pose", seated=True)
+
 
 @override_settings(
     NPCS_REVEALED=True,

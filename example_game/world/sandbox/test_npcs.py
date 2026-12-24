@@ -571,6 +571,26 @@ class NPCSeams(EvenniaTest):
             SceneParticipant.objects.create(scene=scene, character=self.char1, is_invited=True)
             svc.portray(self.char1, "bows")
 
+    def test_invited_controllers_npc_pose_is_seated(self):
+        from evennia_scenes.models import Scene, SceneParticipant
+
+        scene = Scene.objects.create(
+            title="Invite-only", creator=self.char2, room=self.room1, privacy="pose_private"
+        )
+        self.room1.active_scene_id = scene.pk
+        SceneParticipant.objects.create(scene=scene, character=self.char1, is_invited=True)
+        with (
+            patch.object(svc, "is_staff", return_value=False),
+            patch("evennia_scenes.capture._tell_unseated") as tell_unseated,
+        ):
+            svc.portray(self.char1, "bows")
+        row = SceneParticipant.objects.get(scene=scene, character=self.npc)
+        self.assertEqual((row.role, row.pose_count), ("participant", 1))
+        scene.refresh_from_db()
+        self.assertEqual(scene.status, "active")
+        # No invite-only warning to the NPC's controller, no notice to the creator.
+        tell_unseated.assert_not_called()
+
     @skipUnless(apps.is_installed("evennia_plots"), "plots absent")
     def test_plot_npc_is_creative_content_without_duplicate_bonus(self):
         from evennia_plots.models import PlotBoardLink, PlotThread

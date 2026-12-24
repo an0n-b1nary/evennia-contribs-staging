@@ -32,8 +32,8 @@ mixin):
   the active scene's pk here, an Evennia Attribute (not a Django FK), so
   cross-domain consumers (rptracker's scene bridge) can read it without a
   hard dependency on evennia_scenes.
-- `at_object_receive` override — registers arriving player characters as
-  scene participants, per evennia_scenes' "Wire capture hooks" recipe.
+- `at_object_receive` override — records arriving player characters as
+  scene observers, per evennia_scenes' "Wire capture hooks" recipe.
   Evennia ships no room-receive signal, so this stays hand-wired.
 """
 
@@ -106,10 +106,12 @@ class Room(
         return ""
 
     def at_object_receive(self, moved_obj, source_location, move_type="move", **kwargs):
-        """Auto-register arriving player characters as scene participants.
+        """Record arriving player characters as scene observers.
 
-        evennia_scenes ships no room-receive signal, so this must be wired
-        manually (see its README §"Capture hooks").
+        Arriving never takes a seat; in an invite-only scene a character
+        without one is told they're observing. evennia_scenes ships no
+        room-receive signal, so this must be wired manually (see its README
+        §"Capture hooks").
         """
         super().at_object_receive(moved_obj, source_location, move_type=move_type, **kwargs)
         from django.apps import apps

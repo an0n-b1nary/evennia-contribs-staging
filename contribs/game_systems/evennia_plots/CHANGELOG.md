@@ -9,6 +9,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.7] - 2026-12-23
+
+- Linking a scene to a plot adds only the scene's seated participants, not observers.
+
 ## [0.8.6] - 2026-12-14
 
 - Add private per-character story-thread mutes for inherited routine activity.

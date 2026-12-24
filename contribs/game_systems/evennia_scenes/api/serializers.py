@@ -32,7 +32,7 @@ class SceneSerializer(serializers.ModelSerializer):
         ]
 
     def get_participant_count(self, obj):
-        return obj.participants.count()
+        return obj.participants.seated().count()
 
     def get_entry_count(self, obj):
         return obj.log_entries.filter(is_deleted=False).count()

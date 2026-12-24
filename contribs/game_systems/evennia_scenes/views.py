@@ -31,6 +31,7 @@ from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
+from django.db.models import Count, Q
 from django.http import HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404
 from django.template.loader import render_to_string
@@ -41,11 +42,21 @@ from evennia.objects.models import ObjectDB
 
 from evennia_scenes.authoring import ScenesAuthoringMixin
 from evennia_scenes.forms import LogEntryEditForm
-from evennia_scenes.models import LogEntry, LogEntryVersion, Scene
+from evennia_scenes.models import LogEntry, LogEntryVersion, Scene, SceneParticipant
 from evennia_scenes.permissions import can_view_scene, get_character_id, is_staff_user
 
 ENTRIES_PER_PAGE = 25
 VERSIONS_PER_PAGE = 20
+
+
+def _with_participant_count(queryset):
+    """Annotate ``participant_count``: seated rows only, observers excluded."""
+    return queryset.annotate(
+        participant_count=Count(
+            "participants",
+            filter=Q(participants__role=SceneParticipant.Role.PARTICIPANT),
+        )
+    )
 
 
 def _can_view_scene(scene, request):
@@ -61,9 +72,11 @@ class SceneListView(ListView):
     paginate_by = 20
 
     def get_queryset(self):
-        return Scene.objects.filter(
-            status=Scene.Status.CLOSED,
-            privacy__in=Scene.WEB_READABLE_PRIVACY,
+        return _with_participant_count(
+            Scene.objects.filter(
+                status=Scene.Status.CLOSED,
+                privacy__in=Scene.WEB_READABLE_PRIVACY,
+            )
         ).order_by("-ended_at")
 
     def get_context_data(self, **kwargs):
@@ -76,9 +89,11 @@ class SceneLiveListView(SceneListView):
     """Public scenes happening now, separate from the finished archive."""
 
     def get_queryset(self):
-        return Scene.objects.filter(
-            status__in=(Scene.Status.OPEN, Scene.Status.ACTIVE),
-            privacy__in=Scene.WEB_READABLE_PRIVACY,
+        return _with_participant_count(
+            Scene.objects.filter(
+                status__in=(Scene.Status.OPEN, Scene.Status.ACTIVE),
+                privacy__in=Scene.WEB_READABLE_PRIVACY,
+            )
         ).order_by("-started_at", "-pk")
 
     def get_context_data(self, **kwargs):
@@ -141,7 +156,8 @@ class SceneDetailView(DetailView):
         context["page_obj"] = page_obj
         context["log_entries"] = page_obj.object_list
         context["include_ooc"] = include_ooc
-        participants = list(scene.participants.select_related("character"))
+        # Participants only: observers are never listed.
+        participants = list(scene.participants.seated().select_related("character"))
         for participant in participants:
             participant.character_url = ""
             character = participant.character

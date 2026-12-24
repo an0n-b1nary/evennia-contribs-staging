@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-23
+
+- NPC poses take a scene seat: the scene capture listener tells Scenes the pose passed the NPC access check (`seated=True`), so an invited controller's NPC is a participant and gets no invite-only warning. The `scenes` extra requires evennia-scenes 0.8.9.
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.
 
 ## [0.3.1] - 2026-12-16
