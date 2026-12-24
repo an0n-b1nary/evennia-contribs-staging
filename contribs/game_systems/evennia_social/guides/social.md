@@ -26,7 +26,7 @@ Some players would rather not be findable from across the game. `+unfindable on`
 
 Watching follows `who`: someone who's `+unfindable` shows as offline unless you could see them in `who`. Ignoring someone also keeps your connections out of their `+watch`, and theirs out of yours.
 
-`+watch/hide on` makes you show as offline to everyone who watches you, and `+watch/hide off` undoes it. `+watch/hide next` hides just the connection after this one, from when it starts until its last session ends; later connections go back to your on or off setting. Switching to another character, or to an NPC, ends a connection, and so ends a one-time hide. `+watch/hide off` also cancels a pending `next` and ends a one-time hide straight away. Changing these settings never alerts anyone. Bare `+watch/hide` shows your settings. Your watch list and settings are per character, and they don't change `who`.
+`+watch/hide on` makes you show as offline to everyone who watches you, and `+watch/hide off` undoes it. `+watch/hide next` hides just the connection after this one, from when it starts until its last session ends; later connections go back to your on or off setting. Switching your last session to another character, or to an NPC, ends a connection, and so ends a one-time hide. `+watch/hide off` also cancels a pending `next` and ends a one-time hide straight away. Changing these settings never alerts anyone. Bare `+watch/hide` shows your settings. Your watch list and settings are per character, and they don't change `who`.
 
 Watch reports connections only. If your characters often connect at the same moment, watchers could link them. `/hide` keeps your connections out of `+watch`. `who` still shows you unless you're `+unfindable`, which hides you from both.
 

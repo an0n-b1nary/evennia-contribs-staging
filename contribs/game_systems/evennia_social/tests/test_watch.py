@@ -692,9 +692,8 @@ class TestWatchLifecycle(WatchTestCase):
     def test_shutdown_unpuppets_silently_and_next_start_uses_standing(self):
         for rearm in (True, False):
             with self.subTest(rearm=rearm):
-                self.connect(
-                    self.account2, self.W
-                )  # a visible connection: shutdown must silence it
+                # A visible connection: shutdown must silence it.
+                self.connect(self.account2, self.W)
                 if rearm:
                     self.watch(self.W, "/hide next")
                 self.reset()

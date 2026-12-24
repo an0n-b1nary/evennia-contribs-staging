@@ -39,9 +39,10 @@ class CmdWatch(StrictSwitchMixin, MuxCommand):
     theirs out of yours. Hidden characters show as offline.
     /hide next hides the connection after this one, from its start until its
     last session ends; later connections use your on/off setting. Switching
-    to another character or an NPC ends a connection. /hide off
-    also cancels a pending /hide next and ends a one-time hide now. Changing
-    these settings never alerts anyone. Lists and settings are per character.
+    your last session to another character or an NPC ends a connection.
+    /hide off also cancels a pending /hide next and ends a one-time hide now.
+    Changing these settings never alerts anyone. Lists and settings are per
+    character.
     Watch reports connections only. /hide keeps your connections out of
     +watch; who still lists you unless you're +unfindable.
     """
