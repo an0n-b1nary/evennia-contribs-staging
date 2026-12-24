@@ -547,10 +547,10 @@ class LogEntry(models.Model):
         )
         entry.seat_refused = False
 
+        # Only a seated author's IC action starts the scene: an authorless
+        # entry has nobody to seat, so it is logged without starting anything.
         ic = counts_as_activity and log_type in cls.IC_LOG_TYPES
-        if ic and author is None:
-            scene.start()
-        elif ic:
+        if ic and author is not None:
             if scene.has_seat(author, seated=seated):
                 scene.start()
                 participant, _change = SceneParticipant.objects.seat(scene, author)

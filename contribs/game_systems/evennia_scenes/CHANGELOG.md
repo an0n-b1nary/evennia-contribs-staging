@@ -8,11 +8,13 @@
 
 - OOC never takes a seat in any scene: it is logged, but it doesn't register or promote a participant, count as a pose or move a scene from open to active.
 
-- Fix pose-private and view-private scenes not stopping uninvited characters from posing. An uninvited character's IC action still shows and is logged, but it gives no seat or pose count and doesn't start the scene. They are warned each time, and the scene's creator is told once, wherever they are, when they are online (`SceneParticipant.runner_notified_at`). An uninvited arrival is told the scene is invite-only. Staff hold a seat without an invite.
+- Fix pose-private and view-private scenes not stopping uninvited characters from posing. An uninvited character's IC action still shows and is logged, but it gives no seat or pose count and doesn't start the scene. They are warned each time, and the scene's creator is told once, wherever they are, when they are online (`SceneParticipant.runner_notified_at`). The notice is recorded only when the creator has a live session, not just a cached session id, and a notice that fails to send is retried on the next action. An uninvited arrival is told the scene is invite-only. Staff hold a seat without an invite.
 
 - Switching a running scene to pose-private or view-private invites the scene's participants (including any who used `+scene/leave`; the creator needs no invite) and tells the runner who was invited. Observers stay observers.
 
 - `+scene/join` treats an unknown privacy tier as invite-only.
+
+- An IC entry with no author (`LogEntry.create_entry(author=None, ...)`) no longer starts a scene: only a seated character's IC action does.
 
 - Added `Scene.has_seat`, `SceneParticipant.objects.seat()`/`arrive()`/`seated()`, `LogEntry.IC_LOG_TYPES`, `create_entry(..., seated=)` with the transient `entry.seat_refused`, `capture_to_scene(..., seated=)` (which now returns the entry) and `permissions.is_scene_staff`.
 

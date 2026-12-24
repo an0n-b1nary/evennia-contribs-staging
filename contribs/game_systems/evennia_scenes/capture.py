@@ -53,11 +53,14 @@ def _tell_unseated(scene, character):
 
     The warning goes out on every unseated IC action. The runner (the scene's
     creator) is told once per character per scene, wherever they are, and
-    only when they have a session; the row's ``runner_notified_at`` is
-    claimed before sending, so concurrent actions can't notify twice and an
-    offline runner is tried again on the next action.
+    only when they have a live session. Sessions are resolved before the
+    row's ``runner_notified_at`` is claimed (a cached session count can be
+    stale), the claim is a conditional update so concurrent actions can't
+    notify twice, and the claim is released if sending fails. An offline
+    runner, or a failed send, is tried again on the next action.
     """
     from django.utils import timezone
+    from evennia.utils import logger
 
     from evennia_scenes.models import SceneParticipant
 
@@ -68,19 +71,29 @@ def _tell_unseated(scene, character):
     runner = scene.creator
     if runner is None or runner.pk == character.pk:
         return
-    if not runner.sessions.count():
+    sessions = runner.sessions.all()
+    if not sessions:
         return
-    claimed = SceneParticipant.objects.filter(
+    stamp = timezone.now()
+    unclaimed = SceneParticipant.objects.filter(
         scene=scene, character=character, runner_notified_at__isnull=True
-    ).update(runner_notified_at=timezone.now())
-    if claimed != 1:
+    )
+    if unclaimed.update(runner_notified_at=stamp) != 1:
         return
     title = scene.title or "Untitled"
-    runner.msg(
-        f'{character.key} is posing without an invite in your scene "{title}" '
-        f"(#{scene.scene_number}, {scene.room_name}). "
-        f"Use |w+scene/invite {character.key}|n there to give them a seat."
-    )
+    try:
+        runner.msg(
+            f'{character.key} is posing without an invite in your scene "{title}" '
+            f"(#{scene.scene_number}, {scene.room_name}). "
+            f"Use |w+scene/invite {character.key}|n there to give them a seat.",
+            session=sessions,
+        )
+    except Exception:
+        # Release only this claim, so the next action tries again.
+        SceneParticipant.objects.filter(
+            scene=scene, character=character, runner_notified_at=stamp
+        ).update(runner_notified_at=None)
+        logger.log_trace("evennia_scenes: runner notice could not be sent")
 
 
 def capture_to_scene(character, content, log_type="pose", *, seated=False):

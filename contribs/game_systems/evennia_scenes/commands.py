@@ -550,8 +550,10 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
                 notice = f"Invited the scene's participants: {', '.join(invited)}."
                 caller.msg(notice)
                 creator = scene.creator
-                if creator is not None and creator != caller and creator.sessions.count():
-                    creator.msg(notice)
+                if creator is not None and creator != caller:
+                    sessions = creator.sessions.all()
+                    if sessions:
+                        creator.msg(notice, session=sessions)
 
     @staticmethod
     def _invite_participants(scene):

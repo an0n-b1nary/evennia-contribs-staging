@@ -211,6 +211,16 @@ class TestOocNeverSeats(SeatTestBase):
         capture_to_scene(self.char2, "lol", log_type="ooc")
         self.assertRow(scene, self.char2, PARTICIPANT, pose_count=1)
 
+    def test_authorless_ic_entries_do_not_start_the_scene(self):
+        scene = self.open_scene()
+        for log_type in LogEntry.IC_LOG_TYPES:
+            with self.subTest(log_type=log_type):
+                entry = LogEntry.create_entry(scene, None, "The bell tolls.", log_type=log_type)
+                self.assertFalse(entry.seat_refused)
+                scene.refresh_from_db()
+                self.assertEqual(scene.status, Scene.Status.OPEN)
+        self.assertEqual(scene.participants.count(), 1)
+
     def test_web_ooc_and_system_register_nobody(self):
         scene = self.open_scene()
         LogEntry.create_entry(scene, self.char2, "hi from the web", log_type="web_ooc")
@@ -298,6 +308,38 @@ class TestRunnerNotice(SeatTestBase):
         self.assertIsNotNone(self.row(scene, self.char2).runner_notified_at)
         self.assertEqual(len([t for t in _texts(runner_inbox) if NOTICE in t]), 1)
         self.assertEqual([t for t in _texts(staff_inbox) if NOTICE in t], [])
+
+    def test_stale_session_cache_does_not_claim_the_notice(self):
+        scene = self.open_scene(Scene.Privacy.POSE_PRIVATE)
+        runner_inbox = self.inbox(self.runner)
+        # A cached session id the session handler no longer knows: the count
+        # still says "online", but there is nobody to deliver to.
+        self.runner.sessions._sessid_cache = [987654]
+        self.assertEqual(self.runner.sessions.count(), 1)
+        capture_to_scene(self.char2, "slips in.")
+        self.assertIsNone(self.row(scene, self.char2).runner_notified_at)
+        self.assertEqual([t for t in _texts(runner_inbox) if NOTICE in t], [])
+
+        self.bring_online(self.runner)
+        capture_to_scene(self.char2, "again.")
+        self.assertIsNotNone(self.row(scene, self.char2).runner_notified_at)
+        self.assertEqual(len([t for t in _texts(runner_inbox) if NOTICE in t]), 1)
+
+    def test_failed_send_releases_the_claim_for_a_retry(self):
+        scene = self.open_scene(Scene.Privacy.POSE_PRIVATE)
+        self.bring_online(self.runner)
+        runner_inbox = self.inbox(self.runner)
+        runner_inbox.side_effect = [RuntimeError("transport down"), None]
+        with patch("evennia.utils.logger.log_trace") as log_trace:
+            capture_to_scene(self.char2, "slips in.")
+        log_trace.assert_called_once()
+        self.assertIsNone(self.row(scene, self.char2).runner_notified_at)
+
+        capture_to_scene(self.char2, "again.")
+        self.assertIsNotNone(self.row(scene, self.char2).runner_notified_at)
+        self.assertEqual(len([t for t in _texts(runner_inbox) if NOTICE in t]), 2)
+        capture_to_scene(self.char2, "and again.")
+        self.assertEqual(len([t for t in _texts(runner_inbox) if NOTICE in t]), 2)
 
 
 class TestPrivacySwitchInvites(SeatTestBase):
