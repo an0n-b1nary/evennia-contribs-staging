@@ -11,7 +11,8 @@ games call these functions from their own typeclasses.
 your character's pose/emit/say recording hook whenever the character performs
 an IC action (or OOC, which is logged but never takes a seat). In a private
 scene an actor without a seat is still logged but stays an observer; they are
-warned each time, and the scene's creator is told once.
+warned each time, and the scene's creator is told once. The seat decision is
+``SceneParticipant.objects.seat_for_action``.
 
 ``capture_room_event(room, author, content)`` — log an attributed item or
 environmental event without counting participation or activity. The author
@@ -100,8 +101,9 @@ def capture_to_scene(character, content, log_type="pose", *, seated=False):
     """
     Create a LogEntry in the character's room's active scene, if any.
 
-    An IC action by a character with a seat (``Scene.has_seat``) seats them,
-    counts the pose and starts the scene. In a private scene an actor without
+    An IC action by a character with a seat
+    (``SceneParticipant.objects.seat_for_action``) seats them, counts the
+    pose and starts the scene. In a private scene an actor without
     a seat is still logged but stays an observer: they are warned and the
     scene's creator is told once. OOC is logged and never seats anyone.
 

@@ -189,6 +189,7 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
         +scene/privacy <public|pose-private|view-private>
                                             - Set scene privacy tier
         +scene/invite <character>           - Invite a character (gives a seat)
+        +scene/uninvite <character>         - Withdraw an invite (creator or staff)
         +scene/join                         - Take a seat in the active scene
         +scene/leave                        - Leave the active scene
         +scene/info [<scene_number>]        - View scene details
@@ -197,7 +198,8 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
         public       - Anyone can view on the web; anyone in the room gets a
                        seat by posing or with +scene/join.
         pose-private - Anyone can view on the web; only invited characters,
-                       the creator and staff get a seat. Use +scene/invite.
+                       the creator and staff get a seat. Use +scene/invite
+                       and +scene/uninvite.
         view-private - Only invited characters, the scene's creator and staff
                        can read it, and only they get a seat.
 
@@ -210,10 +212,21 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
         are warned each time, and the creator is told once. OOC never takes a
         seat or counts as a pose. Switching a scene to pose-private or
         view-private invites its participants (including any who used
-        +scene/leave). Participant lists and counts show participants only.
+        +scene/leave). Making a scene public again gives a seat to everyone
+        who poses, and switching back to private invites them. Participant
+        lists and counts show participants only.
         A scene observer isn't listed as a participant, and their poses don't
         count toward the scene. This is separate from +pot/obs, Posing's
         observe mode.
+
+    Uninviting:
+        Uninviting someone makes them an observer again. Their earlier poses
+        stay in the log, but they lose their seat and aren't listed as a
+        participant. In a view-private scene they can no longer read it.
+        Uninvite works on anyone invited, even if they've left the room, and
+        on a participant who was never invited. It works on the scene running
+        in your room: to withdraw an invite to a paused scene, resume it in
+        its room, uninvite, then close it.
 
     Scenes represent active RP sessions. Closed public and pose-private scenes
     appear automatically on the web log browser — no separate publish step is
@@ -230,6 +243,7 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
         "desc",
         "privacy",
         "invite",
+        "uninvite",
         "join",
         "leave",
         "info",
@@ -261,10 +275,10 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
             "desc": self._desc,
             "privacy": self._privacy,
             "invite": self._invite,
+            "uninvite": self._uninvite,
             "join": self._join,
             "leave": self._leave,
             "info": self._info,
-            "publish": self._publish,
         }.get(switch)
 
         if handler:
@@ -574,8 +588,13 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
         )
         names = []
         for row in rows:
-            SceneParticipant.objects.seat(scene, row.character, invite=True, activate=False)
-            names.append(row.character_name)
+            # Re-checked on the locked row: a +scene/uninvite that lands after
+            # this query demoted the row, and it stays an observer.
+            invited, _change = SceneParticipant.objects.invite(
+                scene, row.character, seated_only=True
+            )
+            if invited is not None and invited.is_invited:
+                names.append(row.character_name)
         return names
 
     def _invite(self):
@@ -616,7 +635,7 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
 
             # An observer already here keeps their place and takes a seat; an
             # absent target gets an inactive, invited row.
-            SceneParticipant.objects.seat(scene, target, invite=True, activate=False)
+            SceneParticipant.objects.invite(scene, target)
 
             title = scene.title or "Untitled"
             caller.msg(f'|g{target.key} is now invited to pose in "{title}".|n')
@@ -625,6 +644,113 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
                     f"|g{caller.key} has invited you to pose in scene "
                     f'"{title}" (#{scene.scene_number}).|n'
                 )
+
+    def _uninvite(self):
+        """Withdraw an invite (or a seat taken without one) in a non-public scene."""
+        from evennia_links.topics import topic_write
+
+        with topic_write(Scene, self.caller):
+            caller = self.caller
+            scene = self._get_active_scene()
+
+            if not scene:
+                caller.msg("There is no active scene in this room.")
+                return
+
+            if not _is_scene_owner(caller, scene):
+                caller.msg("Only the scene creator or staff can uninvite characters.")
+                return
+
+            # Only public is refused: withdrawing access is the fail-closed
+            # direction, so an unknown tier allows it.
+            if scene.privacy == Scene.Privacy.PUBLIC:
+                caller.msg("This scene is public, so there are no invites to withdraw.")
+                return
+
+            target_name = self.args.strip() if self.args else ""
+            if not target_name:
+                caller.msg("Usage: |w+scene/uninvite <character>|n")
+                return
+
+            target = self._uninvite_target(scene, target_name)
+            if target is None:
+                return
+
+            if target == scene.creator:
+                caller.msg(f"{target.key} opened this scene and doesn't need an invite to post.")
+                return
+            if is_scene_staff(target):
+                caller.msg(f"{target.key} is staff and doesn't need an invite to post.")
+                return
+
+            row = SceneParticipant.objects.revoke(scene, target)
+            if row is None:
+                caller.msg(f"{target_name} isn't invited to this scene.")
+                return
+
+            title = scene.title or "Untitled"
+            if row.had_invite:
+                caller.msg(
+                    f'{target.key} is no longer invited to "{title}" and is observing now. '
+                    "Their earlier poses stay in the log."
+                )
+                notice = (
+                    f"|y{caller.key} has withdrawn your invite to scene "
+                    f'"{title}" (#{scene.scene_number}); you\'re observing now.|n'
+                )
+                if scene.privacy == Scene.Privacy.VIEW_PRIVATE:
+                    notice += " You can no longer read it."
+            else:
+                caller.msg(
+                    f'{target.key} is no longer a participant in "{title}" and is observing '
+                    "now. Their earlier poses stay in the log."
+                )
+                notice = (
+                    f"|y{caller.key} has removed you from the participants of scene "
+                    f'"{title}" (#{scene.scene_number}); you\'re observing now.|n'
+                )
+            if target.has_account:
+                target.msg(notice)
+
+    def _uninvite_target(self, scene, target_name):
+        """Resolve +scene/uninvite's target from the scene's rows, else None after saying why.
+
+        Candidates are invited rows, participant rows without an invite, staff
+        rows and the creator (so the refusal can name them). The room isn't
+        searched, so an absent invitee can be uninvited. Search locks don't
+        apply: the target is chosen from the scene, not from what the caller
+        can see.
+        """
+        caller = self.caller
+        candidates = {}
+        if scene.creator is not None:
+            candidates[scene.creator.pk] = scene.creator
+        rows = scene.participants.exclude(character__isnull=True).select_related("character")
+        for row in rows:
+            if (
+                row.is_invited
+                or row.role == SceneParticipant.Role.PARTICIPANT
+                or is_scene_staff(row.character)
+            ):
+                candidates.setdefault(row.character_id, row.character)
+        found = caller.search(
+            target_name, candidates=list(candidates.values()), quiet=True, use_locks=False
+        )
+        if found and not isinstance(found, list):
+            found = [found]
+        # A #dbref ignores the candidates, so keep only the scene's own.
+        matches = []
+        for obj in found or []:
+            if obj.pk in candidates and obj not in matches:
+                matches.append(obj)
+        if not matches:
+            caller.msg(f"{target_name} isn't invited to this scene.")
+            return None
+        if len(matches) > 1:
+            names = ", ".join(obj.key for obj in matches)
+            caller.msg(f"More than one invited character matches '{target_name}': {names}.")
+            return None
+        return matches[0]
 
     def _join(self):
         """Take a seat in the active scene."""
@@ -643,7 +769,17 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
             )
             return
 
-        _participant, change = SceneParticipant.objects.seat(scene, caller)
+        # A seat that rests on the invite is taken only while the invite holds,
+        # so an +scene/uninvite that lands meanwhile refuses it.
+        participant, change = SceneParticipant.objects.seat(
+            scene, caller, by_invite=not scene.has_standing_seat(caller)
+        )
+        if participant.role != SceneParticipant.Role.PARTICIPANT:
+            caller.msg(
+                "This scene is invite-only. Ask the scene creator "
+                "for an invite via |w+scene/invite|n."
+            )
+            return
 
         if change in ("created", "seated"):
             caller.location.msg_contents(f"|y{caller.key} has joined the scene.|n")
@@ -699,20 +835,6 @@ class CmdScene(StrictSwitchMixin, MuxCommand):
                 return
 
         caller.msg(self._format_scene_detail(scene))
-
-    def _publish(self):
-        """Redirect to the privacy model (publish step no longer needed)."""
-        self.caller.msg(
-            "|yScenes no longer require a separate publish step.|n\n"
-            "|wpublic|n and |wpose-private|n scenes appear automatically "
-            "on the web log browser while running and after closing.\n"
-            "Use |w+scene/privacy|n to control visibility:\n"
-            "  |w+scene/privacy public|n       — visible to everyone (default)\n"
-            "  |w+scene/privacy pose-private|n — visible to everyone; "
-            "only invited characters, the creator and staff get a seat\n"
-            "  |w+scene/privacy view-private|n — only invited characters, "
-            "the creator and staff can view, and only they get a seat"
-        )
 
     # --- Helpers -----------------------------------------------------------
 

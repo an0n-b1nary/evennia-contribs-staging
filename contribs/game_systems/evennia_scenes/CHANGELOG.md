@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [0.8.10] - 2026-12-23
+
+- Added `+scene/uninvite <character>`. The scene's creator or staff can withdraw an invite in the room's running pose-private or view-private scene, even from someone who has left the room, and can also remove a participant who was never invited. The creator and staff can't be uninvited, and a public scene refuses it. An unknown name, or someone already uninvited, is told "isn't invited"; repeating it is harmless. An online target is told. Nothing is written to the scene log.
+
+- Uninviting makes the character an observer again. Their earlier poses, pose count and the log are kept, but they aren't listed as a participant and lose the credit that follows from it: Lore inspiration for the scene, Plots participation for scenes linked later, and Crafting teaching's shared scene. In a view-private scene they lose read access on every game and web surface at their next request. The scene's creator isn't told about them posing afterwards.
+
+- Participants listed in a private scene without an invite, including rows kept by migration 0004, are invited on their next IC action, which counts as seated. `+scene/uninvite` can remove them first.
+
+- Fix a race where a seat that rests on an invite could be taken after the invite was withdrawn. Arrival, `+scene/join` and IC actions now take such a seat only while the invite holds, and `/join` announces a rejoin only if the seat was kept.
+- `+scene/invite` writes the seat and the invite in one save, and the privacy switch re-checks each participant on the locked row before inviting it. A concurrent `+scene/uninvite` can no longer leave an invited observer who can still read a view-private scene. Every invite write, with Topics enabled or not, now takes the row's lock before deciding.
+
+- Removed the dormant `/publish` handler; `+scene/publish` is refused like any unknown switch.
+
+- Added `SceneParticipant.objects.invite()`, `revoke()` and `seat_for_action()`, `seat(..., by_invite=)` and `Scene.has_standing_seat()`. `seat()` no longer takes `invite=`; use `invite()`. No migration.
+
 ## [0.8.9] - 2026-12-23
 
 - Entering a scene's room records you as an observer, in every scene. A seat (role participant) comes from an IC action (pose, say, emit, dice, combat) in a public scene, `+scene/join`, `+scene/invite` or opening the scene; the creator and invited characters arrive seated. Participant lists and counts show participants only: `+scene`, `+scene/info`, the website's scene page, scene list and live list, and the API's `participant_count`. The `+log` recent list shows only scenes you took part in.

@@ -114,7 +114,9 @@ Three functions in `evennia_scenes.capture` form the public hook API:
 - **`capture_to_scene(character, content, log_type, *, seated=False)`** — call
   from your character's pose/say/emit recording point. No-op if the room has
   no active scene; otherwise returns the `LogEntry`. An IC entry (pose, emit,
-  say, dice, combat) by a character with a seat (`Scene.has_seat`) seats them,
+  say, dice, combat) by a character with a seat
+  (`SceneParticipant.objects.seat_for_action`, see "Uninvites and
+  invite-checked seats") seats them,
   counts the pose and starts the scene. In a private scene an actor without a
   seat is logged but stays an observer, is warned each time, and the scene's
   creator is told once (when online; recorded in
@@ -145,8 +147,8 @@ These APIs were added in 0.8.2 and require no migration or historical recount.
 ### Observers and seats (0.8.9)
 
 A `SceneParticipant` row with role `observer` is presence only; role
-`participant` is a seat. `SceneParticipant.objects.seat()` is the only writer
-that gives a seat and `arrive()` records presence; participant lists and counts
+`participant` is a seat. `SceneParticipant.objects.seat()` and `invite()` are
+the only writers that give a seat and `arrive()` records presence; participant lists and counts
 use `scene.participants.seated()`. `LogEntry.create_entry(..., seated=False)`
 decides the seat itself and marks the returned entry's transient
 `seat_refused` when an IC entry was logged without one; it sends no messages.
@@ -158,6 +160,50 @@ unless it is invited or the scene's creator. The 0.8.9 recount counts each
 character's IC entries. Entries don't record whether they counted as activity,
 so emits logged with `capture_room_event`/`counts_as_activity=False` before
 0.8.9 count toward their author's poses.
+
+### Uninvites and invite-checked seats (0.8.10)
+
+`SceneParticipant.objects.revoke(scene, character)` withdraws an invite, or a
+seat taken without one, by demoting the row to observer in one guarded save
+(`is_invited` and `role` together, through `Model.save`, so the Topics guard
+sees it). Pose count, join time, activity and the log are kept, and
+`runner_notified_at` is stamped if it was empty. It returns the row, with a
+transient `had_invite`, or None when there is nothing to withdraw (no row, an
+observer without an invite, the creator or scene staff); repeating it writes
+nothing. `+scene/uninvite` is its command.
+
+`SceneParticipant.objects.invite(scene, character, activate=False,
+seated_only=False)` grants an invite and a seat in one guarded save (`role`
+and `is_invited` together), so a concurrent revoke lands wholly before or after
+it. `+scene/invite` uses it. The privacy switch passes `seated_only=True`,
+which invites a row only if it is still a participant when locked, so a row
+uninvited after the switch picked it stays an observer.
+
+`Scene.has_standing_seat(character, seated=)` is the part of `has_seat` that
+needs no invite: vouched, public, creator or staff. A seat that rests on an
+invite is taken only while the invite holds: `seat(..., by_invite=True)`
+decides on the locked row, re-checks `is_invited` in the flip and creates a
+missing row as an observer; `arrive()` and `+scene/join` use it, so `/join`
+announces a rejoin only if the seat was kept.
+`SceneParticipant.objects.seat_for_action()` is the seat decision for an IC
+action (`create_entry` calls it). When the actor has no standing seat, it
+decides on the locked row.
+
+Every write that grants, rests on or withdraws an invite (`invite`, a
+by-invite `seat`, `seat_for_action` and `revoke`) enters the Topics producer
+unit first, then takes the row's writer with a no-op UPDATE and reads the row.
+This is the same order every Topics writer uses, and it serialises these writes
+with Topics disabled too.
+
+A participant row without an invite in a pose-private or view-private scene
+(a privacy change that skipped the switch's invites, a row kept by migration
+0004, or an admin edit) is invited by that character's next IC action, which
+counts as seated; in a view-private scene that also lets them read it.
+`+scene/uninvite` can remove such a row first. Only an IC action repairs a
+leftover row. Until then, `+scene/join` refuses it and the arrival line says
+you're observing. A revoked or leftover row gets a seat back otherwise only
+through `+scene/invite` or a standing seat: the scene turning public, or a
+vouched `seated=True` portrayal by the NPC contrib.
 
 ### Why no bridges ship in this contrib
 
@@ -203,7 +249,7 @@ dependency is added.
 | Tier | Web visibility | Who gets a seat |
 |---|---|---|
 | `public` | Everyone | Anyone in the room who poses or uses `+scene/join` |
-| `pose-private` | Everyone | Invited characters (`+scene/invite`), the creator and staff |
+| `pose-private` | Everyone | Invited characters (`+scene/invite`, withdrawn with `+scene/uninvite`), the creator and staff |
 | `view-private` | Invited characters, the scene's creator and staff | Invited characters, the creator and staff |
 
 Private tiers are soft: an uninvited character's poses still show in the room
@@ -211,6 +257,8 @@ and are logged, but they stay an observer (no seat, no pose count, the scene
 doesn't start), are warned each time and the creator is told once. Switching a
 running scene to a private tier invites the scene's participants (including
 any who used `+scene/leave`); the creator needs no invite. An unknown tier counts as invite-only.
+`+scene/uninvite <character>` makes someone an observer again: their poses stay
+in the log, and in a view-private scene they can no longer read it.
 
 `public` and `pose-private` scenes are readable while running and after closing.
 `/scenes/` stays a finished-scene archive; `/scenes/live/` lists public scenes
@@ -283,6 +331,7 @@ as a database PK.
 | `/desc` | Edit the scene description (EvEditor) |
 | `/privacy <public\|pose-private\|view-private>` | Set scene privacy tier |
 | `/invite <character>` | Invite a character (gives them a seat) |
+| `/uninvite <character>` | Withdraw an invite, or a seat taken without one (creator or staff) |
 | `/join` | Take a seat in the active scene |
 | `/leave` | Leave the active scene |
 | `/info [<scene_number>]` | View detailed scene info |

@@ -1944,6 +1944,14 @@ class TestRoomSceneListVisibility(EvenniaTest):
         self.assertIn("Old B", output)
         self.assertNotIn("Old C", output)  # still three rows
 
+    def test_revoked_invitee_loses_private_title(self):
+        self._invite(self.char2)
+        self.assertIsNotNone(SceneParticipant.objects.revoke(self.secret, self.char2))
+        output = self._listing(self.char2)
+        self.assertNotIn("Secret Meeting", output)
+        for title in ("Old A", "Old B", "Old C"):  # still three rows
+            self.assertIn(title, output)
+
     def test_creator_sees_own_private_title(self):
         Scene.all_objects.filter(pk=self.secret.pk).update(creator=self.char2)
         self.assertIn("Secret Meeting", self._listing(self.char2))
