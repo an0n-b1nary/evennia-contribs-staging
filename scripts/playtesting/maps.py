@@ -160,11 +160,13 @@ VIEW_JS = """() => [document.querySelector('.leaflet-map-pane').style.transform,
   document.querySelector('g.evennia-maps-art').getAttribute('transform'),
   document.querySelector('path.evennia-maps-outline').getAttribute('d')].join('|')"""
 
-# Resolves once Leaflet's zoom or pan animation, started by now, has ended. A
-# busy machine can take far longer over one than its nominal quarter second.
+# Resolves once a zoom or pan started by now has ended. Pins glide by a CSS
+# transition of their own, which on a busy machine outlasts Leaflet's timer.
 SETTLED_JS = """() => new Promise((done) => {
-  const wait = () => document.querySelector('.leaflet-zoom-anim, .leaflet-pan-anim')
-    ? requestAnimationFrame(wait) : done();
+  const map = document.getElementById('evennia-maps-live');
+  const moving = () => map.querySelector('.leaflet-zoom-anim, .leaflet-pan-anim')
+    || map.getAnimations({subtree: true}).some((a) => a.transitionProperty === 'transform');
+  const wait = () => (moving() ? requestAnimationFrame(wait) : done());
   requestAnimationFrame(() => requestAnimationFrame(wait));
 })"""
 
@@ -1359,20 +1361,24 @@ class MapSuite:
         # A drag that starts on an outline leaves no focus ring.
         x, y = self.centres(["Sandbox Plaza"])[0]
         page.mouse.move(x, y)
-        # Bootstrap hides the ring on tabindex="-1"; a host may not use it, so
-        # look at what the contrib's own stylesheet does.
-        page.evaluate(
-            "([x, y]) => document.elementFromPoint(x, y).removeAttribute('tabindex')", [x, y]
-        )
         page.mouse.down()
         page.mouse.move(x + 60, y, steps=5)
         page.wait_for_timeout(200)
         page.mouse.up()
         page.wait_for_timeout(400)
+        # This game's other stylesheets hide focus rings too, which a host's may
+        # not, so ask with only the contrib's own in force.
         dragged = page.evaluate(
-            "([x, y]) => { const node = document.elementFromPoint(x, y);"
-            " return {cls: node.getAttribute('class'), focused: node === document.activeElement,"
-            " ring: getComputedStyle(node).outlineStyle}; }",
+            """([x, y]) => {
+              const node = document.elementFromPoint(x, y);
+              const others = [...document.styleSheets].filter(
+                (sheet) => !sheet.disabled && !(sheet.href || '').includes('/evennia_maps/'));
+              others.forEach((sheet) => { sheet.disabled = true; });
+              const ring = getComputedStyle(node).outlineStyle;
+              others.forEach((sheet) => { sheet.disabled = false; });
+              return {cls: node.getAttribute('class'), ring,
+                      focused: node === document.activeElement};
+            }""",
             [x + 60, y],
         )
         assert "evennia-maps-outline" in dragged["cls"] and dragged["focused"], dragged
