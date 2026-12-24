@@ -36,6 +36,8 @@ place.
 | `commands/finger.py` | `CmdFinger` — profile view/edit, bio (`EvEditor`), followed themes |
 | `commands/discovery.py` | `CmdWhere`, `CmdHangouts` — player/venue discovery |
 | `commands/presence.py` | `CmdUnfindable`, `CmdWho` — per-character presence and a `who` that honours unfindable |
+| `watch.py` | Watch lists, watch hiding, and the one rule (`shows`) for every watch surface |
+| `commands/watch.py` | `CmdWatch` — `+watch` connect/disconnect alerts |
 | `integrations/maps.py` | Who's here on the live map (`present`), wired only when `evennia-maps` is installed |
 | `commands/filtering.py` | `CmdIgnore` — character, full-player and exception entries |
 | `commands/messaging.py` | `CmdPage` — private OOC messaging |
@@ -124,7 +126,7 @@ them entirely. No channel contrib or channel typeclass change is required.
 from evennia_social.commands import (
     CmdFinger, CmdWhere, CmdHangouts, CmdIgnore, CmdPage,
     CmdSummon, CmdJoin, CmdOoc, CmdOocTeleport, CmdHome,
-    CmdRoomConfig, CmdRoulette, CmdTel, CmdMood, CmdUnfindable,
+    CmdRoomConfig, CmdRoulette, CmdTel, CmdMood, CmdUnfindable, CmdWatch,
 )
 
 class CharacterCmdSet(CmdSet):
@@ -143,6 +145,7 @@ class CharacterCmdSet(CmdSet):
         self.add(CmdRoulette)
         self.add(CmdTel)   # replaces Evennia's stock @tel
         self.add(CmdMood)
+        self.add(CmdWatch)
 ```
 
 ### 3. Register the settings this contrib reads
@@ -212,6 +215,10 @@ From Python: `evennia_social.mood.set_mood(room, text, setter)`,
 - `last_pager`, `pending_summon_requests` — reply/consent state for
   `page`/`+summon`/`+join`.
 - `profile_*`, `followed_themes` — `+finger` state.
+- `watch_list`, `watch_hide`, `watch_hide_next`, `watch_connection` — `+watch`
+  state, read and written only through `evennia_social.watch`.
+- `at_pre_puppet`, `at_post_puppet`, `at_pre_unpuppet` — drive `+watch`
+  alerts. A host Character that overrides them must call `super()`.
 
 ### 7. Optional attributes this contrib *reads* but does not own
 
@@ -285,6 +292,61 @@ character that isn't connected in-game doesn't count as being there, even if
 your game leaves offline characters in rooms. Names appear only on the live
 map, which requires a login, never on the public SVG map. The provider makes
 one pass over live sessions per render, with no query per tile.
+
+## Watch
+
+`+watch <character>` watches a character, `+watch/remove <character>` stops,
+and bare `+watch` lists the watched characters and which are online. Watchers
+who are being played get a live `[Watch]` alert (message type `watch`) when a
+watched character gains its first puppet session or loses its last. Further
+sessions and account-only logins aren't transitions, and offline watchers get
+nothing, then or later. Lists and settings are per-character Attributes. Lists
+hold character ids and the names they had when added, never account names.
+
+Every watch surface (the list's status and both alerts) asks
+`watch.shows(character, watcher)`; the list's "online" also needs
+`watch.is_online(character)`. A watched character shows as offline when:
+
+| Rule | Source |
+|---|---|
+| `who` wouldn't list it to the watcher (`+unfindable`, with the same-room and staff see-through) | `presence.is_listed` |
+| It hides from watchers (`+watch/hide on`, or a one-time `next`), staff watchers included | `watch.hidden` |
+| Either side's account ignores the other, at any level | `ignore.ignore_level` in both directions |
+| Either side is a guest | `evennia_links.guests.is_guest` |
+
+Staff see through `+unfindable` in `+watch` as `presence.is_listed` decides
+(not while quelled; `who` also counts an account-level Builder).
+`+watch/hide` hides a player from staff watchers too.
+
+`+watch/hide next` hides the following connection, from its first puppet to
+its last unpuppet; later connections use the standing on/off setting.
+`+watch/hide off` turns off the standing hide, cancels a pending `next` and
+ends a one-time hide in progress immediately. Changing hide settings never
+alerts anyone; a connection that becomes visible mid-way alerts normally when
+it ends.
+
+Lifecycle: `SocialCharacterMixin.at_post_puppet` of the first session starts a
+connection (a later session, or a re-run while connected, does nothing), and
+`at_pre_unpuppet` of the last session ends it, judged before Evennia stows the
+character. `at_pre_puppet` of a first session drops a status a crash left
+behind. Reload re-attaches puppets without hooks, so nothing fires. A
+character already online when this release is loaded by reload has no
+connection recorded: its extra sessions start none, an armed `next` waits for
+its next connection, and its first disconnect sends no alert. At shutdown,
+Evennia marks every account disconnected before unpuppeting, and Social ends
+those connections silently. Hosts that override `at_pre_puppet`,
+`at_post_puppet` or `at_pre_unpuppet` must call `super()`. A host that
+unpuppets characters of an account that isn't marked connected (`is_connected`
+False) gets no disconnect alert for them. A host `at_post_puppet` that
+bypasses the chain, like evennia-npcs' NPCs, starts no watch connection and
+sends no alerts. In `MULTISESSION_MODE` 0 or 2, Evennia's takeover of a
+character from another session is a real disconnect followed by a connect.
+Switching a character's last session to another character, or to an NPC,
+likewise ends the connection, and with it any one-time hide.
+
+In account communication mode, `who`'s account table and watch alert times
+together can link a character to its account. Players opt out with
+`+watch/hide` and `+unfindable`.
 
 ## The severed `+ooc` scene-log coupling
 
@@ -371,6 +433,7 @@ Guests may page staff only, return to their own lounge with +ooc/+home, appear m
 Guest identity comes from `evennia_links.guests.is_guest`, using the actual
 account typeclass and playable ownership rather than a hierarchical Guest
 permission check. See the reference game for restricted command composition.
+Guests can't use `+watch`, and guest characters can't be watched.
 
 
 ## Communication identity
@@ -394,6 +457,8 @@ commands read the mode; they do not need different cmdsets per mode.
   `last_pager_account` pointer, without resolving public account names.
   Staff replies without a puppet use the public label `Staff`, and the
   paged player can answer them the same way.
+
+`+watch` lists and alerts show only character names, in both modes.
 
 The reference game uses character mode; its focused seams also exercise
 account mode.

@@ -1,16 +1,21 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
-"""Reference game seam: presence (evennia_social 0.4) across commands and the home page."""
+"""Reference game seam: presence (evennia_social 0.4) across commands and the home page,
+and +watch (evennia_social 0.12.2) through the reference Character."""
 
 from datetime import timedelta
 from unittest.mock import patch
 
+import evennia
 from django.apps import apps
 from django.test import override_settings
 from django.urls import include, path
 from django.utils import timezone
+from evennia.server.serversession import ServerSession
+from evennia.utils.ansi import strip_ansi
 from evennia.utils.create import create_object
-from evennia.utils.test_resources import EvenniaTest
+from evennia.utils.test_resources import EvenniaCommandTest, EvenniaTest
+from typeclasses.accounts import Account
 from typeclasses.characters import Character
 from typeclasses.rooms import Room
 
@@ -20,10 +25,14 @@ urlpatterns = [path("", include("web.urls"))]
 class TestPresenceCommandsMounted(EvenniaTest):
     def test_unfindable_in_character_and_who_replaced_for_accounts(self):
         from commands.default_cmdsets import AccountCmdSet, CharacterCmdSet
+        from commands.guests import GuestAccountCmdSet, GuestCharacterCmdSet
 
         from evennia_social.commands import CmdWho
 
         self.assertIn("+unfindable", {cmd.key for cmd in CharacterCmdSet().commands})
+        self.assertIn("+watch", {cmd.key for cmd in CharacterCmdSet().commands})
+        for guest_cmdset in (GuestAccountCmdSet(), GuestCharacterCmdSet()):
+            self.assertNotIn("+watch", {cmd.key for cmd in guest_cmdset.commands})
         who = [cmd for cmd in AccountCmdSet().commands if cmd.key == "who"]
         self.assertEqual(len(who), 1)
         self.assertIsInstance(who[0], CmdWho)
@@ -94,3 +103,92 @@ class TestRecentlyConnected(EvenniaTest):
             side_effect=lambda label: label != "evennia_social" and installed(label),
         ):
             self.assertEqual(self.listed()[0], expected)
+
+
+class TestWatchThroughReferenceCharacter(EvenniaCommandTest):
+    """+watch alerts through the full reference Character MRO and its hooks.
+
+    Six cooperative mixins and the host's own at_post_unpuppet sit between
+    Evennia and Social's watch hooks; the contrib suite composes only Social
+    and Posing. Sandbox settings are MULTISESSION_MODE 3 without auto puppet.
+    """
+
+    account_typeclass = Account
+    character_typeclass = Character
+    room_typeclass = Room
+
+    def setUp(self):
+        super().setUp()
+        self.account.permissions.clear()
+        self.char1.permissions.clear()
+        for character, account in ((self.char1, self.account), (self.char2, self.account2)):
+            character.locks.add(f"puppet:pid({account.pk})")
+            account.characters.add(character)
+        self.sessions = []
+        self.account.puppet_object(self.session, self.char1)
+
+    def tearDown(self):
+        for session in self.sessions:
+            if session.puppet:
+                session.account.unpuppet_object(session)
+            evennia.SESSION_HANDLER.pop(session.sessid, None)
+        if self.session.puppet:
+            self.account.unpuppet_object(self.session)
+        super().tearDown()
+
+    def login(self, account):
+        session = ServerSession()
+        session.init_session("telnet", ("localhost", "watch"), evennia.SESSION_HANDLER)
+        session.sessid = 200 + len(self.sessions)
+        evennia.SESSION_HANDLER[session.sessid] = session
+        self.sessions.append(session)
+        evennia.SESSION_HANDLER.login(session, account, testmode=True)
+        return session
+
+    def connect(self):
+        session = self.login(self.account2)
+        self.account2.puppet_object(session, self.char2)
+        self.assertIs(session.puppet, self.char2)
+        return session
+
+    def drop(self, session):
+        session.at_disconnect()
+        evennia.SESSION_HANDLER.pop(session.sessid, None)
+
+    def alerts(self):
+        found = []
+        for call in evennia.SESSION_HANDLER.data_out.call_args_list:
+            if not call.args or call.args[0] is not self.session:
+                continue
+            text = call.kwargs.get("text")
+            text = strip_ansi(str(text[0] if isinstance(text, tuple) else text))
+            if "[Watch]" in text:
+                found.append(text)
+        return found
+
+    def test_one_alert_each_way_and_none_at_shutdown(self):
+        from commands.default_cmdsets import CharacterCmdSet
+
+        command = CharacterCmdSet().get("+watch")
+        self.assertIsNotNone(command)
+        self.call(command, "Char2", "You're now watching Char2.")
+        evennia.SESSION_HANDLER.data_out.reset_mock()
+        first, second = self.connect(), self.connect()
+        self.assertEqual(self.char2.sessions.count(), 2)
+        self.drop(second)
+        self.drop(first)
+        self.assertEqual(
+            self.alerts(), ["[Watch] Char2 has connected.", "[Watch] Char2 has disconnected."]
+        )
+        # Shutdown, as Evennia's server service runs it: accounts are marked
+        # disconnected, then their puppets are unpuppeted.
+        self.connect()
+        evennia.SESSION_HANDLER.data_out.reset_mock()
+        for account in (self.account, self.account2):
+            account.is_connected = False
+        self.char2.at_server_shutdown()
+        self.char1.at_server_shutdown()
+        self.account2.unpuppet_all()
+        self.assertEqual(self.alerts(), [])
+        self.assertFalse(self.char2.attributes.has("watch_connection"))
+        self.account.is_connected = True

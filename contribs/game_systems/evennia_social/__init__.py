@@ -5,7 +5,7 @@ evennia_social — the social quality-of-life command layer for Evennia
 games: character profiles (+finger), player/venue discovery (+where,
 +hangouts), private messaging (page), ignore/mute, consensual teleportation
 (+summon/+join), OOC room chat and navigation shortcuts (+ooc, +home), room
-mood (+mood), and an enhanced @tel.
+mood (+mood), connect/disconnect alerts (+watch), and an enhanced @tel.
 
 No Django models — state lives on Character, Room and Account attributes,
 so there is no schema to migrate.
@@ -23,6 +23,8 @@ Public API:
     is_staff(character), get_connected_characters(), find_character(name)
     evennia_social.presence — per-character findable / unfindable, and
         is_findable / is_listed for every presence surface
+    evennia_social.watch — per-character watch lists and hiding, and
+        shows / is_online for every watch surface
 
 Commands (import explicitly when needed):
 
@@ -30,6 +32,7 @@ Commands (import explicitly when needed):
         CmdFinger, CmdWhere, CmdHangouts, CmdIgnore, CmdPage,
         CmdSummon, CmdJoin, CmdOoc, CmdOocTeleport, CmdHome,
         CmdRoomConfig, CmdRoulette, CmdTel, CmdMood, CmdUnfindable, CmdWho,
+        CmdWatch,
     )
 
 Screen-reader support (requires the [accessibility] extra):
@@ -53,7 +56,7 @@ apps.py is discovered during that phase, since evennia_social is itself
 listed in INSTALLED_APPS).
 """
 
-__version__ = "0.12.1"
+__version__ = "0.12.2"
 
 _LAZY = {
     "SocialAccountMixin": "typeclasses",

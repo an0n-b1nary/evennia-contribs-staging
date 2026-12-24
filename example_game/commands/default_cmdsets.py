@@ -74,6 +74,7 @@ from evennia_social.commands import (
     CmdSummon,
     CmdTel,
     CmdUnfindable,
+    CmdWatch,
     CmdWhere,
     CmdWho,
 )
@@ -182,6 +183,8 @@ class CharacterCmdSet(default_cmds.CharacterCmdSet):
         self.add(CmdRoulette)
         self.add(CmdTel)
         self.add(CmdUnfindable)
+        # Watch (evennia_social): connect/disconnect alerts; follows who's presence rules.
+        self.add(CmdWatch)
 
         # RP session tracking
         for command in _optional_commands(
