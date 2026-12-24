@@ -267,7 +267,7 @@ Render tests prove the tile data reaches the page, not what Leaflet draws with i
 `python scripts/playtest.py run --suite maps` starts a disposable, freshly seeded
 reference game and drives its map in Chromium as a player, staff and an anonymous
 visitor, all logged in through the real form. It checks cell geometry at the fitted
-view and both zoom limits, floors, the portal, each overlay control, room panels and
+view and both zoom limits, blended and crisp terrain edges as drawn on screen, floors, the portal, each overlay control, room panels and
 their links, the keyboard room list, the narrow bottom sheet, privacy and presence.
 Measurements and screenshots land in the run's `evidence/maps/`; look at the
 screenshots as well as the pass/fail list. The page loads Leaflet from unpkg, so the

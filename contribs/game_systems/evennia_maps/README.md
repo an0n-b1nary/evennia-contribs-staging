@@ -126,6 +126,7 @@ as a command would be a lie.
 | `MAPS_EXIT_TAG_MAX_LENGTH` | `6` | The longest alias shown as a tag when an exit has no direction (`<LADDER>`) |
 | `MAPS_TERRAIN_PRECEDENCE` | `[]` | Ordered list of terrain tag names; the first one present on a room's `terrain_tags` wins as `RoomTile.terrain` |
 | `MAPS_TERRAINS` | `{}` | `{terrain_key: {"label", "color", "sprite"}}`, each field optional: how a terrain looks on the web map. See [Terrain display](#terrain-display) |
+| `MAPS_TERRAIN_BLEND` | unset | Ordered list of terrain keys that blend where they meet, lowest first. Unset or empty, every cell is a square. See [Blending terrain edges](#blending-terrain-edges) |
 | `MAPS_TERRAIN_TILESET` | `{}` | `{terrain_key: sprite_url}`, the older sprite-only table; used when `MAPS_TERRAINS` gives a terrain no sprite |
 | `MAPS_UNMAPPABLE_ROOM_TYPES` | `()` | `room_type` values the auto-placer must never map — an OOC lounge, a chargen suite. Digging a directional exit into one places nothing; `+map/place` still honours an explicit request, and `/check` reports the result. **Not a privacy setting** — see below |
 | `MAPS_ROOM_VISIBILITY` | unset | Dotted path to a `callable(room[, viewer]) -> bool` replacing the default room-hiding rule. It may offer a batch form as its `.many` attribute: `many(rooms, viewer)` must return a dict mapping every room's pk to exactly `True`, `False` or `None` (`None` hides that room); any other value (`1`/`0` included), a pk the mapping doesn't hold (a defaultdict's default is not an answer) or an exception hides every room in the batch (logged). **Fails closed** — see below |
@@ -306,6 +307,64 @@ region and activity badges ("N here", "Live scene", "RP happening now", "Event s
 and a **Room list** button beneath the map. The list shows every visible room grouped
 by region, each a button that opens the room's panel, which is the keyboard and
 screen-reader route to everything the map shows.
+
+### Blending terrain edges
+
+By default each cell is a square of its terrain. List the terrains that should blend,
+and they meet along a drawn edge instead, on both maps:
+
+```python
+MAPS_TERRAIN_BLEND = ["water", "scrub", "forest"]
+```
+
+- **The order is the drawing order**, lowest first: where two meet, the later one
+  draws over the earlier one. It is not `MAPS_TERRAIN_PRECEDENCE`, which decides the
+  one terrain a room with several tags shows.
+- **A terrain you leave out keeps crisp square edges**, and its neighbours don't spill
+  onto it. That suits enclosed places such as a hall. A room with no terrain is always
+  crisp.
+- **You need no extra art.** One set of edge shapes ships with the contrib and applies
+  to each terrain's sprite, or to its colour if it has none.
+- **Neighbours go by grid position**, diagonals included, on the same plane. Exits
+  don't matter, and floors never blend into each other.
+- **A hidden room counts as an empty cell.** Edges are worked out from the rooms this
+  viewer may see, and terrain runs straight to the border beside an empty, hidden or
+  crisp cell.
+
+A good sprite for blending is square and opaque, repeats without a seam, and has no
+border drawn into it. Every cell shows the whole sprite in the same place; only its
+edges change.
+
+A portal cell on the live map looks the same either way, and its terrain still shapes
+its neighbours' edges.
+
+**In the tile feed**, every tile has a `blend` field:
+
+| Value | Meaning |
+|---|---|
+| `null` | blending is off |
+| `{"rank": null, "corners": []}` | a crisp square |
+| `{"rank": 1, "corners": [[[1, 24]], [[0, 24], [0, 28], [1, 29]], …]}` | blends (here, a lower terrain lies to the east) |
+
+`rank` is the terrain's place in the setting, from 0. `corners` covers the cell's
+corners clockwise from the north-west. Each lists the pieces to draw around that corner
+point as `[rank, shape index]`, lowest first; a rank can appear more than once. Shapes
+come from `blending.edge_shapes()`. Each is an SVG path fragment for a block one cell
+wide, centred on the corner point:
+
+- **0 to 15** cover a whole block, when all four cells around the point blend. The index
+  adds up the corners covered: north-west 1, north-east 2, south-east 4, south-west 8.
+- **16 to 31** cover one cell's quarter, when any of the four doesn't. The index is
+  `16 + 4 × corner + 2 × next + previous`, corners counted from 0 clockwise from the
+  north-west. `next` is 1 if the border with the next corner clockwise is a drawn edge,
+  and `previous` likewise.
+
+Take a rank's sprite or colour from any tile with that rank, portal cells included. The
+data covers the whole plane before it is split into pages, so a client that draws one
+page alone may meet a rank whose tile is on another page.
+
+If you override `plane_live_map.html`, copy its `data-blend-shapes` attribute too.
+Without it the live map draws square cells.
 
 ### Activity layers and refresh
 
@@ -705,7 +764,7 @@ script rather than CSS, so the script reads `tile`, `edge`, `hover`, `active`,
 | `--evennia-maps-tile` | `#3a3a3a` | a cell whose terrain has neither art nor a colour |
 | `--evennia-maps-edge` | `rgba(255, 255, 255, 0.25)` | cell edges, the terrain and activity keys' borders |
 | `--evennia-maps-frame` | `rgba(255, 255, 255, 0.15)` | the border around either map |
-| `--evennia-maps-hover` | `#ffffff` | the edge of the cell under the pointer |
+| `--evennia-maps-hover` | `#ffffff` | the edge of the cell under the pointer and, with blending on, the light wash over it |
 | `--evennia-maps-active` | `#ffce54` | the edge of a cell with a scene running, portal cells included |
 | `--evennia-maps-now` | `#00e5ff` | the Active now glow around a cell; keep its hue apart from `--evennia-maps-active` so a live scene's border still shows inside the glow (the Hangouts pin is a near-cyan too, but a lettered circle in the corner) |
 | `--evennia-maps-portal` | `#b39ddb` | a portal cell's edge and arrow |

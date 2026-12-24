@@ -144,6 +144,23 @@
   stroke-linejoin: round;
 }
 
+/* With blending on, a cell is a transparent path above the terrain layer. Its
+   colours are Leaflet's inline attributes too. A click or a drag focuses it in
+   Chromium; the room list is the keyboard route, so no ring is drawn. */
+path.evennia-maps-outline {
+  stroke-linejoin: round;
+}
+
+path.evennia-maps-outline:focus {
+  outline: none;
+}
+
+/* leaflet.css protects only its own panes from a host's svg rules. */
+.leaflet-evennia-maps-art-pane svg {
+  max-width: none;
+  max-height: none;
+}
+
 .evennia-maps-portal-cell {
   stroke-linejoin: round;
   cursor: pointer;
