@@ -11,7 +11,7 @@ Social is how players find each other and get together. Staff see more of it tha
 
 - **Seeing who's where:** `+where` and the live map show staff every connected character, including unfindable ones, with a marker. `+finger <character>` adds a staff section with the account behind the character and its sessions.
 - **Being unlisted:** `+unfindable on` leaves you out of `who`, `+where` and the map, as it does for players. Staff see unfindable characters with the `(unfindable)` marker. Anyone in the same room still sees you.
-- **Watching:** staff see through `+unfindable` in `+watch` as `presence.is_listed` decides (not while quelled; `who` also counts an account-level Builder). `+watch/hide` hides a player from staff watchers too.
+- **Watching:** staff see unfindable characters in `+watch` as they do in `who`, except while quelled (`who` still shows them to quelled staff). `+watch/hide` hides a player from staff watchers too.
 - **Travel:** `@tel <room>` takes staff anywhere, including private and secret rooms. `@tel <object>=<room>` moves a character or an object, which only staff can do.
 - **Staff rooms:** rooms whose type is "staff" are left out of players' `+where`, `+hangouts`, `+summon`, `+join` and `+home`.
 - **Rooms:** `+roomconfig/hangout <type>` lists a room under `+hangouts`, and `+roomconfig/smell` and `/sound` set its sensory lines. `+roomconfig/unhangout` removes the hangout designation. Staff can configure any room; players only rooms they own.

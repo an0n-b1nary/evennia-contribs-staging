@@ -200,9 +200,13 @@ class TestWatchCommand(WatchTestCase):
         self.assertEqual(self.watch(self.V, "/remove ghost"), "You stop watching Ghost.")
         self.W.key = "Renamed"
         self.assertEqual(self.listing(self.V), ["Watching (0 online)", "  Renamed (offline)"])
-        self.assertEqual(self.watch(self.V, "/remove Char2"), "You stop watching Renamed.")
-        self.watch(self.V, "Renamed")
+        # The current name, while the stored name is still "Char2".
         self.assertEqual(self.watch(self.V, "/remove renamed"), "You stop watching Renamed.")
+        self.W.key = "Char2"
+        self.watch(self.V, "Char2")
+        self.W.key = "Renamed"
+        # The stored name.
+        self.assertEqual(self.watch(self.V, "/remove Char2"), "You stop watching Renamed.")
         self.assertEqual(self.watch(self.V), _EMPTY)
 
     def test_online_first_then_alphabetical(self):
@@ -366,8 +370,38 @@ class TestWatchAlerts(WatchTestCase):
         )
         self.assertFalse(self.W.attributes.has(watch.CONNECTION))
 
+    def test_a_malformed_list_on_one_watcher_doesnt_block_others(self):
+        self.play_v()
+        staff = self.play_staff()
+        self.V.attributes.add(watch.LIST, 5)
+        self.watch(self.S, "Char2")
+        self.reset()
+        self.connect(self.account2, self.W)  # V's list isn't a mapping: skipped
+        self.assertEqual(self.alerts(staff), ["[Watch] Char2 has connected."])
+
 
 class TestWatchVisibility(WatchTestCase):
+    def test_shows_refuses_guests_on_either_side(self):
+        guests = create.create_account(
+            "WatchGuest", email="guest@test.com", password="testpassword"
+        )
+        guest = create.create_object(SocialTestCharacter, key="Visitor", location=self.room1)
+        guest.tags.add("character", category="guest")
+        self.own(guest, guests)
+        # The API bypasses the command's guard, so only shows() can refuse.
+        watch.add(self.V, guest)
+        watch.add(guest, self.W)
+        self.assertIs(watch.shows(guest, self.V), False)
+        self.assertIs(watch.shows(self.W, guest), False)
+        self.assertIs(watch.shows(self.W, self.V), True)
+        v = self.play_v()
+        self.reset()
+        visitor = self.connect(guests, guest)  # watched guest
+        self.assertEqual(self.alerts(v), [])
+        self.reset()
+        self.connect(self.account2, self.W)  # guest watcher
+        self.assertEqual(self.alerts(visitor), [])
+
     def test_shows_matches_who_for_unfindable(self):
         v = self.play_v()
         staff = self.play_staff()
@@ -658,9 +692,9 @@ class TestWatchLifecycle(WatchTestCase):
     def test_shutdown_unpuppets_silently_and_next_start_uses_standing(self):
         for rearm in (True, False):
             with self.subTest(rearm=rearm):
-                self.watch(self.W, "/hide next")
-                self.drop(self.connect(self.account2, self.W))
-                self.connect(self.account2, self.W)  # connected_hidden
+                self.connect(
+                    self.account2, self.W
+                )  # a visible connection: shutdown must silence it
                 if rearm:
                     self.watch(self.W, "/hide next")
                 self.reset()

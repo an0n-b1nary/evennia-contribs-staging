@@ -43,6 +43,7 @@ unpuppeting, so an end whose account isn't connected is silent.
 """
 
 import logging
+from collections.abc import Mapping
 
 from evennia.accounts.models import AccountDB
 from evennia.objects.models import ObjectDB
@@ -241,7 +242,16 @@ def _watchers_online(character):
         db_attributes__db_key=LIST,
         db_attributes__db_category__isnull=True,
     ).values_list("pk", "db_attributes__db_value")
-    return [online[pk] for pk, raw in sorted(rows) if character.pk in (from_pickle(raw) or {})]
+    watchers = []
+    for pk, raw in sorted(rows, key=lambda row: row[0]):
+        # One malformed list must not silence every other watcher.
+        try:
+            value = from_pickle(raw)
+            if isinstance(value, Mapping) and character.pk in value:
+                watchers.append(online[pk])
+        except Exception:
+            logger.exception("Watch could not read one watcher's list")
+    return watchers
 
 
 def _alert(character, event):

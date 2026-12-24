@@ -300,8 +300,8 @@ and bare `+watch` lists the watched characters and which are online. Watchers
 who are being played get a live `[Watch]` alert (message type `watch`) when a
 watched character gains its first puppet session or loses its last. Further
 sessions and account-only logins aren't transitions, and offline watchers get
-nothing, then or later. Lists and settings are per-character Attributes; lists
-store only character names.
+nothing, then or later. Lists and settings are per-character Attributes. Lists
+hold character ids and the names they had when added, never account names.
 
 Every watch surface (the list's status and both alerts) asks
 `watch.shows(character, watcher)`; the list's "online" also needs
@@ -337,7 +337,9 @@ account that isn't marked connected (`is_connected` False) gets no disconnect
 alert for them. A host `at_post_puppet` that bypasses the chain, like
 evennia-npcs' NPCs, starts no watch connection and sends no alerts. In
 `MULTISESSION_MODE` 0 or 2, Evennia's takeover of a character from another
-session is a real disconnect followed by a connect.
+session is a real disconnect followed by a connect. Switching a session to
+another character, or to an NPC, likewise ends the connection, and with it any
+one-time hide.
 
 In account communication mode, `who`'s account table and watch alert times
 together can link a character to its account. Players opt out with
