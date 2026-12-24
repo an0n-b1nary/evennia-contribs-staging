@@ -1348,11 +1348,7 @@ class MapSuite:
 
     def keyboard(self):
         page = self.player
-        # Rooms are reached through the room list: an outline is no Tab stop, and
-        # a drag that starts on one leaves no focus ring.
-        outlines = page.locator("path.evennia-maps-outline")
-        stops = outlines.evaluate_all("nodes => nodes.map((node) => node.tabIndex)")
-        assert stops and set(stops) == {-1}, stops
+        # A drag that starts on an outline leaves no focus ring.
         x, y = self.centres(["Sandbox Plaza"])[0]
         page.mouse.move(x, y)
         page.mouse.down()
@@ -1371,6 +1367,11 @@ class MapSuite:
         toggle = page.locator("#evennia-maps-list-toggle")
         for _ in range(120):
             page.keyboard.press("Tab")
+            # Rooms are reached through the room list: an outline is no Tab
+            # stop. (Its tabIndex reads -1 even when Chromium stops on it.)
+            assert not page.evaluate(
+                "document.activeElement.matches('path.evennia-maps-outline')"
+            ), "Tab stopped on a map cell"
             if page.evaluate("document.activeElement.id") == "evennia-maps-list-toggle":
                 break
         else:
