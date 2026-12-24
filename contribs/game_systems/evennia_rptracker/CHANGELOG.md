@@ -9,6 +9,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-24
+
+- Let RP activity carry an explicit captured Scene ID or explicit no-scene result into its optional Scene bridge; calls that omit the context keep the existing room lookup.
+
 ## [0.4.0] - 2026-12-11
 
 ### Added

@@ -314,6 +314,38 @@ class TestTrackerRecordRpActivity(EvenniaTest):
         finally:
             rp_activity_recorded.disconnect(receiver)
 
+    def test_scene_bridge_distinguishes_no_accepted_scene_from_legacy_lookup(self):
+        from evennia_rptracker.bridges_scenes import on_rp_activity_recorded
+
+        session = RPSession.objects.create(
+            character=self.char1,
+            character_name=self.char1.key,
+            room=self.room1,
+            room_name=self.room1.key,
+            status=RPSession.Status.ACTIVE,
+        )
+        self.room1.active_scene_id = 4101
+
+        # A table-talk acceptance with no active scene must not be linked to
+        # a scene that opened later, even though room lookup would find it.
+        on_rp_activity_recorded(
+            sender=type(self.char1),
+            character=self.char1,
+            session_id=session.pk,
+            room=self.room1,
+            scene_id=None,
+        )
+        self.assertFalse(session.scene_links.exists())
+
+        # Older callers omit scene_id and retain the room-reference behavior.
+        on_rp_activity_recorded(
+            sender=type(self.char1),
+            character=self.char1,
+            session_id=session.pk,
+            room=self.room1,
+        )
+        self.assertEqual(list(session.scene_links.values_list("scene_id", flat=True)), [4101])
+
     def test_recover_orphaned_sessions(self):
         from evennia_rptracker import tracker
 

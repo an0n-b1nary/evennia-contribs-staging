@@ -73,6 +73,7 @@ POSE_FLUSH_THRESHOLD = getattr(settings, "RPTRACKER_POSE_FLUSH_THRESHOLD", 5)
 # ---------------------------------------------------------------------------
 
 _active_sessions = {}  # character.id -> state dict
+_SCENE_UNSET = object()
 
 
 def _make_pending_state(room_id, partner_ids, findable=None, partner_findable=None):
@@ -337,7 +338,7 @@ def _activate_session(char_id, character, room, state):
 # ---------------------------------------------------------------------------
 
 
-def record_rp_activity(character, room):
+def record_rp_activity(character, room, *, scene_id=_SCENE_UNSET):
     """Main entry point — call from your Character's pose hook.
 
     Skips non-IC rooms (``room.room_type != "ic"``) and NPC characters
@@ -392,7 +393,7 @@ def record_rp_activity(character, room):
         if state["pose_count"] >= SESSION_ACTIVATION_POSES and partner_ids:
             _activate_session(char_id, character, room, state)
             if state["status"] == "active":
-                _fire_activity_signal(character, state, room)
+                _fire_activity_signal(character, state, room, scene_id=scene_id)
         return
 
     if state["status"] == "active":
@@ -405,20 +406,23 @@ def record_rp_activity(character, room):
         # An unfindable moment is written at once, not behind the batch.
         if turned_false or state["pending_pose_count"] >= POSE_FLUSH_THRESHOLD:
             _flush_session(char_id, state)
-        _fire_activity_signal(character, state, room)
+        _fire_activity_signal(character, state, room, scene_id=scene_id)
 
 
-def _fire_activity_signal(character, state, room):
+def _fire_activity_signal(character, state, room, *, scene_id=_SCENE_UNSET):
     """Fire rp_activity_recorded for an active session."""
     from evennia_rptracker.signals import rp_activity_recorded
 
     try:
-        rp_activity_recorded.send(
-            sender=character.__class__,
-            character=character,
-            session_id=state["session_id"],
-            room=room,
-        )
+        kwargs = {
+            "sender": character.__class__,
+            "character": character,
+            "session_id": state["session_id"],
+            "room": room,
+        }
+        if scene_id is not _SCENE_UNSET:
+            kwargs["scene_id"] = scene_id
+        rp_activity_recorded.send(**kwargs)
     except Exception:
         logger.exception(
             "RPTracker: rp_activity_recorded signal failed for session #%s",
