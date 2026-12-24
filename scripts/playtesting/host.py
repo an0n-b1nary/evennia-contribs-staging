@@ -38,6 +38,21 @@ def poll_log(path):
         raise
 
 
+def read_marker(path):
+    """Return a JSON marker's data, or None while it is missing or incomplete.
+
+    The server publishes its ready marker atomically, but a marker from an
+    older bootstrap, or one caught mid-write, must read as "not ready yet"
+    instead of failing the run.
+    """
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except json.JSONDecodeError:
+        return None
+
+
 def process_identity(process):
     """Stable PID generation, including across Linux/WSL wall-clock updates."""
     if sys.platform.startswith("linux"):
@@ -195,8 +210,8 @@ class Host:
         deadline = time.monotonic() + self.startup_timeout
         while time.monotonic() < deadline:
             self.discover()
-            if marker.is_file():
-                ready = json.loads(marker.read_text(encoding="utf-8"))
+            ready = read_marker(marker)
+            if ready is not None:
                 if ready.get("run_id") != self.run_id:
                     raise HostError("Reloaded Server fixture identity mismatch")
                 if ready.get("server_pid") != previous and ready.get("server_pid") in self.owned:
@@ -295,8 +310,8 @@ class Host:
             while time.monotonic() < deadline:
                 self.discover()
                 marker = self.game / "ready.json"
-                if marker.is_file():
-                    data = json.loads(marker.read_text(encoding="utf-8"))
+                data = read_marker(marker)
+                if data is not None:
                     if (
                         data.get("run_id") != self.run_id
                         or not (self.game / "fixtures.json").is_file()

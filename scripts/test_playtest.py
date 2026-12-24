@@ -3,6 +3,7 @@
 import errno
 import io
 import json
+import os
 import socket
 import sqlite3
 import subprocess
@@ -330,6 +331,47 @@ class HostTests(unittest.TestCase):
         for port in ports.values():
             with socket.socket() as sock:
                 sock.bind(("127.0.0.1", port))
+
+    def test_reload_waits_out_a_partly_written_ready_marker(self):
+        with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as directory:
+            host = Host.__new__(Host)
+            host.game, host.run_id, host.owned = Path(directory), "test", {}
+            host.startup_timeout = 5
+            marker = host.game / "ready.json"
+            marker.write_text(json.dumps({"run_id": "test", "server_pid": 1}))
+            host.command = MagicMock()
+            host.manifest = MagicMock()
+            polls = []
+
+            def discover():
+                polls.append(1)
+                if len(polls) == 1:
+                    # The new server has opened the marker but not written it yet.
+                    marker.write_text("")
+                else:
+                    host.owned[2] = 1
+                    marker.write_text(json.dumps({"run_id": "test", "server_pid": 2}))
+
+            host.discover = discover
+            with patch("playtesting.host.time.sleep"):
+                host.reload()
+            host.command.assert_called_once_with("reload")
+            host.manifest.assert_called_once_with()
+            self.assertGreaterEqual(len(polls), 2)
+
+    def test_ready_marker_is_published_atomically(self):
+        from playtesting.support.bootstrap import publish_ready
+
+        with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as directory:
+            marker = Path(directory) / "ready.json"
+            with patch("playtesting.support.bootstrap.os.replace", wraps=os.replace) as replace:
+                publish_ready(marker, {"run_id": "test", "server_pid": 7})
+            partial, target = replace.call_args.args
+            self.assertEqual(Path(target), marker)
+            self.assertNotEqual(Path(partial), marker)
+            self.assertEqual(Path(partial).parent, marker.parent)
+            self.assertEqual(json.loads(marker.read_text()), {"run_id": "test", "server_pid": 7})
+            self.assertEqual(sorted(p.name for p in Path(directory).iterdir()), ["ready.json"])
 
     def test_missing_fixture_marker_refuses_hook(self):
         from playtesting.support import runtime
