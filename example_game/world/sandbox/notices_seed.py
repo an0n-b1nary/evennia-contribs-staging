@@ -17,6 +17,7 @@ from evennia_links.characters import web_roster
 from evennia_links.guests import is_guest
 from evennia_links.notices import NoticeContext, NoticeEvent, SubjectRef, notify
 
+from .content import TOPIC_DEMO_BOARD_NAME
 from .notices import CATEGORY, TAG
 
 PLOT_DEMO_NAME = "Example Plot Inbox"
@@ -506,7 +507,7 @@ def prune_follow_demo(plots):
     demos = plots.filter(name=FOLLOW_DEMO_NAME)
     if not demos.exists():
         return
-    signals = PlotNoticeReceipt.objects.filter(plot__in=demos, kind=PlotNoticeReceipt.Kind.FOLLOW)
+    signals = PlotNoticeReceipt.objects.filter(plot__in=demos)
     if apps.is_installed("evennia_notices"):
         from evennia_notices.models import DeliveryReceipt, Notice, RoutineGroupWindow
 
@@ -526,6 +527,8 @@ def prune_follow_demo(plots):
         NoticeEvent.objects.filter(pk__in=[pk for pk in event_ids if pk]).delete()
         Notice.objects.filter(pk__in=[pk for pk in notice_ids if pk], events__isnull=True).delete()
         windows.delete()
+        if apps.is_installed("evennia_boards"):
+            _prune_topic_board_demo(demos)
     if apps.is_installed("evennia_scenes"):
         from evennia_scenes.models import Scene
 
@@ -535,23 +538,140 @@ def prune_follow_demo(plots):
     PlotActivity.objects.filter(plot__in=demos).delete()
 
 
+def _prune_topic_board_demo(demos):
+    """Remove exact Board/Topics ledger rows made by the linked-post example."""
+    from datetime import datetime
+
+    from django.db.models import Q
+
+    from evennia_boards.models import Post, Subscription
+    from evennia_boards.subscriptions import delete_subscription
+    from evennia_notices.models import (
+        DeliveryReceipt,
+        Notice,
+        NoticeEvent,
+        TopicItemReceipt,
+        TopicOccurrenceReceipt,
+        TopicOutbox,
+    )
+
+    demo_plots = dict(demos.values_list("pk", "creator_id"))
+    for record in ServerConfig.objects.filter(db_key__startswith="sandbox_topics_"):
+        detail = record.value
+        if not isinstance(detail, Mapping) or detail.get("plot_id") not in demo_plots:
+            continue
+        try:
+            account_id = int(detail["account_id"])
+            character_id = int(detail["character_id"])
+            board_id = int(detail["board_id"])
+            post_id = int(detail["post_id"])
+            subscription_id = int(detail["subscription_id"])
+            post_created_at = datetime.fromisoformat(detail["post_created_at"])
+            subscription_created_at = datetime.fromisoformat(detail["subscription_created_at"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        post = Post.all_objects.filter(
+            pk=post_id,
+            board_id=board_id,
+            created_at=post_created_at,
+            author_id=demo_plots[detail["plot_id"]],
+            title=f"Example Coast linked post {character_id}",
+            board__name=TOPIC_DEMO_BOARD_NAME,
+        ).first()
+        subscription = Subscription.objects.filter(
+            pk=subscription_id,
+            account_id=account_id,
+            board_id=board_id,
+            created_at=subscription_created_at,
+        ).first()
+        if post is None:
+            continue
+
+        subject = f"evennia_boards.post:{post.pk}:{post.created_at.isoformat()}"
+        outboxes = TopicOutbox.objects.filter(
+            subject=subject,
+            recipient__character_id=character_id,
+        )
+        outbox_ids = list(outboxes.values_list("pk", flat=True))
+        occurrences = list(outboxes.exclude(occurrence="").values_list("occurrence", flat=True))
+        topic_event_ids = [f"topic-follow-{pk}" for pk in outbox_ids]
+        event_ids = [f"boards-{subscription_id}-{post_id}", *topic_event_ids]
+        receipt_ids = []
+        activity_ids = []
+        try:
+            from evennia_notices.models import BoardPostActivity, BoardPostDelivery
+
+            activity_ids = list(
+                BoardPostActivity.objects.filter(
+                    account_id=account_id,
+                    post_id=post_id,
+                    post_created_at=post_created_at,
+                ).values_list("pk", flat=True)
+            )
+            receipt_ids = list(
+                BoardPostDelivery.objects.filter(activity_id__in=activity_ids)
+                .exclude(receipt_id__isnull=True)
+                .values_list("receipt_id", flat=True)
+            )
+        except LookupError:
+            pass
+        receipts = DeliveryReceipt.objects.filter(
+            Q(pk__in=receipt_ids) | Q(source__in=("boards", "topics"), event_id__in=event_ids)
+        )
+        stored_ids = list(
+            receipts.exclude(stored_event_id__isnull=True).values_list("stored_event_id", flat=True)
+        )
+        notice_ids = list(
+            NoticeEvent.objects.filter(pk__in=stored_ids).values_list("notice_id", flat=True)
+        )
+        if activity_ids:
+            BoardPostActivity.objects.filter(pk__in=activity_ids).delete()
+        if outbox_ids:
+            TopicOccurrenceReceipt.objects.filter(
+                recipient__character_id=character_id,
+                occurrence__in=occurrences,
+            ).delete()
+            TopicItemReceipt.objects.filter(
+                recipient__character_id=character_id,
+                subject=subject,
+            ).delete()
+            outboxes.delete()
+        receipts.delete()
+        NoticeEvent.objects.filter(pk__in=stored_ids).delete()
+        Notice.objects.filter(pk__in=notice_ids, events__isnull=True).delete()
+        if subscription is not None:
+            delete_subscription(
+                account_id,
+                board_id,
+                expected=(subscription_id, subscription_created_at),
+            )
+        record.delete()
+
+
 def emit_topic_demo(account, character):
     """Opt in only the explicitly chosen sandbox character."""
     from django.apps import apps
 
+    from evennia_boards.models import Board, Post, Subscription
     from evennia_links.topics import make_topic, producer_unit
     from evennia_lore.models import LoreEntry, LoreRegionLink, LoreTag
+    from evennia_notices.services import set_preference
     from evennia_notices.topics import change_follow
-    from evennia_plots.models import PlotTag, ScenePlotLink
+    from evennia_plots.models import PlotBoardLink, PlotTag, ScenePlotLink
 
     plot = emit_plot_follow_demo(account, character)
     using = character._state.db
     key = make_topic("tag", "Example Coast").key
     marker = f"sandbox_topics_{seed_subject_templates()}_{character.pk}"
-    if ServerConfig.objects.conf(marker, default=None):
+    existing = ServerConfig.objects.conf(marker, default=None)
+    if existing:
         return
     tag, _ = LoreTag.objects.get_or_create(name="Example Coast", defaults={"is_major": True})
     change_follow(NoticeContext(account, character), key)
+    context = NoticeContext(account, character)
+    set_preference(context, "boards", "summary")
+    set_preference(context, "topics", "immediate")
+    set_preference(context, "plots", "summary")
     with producer_unit(using):
         plot_tag, _ = PlotTag.objects.get_or_create(name=tag.name, defaults={"is_major": True})
         sender = plot.creator
@@ -562,6 +682,19 @@ def emit_topic_demo(account, character):
         )
         entry.tags.add(tag)
         plot.tags.add(plot_tag)
+        board, _ = Board.objects.get_or_create(
+            name=TOPIC_DEMO_BOARD_NAME,
+            defaults={"description": "Synthetic posts linked from the Topics demo."},
+        )
+        subscription, _ = Subscription.objects.get_or_create(account=account, board=board)
+        post_title = f"Example Coast linked post {character.pk}"
+        post_body = "A synthetic Board post linked to the Example Coast topic."
+        post = Post.objects.filter(board=board, title=post_title).first()
+        if post is None:
+            post = Post.create_post(board, sender, post_title, post_body)
+        elif post.author_id != sender.pk or post.content != post_body:
+            raise ValueError("The synthetic Topics Board post identity is already in use")
+        PlotBoardLink.create_link(plot, post, linked_by=sender)
         if apps.is_installed("evennia_regions"):
             from evennia_regions.models import Region
 
@@ -574,4 +707,16 @@ def emit_topic_demo(account, character):
 
             scene = Scene.objects.create(title="Example Coast gathering", creator=sender)
             ScenePlotLink.create_link(scene, plot, linked_by=sender)
-        ServerConfig.objects.conf(marker, True)
+        ServerConfig.objects.conf(
+            marker,
+            {
+                "account_id": account.pk,
+                "character_id": character.pk,
+                "plot_id": plot.pk,
+                "board_id": board.pk,
+                "post_id": post.pk,
+                "post_created_at": post.created_at.isoformat(),
+                "subscription_id": subscription.pk,
+                "subscription_created_at": subscription.created_at.isoformat(),
+            },
+        )

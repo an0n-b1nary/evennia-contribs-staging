@@ -943,7 +943,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [all-partners, no-inbox, no-social]
+        profile: ${{ fromJSON(github.event_name == 'schedule' && '["all-partners","no-inbox","no-social","all-partners-breadth","no-social-breadth"]' || '["all-partners","no-inbox","no-social"]') }}
     env:
       NOTICE_TEST_COVERAGE: ${{ github.event_name == 'schedule' && 'broad' || 'focused' }}
     steps:
@@ -962,7 +962,7 @@ jobs:
         if: ${{ !cancelled() && matrix.profile == 'all-partners' }}
         run: >-
           python scripts/ci_profile.py --
-          python scripts/ci_run_notices_tests.py {game} --coverage "$NOTICE_TEST_COVERAGE"
+          python scripts/ci_run_notices_tests.py {game} --coverage focused
       - name: Physically absent inbox
         if: ${{ !cancelled() && matrix.profile == 'no-inbox' }}
         run: >-
@@ -974,7 +974,18 @@ jobs:
         run: >-
           python scripts/ci_profile.py --exclude evennia-social --
           python scripts/ci_run_notices_tests.py {game} --absent evennia_social
-          --coverage "$NOTICE_TEST_COVERAGE"
+          --coverage focused
+      - name: All-partners breadth
+        if: ${{ !cancelled() && matrix.profile == 'all-partners-breadth' }}
+        run: >-
+          python scripts/ci_profile.py --
+          python scripts/ci_run_notices_tests.py {game} --coverage breadth
+      - name: No-Social breadth
+        if: ${{ !cancelled() && matrix.profile == 'no-social-breadth' }}
+        run: >-
+          python scripts/ci_profile.py --exclude evennia-social --
+          python scripts/ci_run_notices_tests.py {game} --absent evennia_social
+          --coverage breadth
 
   notices-topics:
     needs: scope

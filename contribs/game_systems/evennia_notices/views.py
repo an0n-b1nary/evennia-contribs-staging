@@ -36,6 +36,13 @@ def inbox(request, history=False):
     page = project(context, "history" if history else "unread", cursor=cursor)
     notices = page if history else [item for item in page if not item.outstanding]
     pending = [] if history else [item for item in page if item.outstanding]
+    unread_count = decision_count = 0
+    if not history:
+        current = project(context, "unread", render=False, page_size=None, reconcile=False)
+        unread_count = sum(item.unread for item in current if not item.outstanding)
+        decision_count = sum(
+            evaluation.outstanding for item in current for evaluation in item.evaluations
+        )
     return _page(
         request,
         "list",
@@ -44,6 +51,8 @@ def inbox(request, history=False):
         next_cursor=getattr(page, "next_cursor", None),
         history=history,
         selected_character=context.character,
+        unread_count=unread_count,
+        decision_count=decision_count,
     )
 
 

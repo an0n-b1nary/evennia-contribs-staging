@@ -8,7 +8,7 @@ Models:
 - Post(AbstractArchived): per-board auto-numbered threaded posts with soft-archive
   and XP anti-gaming flags. Archived posts are excluded by the default manager.
 - PostReadReceipt: per-account read receipts for single posts, with a reason
-  (``opened`` or ``ignored``). Only ``ignored`` rows affect Inbox discovery.
+  (``opened`` or ``ignored``). Both reasons resolve matching Inbox activity.
 - BoardReadMark: per-account, per-board high-water read mark. Only ``+bb/catchup``
   and the website's Mark board read raise it; page views never change it.
 - Subscription: account-level board subscriptions with last-notified timestamp.
@@ -21,7 +21,7 @@ Models:
 AbstractArchived and AbstractVersion are provided by evennia-links (hard dependency).
 """
 
-from django.db import models, router, transaction
+from django.db import OperationalError, connections, models, router, transaction
 from django.db.models import F, Max
 
 from evennia_links import AbstractArchived, AbstractAuthoredLink, AbstractVersion
@@ -243,7 +243,7 @@ class PostReadReceipt(models.Model):
       optional ignore policy. These rows also keep the post out of Boards
       Inbox discovery for the account.
     - ``opened``: the post was read in game or on the website's post page, or
-      written by the account. These rows affect unread state only.
+      written by the account. Both reasons count as read for Inbox resolution.
 
     ``ignored`` wins over ``opened``: an ignore write upgrades an existing
     ``opened`` row and an ``opened`` write never touches an existing row.
@@ -371,10 +371,68 @@ class Subscription(models.Model):
         qs = Post.objects.filter(board_id=self.board_id)
         if self.last_notified_at:
             qs = qs.filter(created_at__gt=self.last_notified_at)
+        if subscription_post_handling_ready(self._state.db):
+            qs = qs.exclude(
+                models.Exists(
+                    SubscriptionPostHandling.objects.using(self._state.db).filter(
+                        subscription_id=self.pk,
+                        post_id=models.OuterRef("pk"),
+                        post_created_at=models.OuterRef("created_at"),
+                    )
+                )
+            )
         from evennia_boards.presentation import unread_post_count
 
         qs = qs.select_related("author", "board", "parent_post", "parent_post__author")
         return unread_post_count(self.account, qs, context=context)
+
+
+class SubscriptionPostHandling(models.Model):
+    """A post already handled by another Inbox source for one enrollment.
+
+    This is a soft reference so a source decision remains durable across
+    archival and post deletion. The creation timestamp makes the identity
+    explicit and prevents a reused database key from inheriting old handling.
+    Rows belong to a subscription generation and therefore never carry over
+    to a later re-subscription.
+    """
+
+    class Reason(models.TextChoices):
+        BOARDS = "boards", "Boards won arbitration"
+        TOPICS = "topics", "Topics won arbitration"
+        READ = "read", "Already read"
+        OFF = "off", "Source disabled"
+        SUPPRESSED = "suppressed", "Source policy suppressed"
+
+    subscription = models.ForeignKey(
+        Subscription,
+        on_delete=models.CASCADE,
+        related_name="handled_posts",
+    )
+    post_id = models.PositiveBigIntegerField()
+    post_created_at = models.DateTimeField()
+    reason = models.CharField(max_length=16, choices=Reason.choices)
+    handled_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [  # noqa: RUF012
+            models.UniqueConstraint(
+                fields=("subscription", "post_id", "post_created_at"),
+                name="board_subscription_post_handled",
+            )
+        ]
+        indexes = [models.Index(fields=("subscription", "post_created_at"))]  # noqa: RUF012
+
+
+def subscription_post_handling_ready(using="default"):
+    """Return whether exact handled-post markers are installed on this alias."""
+    try:
+        return (
+            SubscriptionPostHandling._meta.db_table
+            in connections[using].introspection.table_names()
+        )
+    except (OperationalError, KeyError):
+        return False
 
 
 class StandaloneNoticeClaim(models.Model):

@@ -48,7 +48,12 @@ The website lists each board's newest post and, when you're logged in, how many 
 
 In games with My Notices, subscribing starts alerts for future posts. New
 activity from others updates the board's alert. Your own posts do not. You can
-choose immediate, summary, or off in Notices preferences. Clearing the alert
-leaves your place on the board unchanged, and reading posts doesn't clear the
-alert. In games using standalone alerts, Boards shows when you log in how many
-new posts on your subscribed boards you haven't read yet.
+choose immediate, summary, or off in Notices preferences. Reading a post,
+catching up a board, or seeing an ignored-post placeholder resolves that post's
+part of the alert; a partly read alert stays until every covered post is read or
+hidden. Clearing the alert leaves your place on the board unchanged. If one of
+your followed Plot or Calendar topics also covers a Board post, you receive one
+alert: immediate delivery wins over summary, and Boards wins ties. A topic
+follow works even without a Board subscription. In games using standalone
+alerts, Boards shows when you log in how many new posts on your subscribed
+boards you haven't read yet.

@@ -20,10 +20,16 @@ At login and when you start playing a character, a short digest counts unread
 notices by source and lists outstanding decisions separately, including offers
 you have already marked read. Use `+notices` for the notice details and actions.
 
-Reading an alert does not read a board post or conversation, accept an invitation,
-or resolve a decision. Only a currently outstanding sought lottery selection or
-waitlist offer prevents clearing. Follow its source instructions to confirm or
-decline; expiry or cancellation removes it from pending decisions automatically.
+Reading or clearing an alert does not mark its Board post read or change your
+Board unread count. Separately, reading a Board post covered by an alert
+resolves that alert for your account. This includes opening the post in game or
+on the website, catching up its board, or seeing a hidden-post placeholder; a
+multi-post alert stays until all of its posts are read or hidden. If you clear
+the Inbox alert instead, your Board read state stays as it was. Reading an
+alert also does not read a conversation, accept an invitation, or resolve a
+decision. Only a currently outstanding sought lottery selection or waitlist
+offer prevents clearing. Follow its source instructions to confirm or decline;
+expiry or cancellation removes it from pending decisions automatically.
 Ordinary invitations remain dismissible.
 
 `+notices/settings` shows account-wide source choices. Set one with

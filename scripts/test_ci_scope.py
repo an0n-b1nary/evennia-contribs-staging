@@ -389,18 +389,26 @@ class WorkflowAgreementTests(unittest.TestCase):
         jobs = workflow_jobs()
         block = jobs["notices-partners"]
         self.assertIn("github.event_name == 'schedule' && 'broad' || 'focused'", block)
-        self.assertEqual(block.count('--coverage "$NOTICE_TEST_COVERAGE"'), 3)
+        self.assertEqual(block.count('--coverage "$NOTICE_TEST_COVERAGE"'), 1)
+        self.assertEqual(block.count("--coverage focused"), 2)
+        self.assertEqual(block.count("--coverage breadth"), 2)
         self.assertNotIn("--coverage", jobs["notices-sources"])
         self.assertNotIn("NOTICE_TEST_COVERAGE", jobs["notices-sources"])
 
     def test_notice_host_profiles_are_matrix_entries(self):
-        # An ungated step would run all three profiles in every entry.
+        # An ungated step would run all five full-host cells in every entry.
         block = workflow_jobs()["notices-partners"]
         self.assertIn("fail-fast: false", block)
-        matrix = re.search(r"profile: \[(.*)\]", block)
+        matrix = re.search(r"profile: \$\{\{ fromJSON\((.*?)\) \}\}", block)
         self.assertIsNotNone(matrix)
-        profiles = [value.strip() for value in matrix.group(1).split(",")]
-        self.assertEqual(len(profiles), 3)
+        self.assertIn("github.event_name == 'schedule'", matrix.group(1))
+        profiles = (
+            "all-partners",
+            "no-inbox",
+            "no-social",
+            "all-partners-breadth",
+            "no-social-breadth",
+        )
         steps = [
             step for step in re.split(r"(?m)^      - ", block) if "scripts/ci_profile.py" in step
         ]
@@ -408,6 +416,8 @@ class WorkflowAgreementTests(unittest.TestCase):
         for profile, step in zip(profiles, steps, strict=True):
             with self.subTest(profile=profile):
                 self.assertIn(f"matrix.profile == '{profile}'", step)
+        for profile in profiles:
+            self.assertEqual(block.count(f"matrix.profile == '{profile}'"), 1)
 
     def test_source_steps_run_without_an_upgrade_selection(self):
         jobs = workflow_jobs()

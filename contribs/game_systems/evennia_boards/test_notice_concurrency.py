@@ -6,7 +6,7 @@ import sqlite3
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Barrier, Event
+from threading import Barrier, Event, Lock, local
 from unittest.mock import patch
 
 from django.apps import apps
@@ -109,7 +109,7 @@ class BoardsWriterTests(TransactionTestCase):
     def test_two_committed_post_callbacks_keep_the_latest_slot(self):
         if not apps.is_installed("evennia_notices"):
             self.skipTest("Inbox is physically optional")
-        from evennia_notices.models import NoticeEvent
+        from evennia_notices.models import DeliveryReceipt, NoticeEvent
 
         sub = self.subscribe()
         both_committed = Barrier(2, timeout=10)
@@ -125,12 +125,21 @@ class BoardsWriterTests(TransactionTestCase):
         ):
             first = self.fork(pool, self.create_post)
             second = self.fork(pool, self.create_post)
-            latest = max(first.result(timeout=15).pk, second.result(timeout=15).pk)
+            first, second = first.result(timeout=15), second.result(timeout=15)
+            latest = max(first.pk, second.pk)
         sub.refresh_from_db()
         self.assertEqual(sub.discovery_post_id, latest)
         self.assertEqual(sub.inbox_witness_post_id, latest)
-        [item] = NoticeEvent.objects.filter(inactive_at__isnull=True, notice__source="boards")
-        self.assertEqual(item.payload["post"], latest)
+        post_ids = {first.pk, second.pk}
+        events = list(NoticeEvent.objects.filter(inactive_at__isnull=True, notice__source="boards"))
+        self.assertEqual({event.payload["post"] for event in events}, post_ids)
+        self.assertEqual(len(events), len(post_ids))
+        self.assertEqual(len({event.notice_id for event in events}), 1)
+        receipts = DeliveryReceipt.objects.filter(
+            source="boards",
+            event_id__in=[f"boards-{sub.pk}-{post_id}" for post_id in post_ids],
+        )
+        self.assertEqual(receipts.count(), len(post_ids))
 
     @override_settings(NOTICES_ENABLED=True)
     def test_post_commit_discovery_uses_the_post_database_alias(self):
@@ -273,6 +282,377 @@ class BoardsWriterTests(TransactionTestCase):
 )
 class BoardsRowLockTests(TransactionTestCase):
     @skipUnlessDBFeature("has_select_for_update_nowait")
+    def test_shared_character_readers_lock_retained_recipients_in_identity_order(self):
+        from evennia.utils.create import create_account, create_object
+
+        from evennia_notices import services as notice_services
+        from evennia_notices.board_activity import post_key
+        from evennia_notices.models import BoardPostActivity, BoardPostDelivery, Recipient
+
+        first = create_account("Reverse recipient reader one", "", "synthetic-reverse-lock")
+        second = create_account("Reverse recipient reader two", "", "synthetic-reverse-lock")
+        old_character = create_object(
+            "evennia.DefaultCharacter", key="Retained old roster character", nohome=True
+        )
+        current_character = create_object(
+            "evennia.DefaultCharacter", key="Current shared character", nohome=True
+        )
+        author_account = create_account("Reverse recipient author", "", "synthetic-reverse-lock")
+        author = create_object(
+            "evennia.DefaultCharacter", key="Reverse recipient author", nohome=True
+        )
+        author_account.characters.add(author)
+        first.characters.add(old_character)
+        first.characters.add(current_character)
+        second.characters.add(old_character)
+        second.characters.add(current_character)
+
+        board = Board.objects.create(name="Reverse recipient lock board")
+        with patch.object(notices, "post_committed"):
+            old_post = Post.create_post(board, author, "Old retained grant", "")
+            current_post = Post.create_post(board, author, "Current shared grant", "")
+
+        # Deliberately make recipient primary-key order disagree with character
+        # order. Account one later drops the character whose grant it retains.
+        current_recipient = Recipient.objects.create(character=current_character)
+        old_recipient = Recipient.objects.create(character=old_character)
+        first_owner = Recipient.objects.create(account=first)
+        second_owner = Recipient.objects.create(account=second)
+        self.assertGreater(old_recipient.pk, current_recipient.pk)
+        first.characters.remove(old_character)
+
+        old_activity = BoardPostActivity.objects.create(
+            account=first,
+            post_key=post_key(old_post.pk, old_post.created_at),
+            post_id=old_post.pk,
+            board_id=board.pk,
+            post_created_at=old_post.created_at,
+            current_source="topics",
+            state=BoardPostActivity.State.ACTIVE,
+            delivery_mode="summary",
+        )
+        old_delivery = BoardPostDelivery.objects.create(
+            activity=old_activity,
+            account=first,
+            recipient=old_recipient,
+            source="topics",
+            event_id="retained-character-topic-event",
+            state=BoardPostDelivery.State.ACTIVE,
+        )
+        old_activity.current_delivery = old_delivery
+        old_activity.save(update_fields=("current_delivery",))
+        current_activity = BoardPostActivity.objects.create(
+            account=second,
+            post_key=post_key(current_post.pk, current_post.created_at),
+            post_id=current_post.pk,
+            board_id=board.pk,
+            post_created_at=current_post.created_at,
+            current_source="topics",
+            state=BoardPostActivity.State.ACTIVE,
+            delivery_mode="summary",
+        )
+        current_delivery = BoardPostDelivery.objects.create(
+            activity=current_activity,
+            account=second,
+            recipient=current_recipient,
+            source="topics",
+            event_id="current-character-topic-event",
+            state=BoardPostDelivery.State.ACTIVE,
+        )
+        current_activity.current_delivery = current_delivery
+        current_activity.save(update_fields=("current_delivery",))
+
+        lock_barrier = Barrier(2)
+        observation_lock = Lock()
+        trace = local()
+        orders = {first.pk: [], second.pk: []}
+        lock_recipients = notice_services._lock_recipients
+
+        def record_lock_order(identities, *, using):
+            order = tuple(
+                sorted(
+                    identities,
+                    key=lambda identity: (0 if identity[0] == "account" else 1, identity[1]),
+                )
+            )
+            with observation_lock:
+                orders[trace.account_id].append(order)
+            lock_barrier.wait(timeout=10)
+            return lock_recipients(identities, using=using)
+
+        def read_activity(account_id, post_id):
+            try:
+                trace.account_id = account_id
+                with connections["default"].cursor() as cursor:
+                    cursor.execute("SET lock_timeout = '10s'")
+                account = AccountDB.objects.get(pk=account_id)
+                commit_rendered_state(account, opened_ids={post_id})
+            finally:
+                connections.close_all()
+
+        expected = (
+            ("account", first.pk),
+            ("character", old_character.pk),
+            ("character", current_character.pk),
+        )
+        second_expected = (
+            ("account", second.pk),
+            ("character", old_character.pk),
+            ("character", current_character.pk),
+        )
+        with (
+            patch.object(notice_services, "_lock_recipients", side_effect=record_lock_order),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            first_read = pool.submit(read_activity, first.pk, old_post.pk)
+            second_read = pool.submit(read_activity, second.pk, current_post.pk)
+            first_read.result(timeout=20)
+            second_read.result(timeout=20)
+
+        self.assertEqual(old_delivery.__class__.objects.get(pk=old_delivery.pk).state, "resolved")
+        self.assertEqual(
+            current_delivery.__class__.objects.get(pk=current_delivery.pk).state,
+            "resolved",
+        )
+        self.assertTrue(orders[first.pk])
+        self.assertTrue(orders[second.pk])
+        self.assertTrue(all(order == expected for order in orders[first.pk]))
+        self.assertTrue(all(order == second_expected for order in orders[second.pk]))
+        self.assertEqual(first_owner.pk, Recipient.objects.get(account=first).pk)
+        self.assertEqual(second_owner.pk, Recipient.objects.get(account=second).pk)
+
+    @skipUnlessDBFeature("has_select_for_update_nowait")
+    def test_linked_shared_topic_read_and_ignore_lock_retained_roster_in_order(self):
+        from evennia.utils.create import create_account, create_object
+
+        from evennia_links.notices import NoticeContext
+        from evennia_links.topics import make_topic
+        from evennia_notices import services as notice_services
+        from evennia_notices.models import BoardPostActivity, BoardPostDelivery, Recipient
+        from evennia_notices.services import set_preference
+        from evennia_notices.topics import change_follow
+        from evennia_plots.follows import change_follow as follow_plot
+        from evennia_plots.models import PlotBoardLink, PlotTag, PlotThread
+
+        first = create_account("Linked lock reader one", "", "synthetic-linked-lock")
+        second = create_account("Linked lock reader two", "", "synthetic-linked-lock")
+        newly_shared = create_object(
+            "evennia.DefaultCharacter", key="Linked newly shared lower character", nohome=True
+        )
+        Recipient.objects.create(character=newly_shared)
+        old_character = create_object(
+            "evennia.DefaultCharacter", key="Linked retained old character", nohome=True
+        )
+        current_character = create_object(
+            "evennia.DefaultCharacter", key="Linked current character", nohome=True
+        )
+        author_account = create_account("Linked lock author", "", "synthetic-linked-lock")
+        author = create_object("evennia.DefaultCharacter", key="Linked lock author", nohome=True)
+        author_account.characters.add(author)
+        first.characters.add(old_character)
+        first.characters.add(current_character)
+        second.characters.add(old_character)
+        second.characters.add(current_character)
+
+        # Character PK and Recipient PK order deliberately disagree.
+        current_recipient = Recipient.objects.create(character=current_character)
+        old_recipient = Recipient.objects.create(character=old_character)
+        self.assertLess(old_character.pk, current_character.pk)
+        self.assertGreater(old_recipient.pk, current_recipient.pk)
+        Recipient.objects.create(account=first)
+        Recipient.objects.create(account=second)
+
+        board = Board.objects.create(name="Linked shared lock board")
+        post = Post.create_post(board, author, "Linked shared lock post", "")
+        plot = PlotThread.create_thread("Linked shared lock Plot", author)
+        plot.activate()
+        event_tag = PlotTag.objects.create(name="Linked shared lock tag", is_major=True)
+        plot.tags.add(event_tag)
+        for character in (old_character, current_character):
+            follow_plot(plot, character)
+            change_follow(NoticeContext(first, character), make_topic("tag", event_tag.name).key)
+        set_preference(NoticeContext(first, current_character), "topics", "immediate")
+        set_preference(NoticeContext(second, current_character), "topics", "immediate")
+        set_preference(NoticeContext(first, current_character), "plots", "off")
+        set_preference(NoticeContext(second, current_character), "plots", "off")
+        PlotBoardLink.create_link(plot, post, linked_by=author)
+
+        self.assertTrue(
+            BoardPostDelivery.objects.filter(
+                account=first, activity__post_id=post.pk, source="topics"
+            ).exists()
+        )
+        first.characters.remove(old_character)
+
+        lock_barrier = Barrier(2)
+        observation_lock = Lock()
+        trace = local()
+        orders = {first.pk: [], second.pk: []}
+        lock_recipients = notice_services._lock_recipients
+
+        def record_lock_order(identities, *, using):
+            order = tuple(
+                sorted(identities, key=lambda item: (0 if item[0] == "account" else 1, item[1]))
+            )
+            with observation_lock:
+                orders[trace.account_id].append(order)
+            if not getattr(trace, "entered", False):
+                trace.entered = True
+                lock_barrier.wait(timeout=10)
+            return lock_recipients(identities, using=using)
+
+        def read_post():
+            try:
+                trace.account_id = first.pk
+                with connections["default"].cursor() as cursor:
+                    cursor.execute("SET lock_timeout = '10s'")
+                account = AccountDB.objects.get(pk=first.pk)
+                commit_rendered_state(account, opened_ids={post.pk})
+            finally:
+                connections.close_all()
+
+        def snapshot_other_account():
+            try:
+                trace.account_id = second.pk
+                with connections["default"].cursor() as cursor:
+                    cursor.execute("SET lock_timeout = '10s'")
+                account = AccountDB.objects.get(pk=second.pk)
+                notice_services.snapshot_ignore(None, account, kind="notices")
+            finally:
+                connections.close_all()
+
+        with (
+            patch.object(notice_services, "_lock_recipients", side_effect=record_lock_order),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            read = pool.submit(read_post)
+            snapshot = pool.submit(snapshot_other_account)
+            read.result(timeout=20)
+            snapshot.result(timeout=20)
+
+        expected_first = (
+            ("account", first.pk),
+            ("character", old_character.pk),
+            ("character", current_character.pk),
+        )
+        expected_second = (
+            ("account", second.pk),
+            ("character", old_character.pk),
+            ("character", current_character.pk),
+        )
+        self.assertEqual(orders[first.pk], [expected_first])
+        self.assertEqual(orders[second.pk], [expected_second])
+        self.assertTrue(
+            BoardPostActivity.objects.filter(
+                account=first, post_id=post.pk, state="resolved"
+            ).exists()
+        )
+        self.assertTrue(
+            BoardPostDelivery.objects.filter(
+                account=second, activity__post_id=post.pk, state="active"
+            ).exists()
+        )
+
+        # Discover a previously unshared, lower-key persisted owner after
+        # the first set is already locked. The operation must abort without
+        # acquiring a second lock set or committing a read.
+        from evennia_notices.services import RetryRouting
+
+        untouched = Post.create_post(board, author, "Lock expansion post", "")
+        acquisitions = []
+
+        def expand_after_lock(identities, *, using):
+            acquisitions.append(set(identities))
+            result = lock_recipients(identities, using=using)
+            AccountDB.objects.get(pk=second.pk).characters.add(newly_shared)
+            return result
+
+        with (
+            patch.object(notice_services, "_lock_recipients", side_effect=expand_after_lock),
+            self.assertRaises(RetryRouting),
+        ):
+            commit_rendered_state(second, opened_ids={untouched.pk})
+        self.assertEqual(len(acquisitions), 1)
+        self.assertNotIn(("character", newly_shared.pk), acquisitions[0])
+        self.assertFalse(PostReadReceipt.objects.filter(account=second, post=untouched).exists())
+
+    @skipUnlessDBFeature("has_select_for_update_nowait")
+    def test_handled_marker_serializes_with_native_unsubscribe_and_reenrollment(self):
+        from evennia.utils.create import create_account, create_object
+
+        from evennia_boards.models import SubscriptionPostHandling
+        from evennia_boards.subscriptions import unsubscribe
+        from evennia_links.notices import NoticeContext
+        from evennia_notices.models import NoticeEvent
+        from evennia_notices.services import set_preference
+
+        account = create_account("Marker unsubscribe race", "", "synthetic-board-lock-fixture")
+        reader = create_object("evennia.DefaultCharacter", key="Marker race reader", nohome=True)
+        author = create_object("evennia.DefaultCharacter", key="Marker race author", nohome=True)
+        account.characters.add(reader)
+        board = Board.objects.create(name="Marker race board")
+        old = Subscription.objects.create(account=account, board=board)
+        set_preference(NoticeContext(account, reader), "boards", "off")
+        with patch.object(notices, "post_committed"):
+            post = Post.create_post(board, author, "Consumed old generation", "")
+
+        marker_written = Event()
+        release_marker = Event()
+        unsubscribe_started = Event()
+        write_marker = notices.record_handled
+
+        def pause_after_marker(subscription, witness, reason):
+            result = write_marker(subscription, witness, reason)
+            marker_written.set()
+            if not release_marker.wait(timeout=10):
+                raise AssertionError("Native unsubscribe did not release the marker writer")
+            return result
+
+        def prepare():
+            try:
+                with connections["default"].cursor() as cursor:
+                    cursor.execute("SET lock_timeout = '10s'")
+                notices.prepare_account(account.pk)
+            finally:
+                connections.close_all()
+
+        def unsubscribe_and_resubscribe():
+            unsubscribe_started.set()
+            try:
+                with connections["default"].cursor() as cursor:
+                    cursor.execute("SET lock_timeout = '10s'")
+                removed = unsubscribe(account, board)
+                replacement = Subscription.objects.create(account=account, board=board)
+                return removed, replacement
+            finally:
+                connections.close_all()
+
+        with (
+            ThreadPoolExecutor(max_workers=2) as pool,
+            patch.object(notices, "record_handled", side_effect=pause_after_marker),
+        ):
+            writer = pool.submit(prepare)
+            self.assertTrue(marker_written.wait(timeout=10))
+            remover = pool.submit(unsubscribe_and_resubscribe)
+            self.assertTrue(unsubscribe_started.wait(timeout=10))
+            release_marker.set()
+            writer.result(timeout=15)
+            removed, replacement = remover.result(timeout=15)
+
+        self.assertTrue(removed)
+        self.assertFalse(Subscription.objects.filter(pk=old.pk).exists())
+        self.assertNotEqual(old.created_at, replacement.created_at)
+        self.assertFalse(SubscriptionPostHandling.objects.filter(subscription_id=old.pk).exists())
+        self.assertFalse(
+            SubscriptionPostHandling.objects.filter(
+                subscription=replacement, post_id=post.pk
+            ).exists()
+        )
+        set_preference(NoticeContext(account, reader), "boards", "summary")
+        notices.prepare_account(account.pk)
+        self.assertFalse(NoticeEvent.objects.filter(payload__post=post.pk).exists())
+
+    @skipUnlessDBFeature("has_select_for_update_nowait")
     def test_compound_edit_and_link_defers_contending_discovery(self):
         from evennia.utils.create import create_account, create_object
 
@@ -319,7 +699,6 @@ class BoardsRowLockTests(TransactionTestCase):
         with (
             patch.object(notices, "_route_witness", side_effect=reserve),
             ThreadPoolExecutor(max_workers=1) as pool,
-            self.assertLogs("evennia", level="WARNING") as logs,
         ):
             with topic_write(Post, author):
                 post.title = "Edited while linking"
@@ -327,11 +706,23 @@ class BoardsRowLockTests(TransactionTestCase):
                 discovery = pool.submit(discover)
                 self.assertTrue(account_locked.wait(timeout=10))
                 linking.set()
+                # Discovery must release its account lock even while this
+                # producer still holds the conflicting post row lock.
+                discovery.result(timeout=10)
+                subscription.refresh_from_db()
+                self.assertEqual(subscription.discovery_post_id, before)
+                self.assertFalse(
+                    DeliveryReceipt.objects.filter(
+                        recipient__account=account, source="boards"
+                    ).exists()
+                )
+                self.assertTrue(
+                    StandaloneNoticeClaim.objects.filter(account=account, status="pending").exists()
+                )
                 _, created = PlotBoardLink.create_link(plot, post, linked_by=author)
                 self.assertTrue(created)
             discovery.result(timeout=15)
 
-        self.assertTrue(any("could not obtain lock on row" in message for message in logs.output))
         subscription.refresh_from_db()
         self.assertEqual(subscription.discovery_post_id, before)
         receipts = DeliveryReceipt.objects.filter(recipient__account=account, source="boards")

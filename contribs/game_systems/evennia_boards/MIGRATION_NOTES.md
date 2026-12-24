@@ -4,6 +4,16 @@ This document records intentional divergences between `evennia_boards` and the
 source game installation it was extracted from. Games porting from the source
 should read this alongside CHANGELOG.md.
 
+## Board Inbox arbitration (0.6.6)
+
+`0006_subscriptionposthandling` adds exact post-identity markers to each
+subscription generation. The markers record that a linked Topics alert won, a
+Boards alert was already retained, or the post was read/hidden. They do not
+change board read marks or subscription notification timestamps. Marker cleanup
+waits until the old timestamp reader and every frozen standalone range have
+moved past the post. Deleting and recreating a subscription starts a new
+generation with no inherited markers.
+
 ## Read state (0.6.4) — in-game reading and one account read state (2026-12-17)
 
 `0004_read_state` renames `PostReadSuppression` to `PostReadReceipt` (the table
@@ -28,9 +38,11 @@ upgrade are lost; the retained Attribute holds the pre-upgrade marks) and
 renames the table back.
 
 The standalone login message and `board_unread_notified.unread_count` now count
-only posts that are new since the checkpoint and still unread. Login
-checkpoints, claims and Inbox state are untouched by reading. The golden schema
-snapshot was regenerated from the synthetic builder after this migration.
+only posts that are new since the checkpoint and still unread. Reading leaves
+login checkpoints and standalone claims alone. With Notices installed, the
+shared read transition resolves only covered Inbox activity for that account.
+The golden schema snapshot was regenerated from the synthetic builder after
+this migration.
 
 ## 0.6.0 — optional ignore presentation and unread receipts (2026-11-06)
 
