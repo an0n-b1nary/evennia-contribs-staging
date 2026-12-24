@@ -641,6 +641,40 @@ class TestWatchLifecycle(WatchTestCase):
         self.assertEqual(self.alerts(), [])
         self.assertEqual(self.W.attributes.get(watch.CONNECTION), watch.CONNECTED)
 
+    def online_before_upgrade(self):
+        """W is played but has no status, as when a reload loaded this release."""
+        first = self.connect(self.account2, self.W)
+        self.W.attributes.remove(watch.CONNECTION)
+        return first
+
+    def test_second_session_after_upgrade_starts_no_connection(self):
+        first = self.online_before_upgrade()
+        self.reset()
+        second = self.connect(self.account2, self.W)
+        self.assertEqual(self.W.sessions.count(), 2)
+        self.assertEqual(self.alerts(), [])
+        self.assertFalse(self.W.attributes.has(watch.CONNECTION))
+        self.drop(second)
+        self.drop(first)
+        self.assertEqual(self.alerts(), [])
+        self.connect(self.account2, self.W)
+        self.assertEqual(self.alerts(self.v), ["[Watch] Char2 has connected."])
+
+    def test_second_session_after_upgrade_keeps_an_armed_next(self):
+        first = self.online_before_upgrade()
+        self.watch(self.W, "/hide next")
+        self.reset()
+        second = self.connect(self.account2, self.W)
+        self.assertEqual(self.alerts(), [])
+        self.assertEqual(self.W.attributes.get(watch.NEXT), watch.ARMED)
+        self.assertFalse(self.W.attributes.has(watch.CONNECTION))
+        self.drop(second)
+        self.drop(first)
+        self.connect(self.account2, self.W)
+        self.assertEqual(self.alerts(), [])
+        self.assertEqual(self.W.attributes.get(watch.CONNECTION), watch.CONNECTED_HIDDEN)
+        self.assertFalse(self.W.attributes.has(watch.NEXT))
+
     def test_reload_in_a_new_process_keeps_connection_state(self):
         for hidden in (False, True):
             with self.subTest(hidden=hidden):

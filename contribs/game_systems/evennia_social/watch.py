@@ -291,9 +291,15 @@ def forget_stale_connection(character):
 
 
 def connection_started(character):
-    """After a puppet: start the connection and alert, once per connection."""
+    """After a puppet: start the connection and alert, once per connection.
+
+    Only the first puppet session starts one. Evennia adds the session before
+    this hook runs, so a first puppet sees exactly one. A later session never
+    starts a connection, even with no status recorded, as for a character that
+    was already online when this release was loaded by reload.
+    """
     try:
-        if not is_online(character) or character.attributes.has(CONNECTION):
+        if character.sessions.count() != 1 or character.attributes.has(CONNECTION):
             return
         if next_armed(character):
             character.attributes.add(CONNECTION, CONNECTED_HIDDEN)

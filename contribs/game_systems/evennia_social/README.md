@@ -325,21 +325,24 @@ ends a one-time hide in progress immediately. Changing hide settings never
 alerts anyone; a connection that becomes visible mid-way alerts normally when
 it ends.
 
-Lifecycle: `SocialCharacterMixin.at_post_puppet` starts a connection (a
-re-run while connected does nothing), and `at_pre_unpuppet` of the last
-session ends it, judged before Evennia stows the character. `at_pre_puppet`
-of a first session drops a status a crash left behind. Reload re-attaches
-puppets without hooks, so nothing fires. At shutdown, Evennia marks every
-account disconnected before unpuppeting, and Social ends those connections
-silently. Hosts that override `at_pre_puppet`, `at_post_puppet` or
-`at_pre_unpuppet` must call `super()`. A host that unpuppets characters of an
-account that isn't marked connected (`is_connected` False) gets no disconnect
-alert for them. A host `at_post_puppet` that bypasses the chain, like
-evennia-npcs' NPCs, starts no watch connection and sends no alerts. In
-`MULTISESSION_MODE` 0 or 2, Evennia's takeover of a character from another
-session is a real disconnect followed by a connect. Switching a character's
-last session to another character, or to an NPC, likewise ends the connection,
-and with it any one-time hide.
+Lifecycle: `SocialCharacterMixin.at_post_puppet` of the first session starts a
+connection (a later session, or a re-run while connected, does nothing), and
+`at_pre_unpuppet` of the last session ends it, judged before Evennia stows the
+character. `at_pre_puppet` of a first session drops a status a crash left
+behind. Reload re-attaches puppets without hooks, so nothing fires. A
+character already online when this release is loaded by reload has no
+connection recorded: its extra sessions start none, an armed `next` waits for
+its next connection, and its first disconnect sends no alert. At shutdown,
+Evennia marks every account disconnected before unpuppeting, and Social ends
+those connections silently. Hosts that override `at_pre_puppet`,
+`at_post_puppet` or `at_pre_unpuppet` must call `super()`. A host that
+unpuppets characters of an account that isn't marked connected (`is_connected`
+False) gets no disconnect alert for them. A host `at_post_puppet` that
+bypasses the chain, like evennia-npcs' NPCs, starts no watch connection and
+sends no alerts. In `MULTISESSION_MODE` 0 or 2, Evennia's takeover of a
+character from another session is a real disconnect followed by a connect.
+Switching a character's last session to another character, or to an NPC,
+likewise ends the connection, and with it any one-time hide.
 
 In account communication mode, `who`'s account table and watch alert times
 together can link a character to its account. Players opt out with
