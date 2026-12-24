@@ -327,10 +327,12 @@ IC_ENTRY_SLUG = "plaza"
 # --- Terrain ---------------------------------------------------------------
 # Five keys, and the split between them is the point. Four have sprites in
 # settings.MAPS_TERRAIN_TILESET; "scrub" deliberately does not, so one tile on
-# the grid renders as the plain fallback swatch beside real sprites and the
-# difference is visible at a glance. All five are in MAPS_TERRAIN_PRECEDENCE -
-# a tag missing from *that* list resolves to no terrain at all (terrain.py),
-# which is a different demo, and the Warren covers it by having no tags.
+# the grid is drawn in its plain colour beside real sprites and the difference
+# is visible at a glance. All five are in MAPS_TERRAIN_PRECEDENCE - a tag
+# missing from *that* list resolves to no terrain at all (terrain.py), which is
+# a different demo, and the Warren covers it by having no tags. All but "urban"
+# are in MAPS_TERRAIN_BLEND: Harbor Steps and the Causeway meet along a drawn
+# edge, and the town's cells stay crisp squares.
 
 TERRAIN_WATER = "water"
 TERRAIN_FOREST = "forest"
@@ -404,7 +406,8 @@ IC_ROOMS = (
         slug="causeway",
         name="The Causeway",
         desc="[Placeholder] Setting prose. A raised path east from the Harbor Steps, half wild.",
-        # The terrain with no sprite. Renders as the fallback swatch.
+        # The terrain with no sprite. Drawn in its colour, and blends into
+        # the water of Harbor Steps.
         terrain=frozenset({TERRAIN_SCRUB}),
     ),
     # --- The undercroft: four rooms, one elevation down --------------------

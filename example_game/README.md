@@ -631,9 +631,9 @@ things wrong with maps. Four things are wrong with this one on purpose, and
   map, and it is what `+map/check`'s unmapped-neighbour lint is for.
 - **The Warren has no terrain**, which is the other thing `+map/check` lints.
   The Causeway has a terrain (`scrub`) with no sprite in
-  `MAPS_TERRAIN_TILESET`, so it draws the plain fallback swatch beside real
-  sprites. Those two absences look identical on a rendered grid unless you know
-  to tell them apart, so the tests assert them apart.
+  `MAPS_TERRAIN_TILESET`, so it is drawn in its `MAPS_TERRAINS` colour beside
+  real sprites. The Warren has neither, so it is a plain grey square. The tests
+  assert the two apart.
 - **The Undercity region is archived**, and the undercroft rooms' *flagged*
   primary membership is in it. `RegionMembership.primary_for()` still answers
   "the Undercity"; the map's overlay deliberately diverges, skips archived
@@ -677,14 +677,21 @@ number still reads zero on an untouched sandbox.
 
 `web/static/sandbox/terrain/` holds four 32×32 flat-colour PNGs, ~100 bytes
 each, named by `MAPS_TERRAIN_TILESET` in `server/conf/settings.py`. **They are
-placeholders, not art** — they exist so the map has something to draw that is
-visibly *not* the fallback swatch, which is the only way to demonstrate the
-tileset does anything. Replace them with real tile art of the same dimensions
-and nothing else changes. Deleting the setting entirely is also supported: the
-map then draws every tile as a fallback swatch.
+placeholders, not art** — they exist so the map has something to draw besides
+plain terrain colours, which is the only way to demonstrate the tileset does
+anything. Replace them with real tile art of the same dimensions and nothing
+else changes. Deleting the setting entirely is also supported: the map then
+fills every terrain with its `MAPS_TERRAINS` colour.
 
-There is deliberately no `scrub.png`, so one tile on the grid always renders
-the fallback. Adding one would remove that demonstration.
+There is deliberately no `scrub.png`, so the Causeway is always drawn in its
+colour, a light sand kept well apart from all four sprites (an RGB distance of at
+least 48, which a test checks). Adding one would remove that demonstration.
+
+`MAPS_TERRAIN_BLEND` lists `water`, `scrub`, `hills` and `forest`, lowest first,
+so those terrains meet along a drawn edge: see the shore between Harbor Steps and
+the Causeway. `urban` is left out, so the town keeps crisp square edges and its
+neighbours don't spill onto it. Empty the list to see the map with every cell
+square.
 
 ### Structured staff requests
 
@@ -1493,7 +1500,8 @@ Three mechanisms, for three different needs:
     building previews. `/map/<pk>/` for the overworld draws eight tiles as an
     SVG plus grid (nine rooms, less the staff-only Warren), with the Archive
     north of the Plaza, sprites from the four terrain swatches on seven of them
-    and the plain fallback swatch on the Causeway. The whole OOC wing is deliberately absent, and doubly so:
+    and the plain sand colour on the Causeway, which meets the water of Harbor
+    Steps along a drawn edge. The whole OOC wing is deliberately absent, and doubly so:
     its exits carry no direction aliases, and
     `MAPS_UNMAPPABLE_ROOM_TYPES = ("ooc",)` stops the auto-placer mapping those
     rooms even if somebody digs a real direction into one. `/map/<pk>/live/`
