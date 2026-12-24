@@ -32,6 +32,7 @@ from evennia_boards.presentation import (
     read_marks,
     unread_posts,
 )
+from evennia_boards.services import BoardError, create_board, update_board
 from evennia_boards.test_notice_adapter import SOURCE
 
 
@@ -233,6 +234,29 @@ class BoardsWriterTests(TransactionTestCase):
         )
         self.assertEqual(read_marks(self.account), {self.board.pk: 9})
         self.assertEqual(BoardReadMark.objects.count(), 1)
+
+    def test_concurrent_creates_differing_only_by_case_leave_one_board(self):
+        def create(name):
+            try:
+                return create_board(name).name
+            except BoardError as error:
+                return str(error)
+
+        results = self.run_together(lambda: create("News"), lambda: create("news"))
+        (name,) = Board.objects.filter(name__iexact="news").values_list("name", flat=True)
+        self.assertCountEqual(results, [name, f"There's already a board called {name}."])
+
+    def test_concurrent_moves_leave_numbers_without_ties_or_gaps(self):
+        first, second, third = [create_board(name) for name in ("First", "Second", "Third")]
+        self.run_together(
+            lambda: update_board(first, {"position": 4}),
+            lambda: update_board(third, {"position": 1}),
+            lambda: update_board(second, {"name": "Renamed"}),
+        )
+        rows = list(Board.objects.values_list("name", "order"))
+        self.assertEqual(
+            rows, [("Third", 1), ("Concurrent Boards", 2), ("Renamed", 3), ("First", 4)]
+        )
 
     def test_concurrent_open_and_hide_receipts_end_ignored(self):
         for _ in range(3):
@@ -731,3 +755,34 @@ class BoardsRowLockTests(TransactionTestCase):
         subscription.refresh_from_db()
         self.assertEqual(subscription.discovery_post_id, post.pk)
         self.assertEqual(receipts.count(), 1)
+
+    @skipUnlessDBFeature("has_select_for_update_nowait")
+    def test_move_waits_for_an_open_post_on_another_board(self):
+        from evennia_notices.models import TopicIngress
+
+        TopicIngress.objects.get_or_create(pk=1)
+        first, _, third = [create_board(name) for name in ("First", "Second", "Third")]
+        moving = Event()
+
+        def move():
+            try:
+                with connections["default"].cursor() as cursor:
+                    cursor.execute("SET lock_timeout = '10s'")
+                moving.set()
+                return update_board(third, {"position": 1})
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with transaction.atomic():
+                Post.create_post(first, None, "Open post", "Body")
+                result = pool.submit(move)
+                self.assertTrue(moving.wait(timeout=10))
+                with self.assertRaises(TimeoutError):
+                    result.result(timeout=0.5)
+            self.assertEqual(result.result(timeout=15).changed, ("position",))
+        self.assertEqual(
+            list(Board.objects.values_list("name", "order")),
+            [("Third", 1), ("First", 2), ("Second", 3)],
+        )
+        self.assertEqual(Post.objects.get().board_id, first.pk)

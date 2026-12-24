@@ -9,6 +9,32 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-24
+
+- Staff can create and change boards in game: `+bb/create <name>=<description>`,
+  and `+bb/name`, `/desc`, `/type`, `/order` and `/readonly` with
+  `<board>=<value>`. They use `BOARDS_STAFF_LOCK` and need no character.
+- The website has New board on the boards page and Edit board on each board's
+  page, for web staff (`evennia_boards:board-create` and `board-edit`).
+- Changing a board's type also affects its posts from the past 7 days, because
+  the XP batch reads the type when it runs. When there are any, `+bb/type` and
+  the website show how many and ask you to confirm.
+- Board names are now unique without regard to case, and can't be only digits or
+  contain `/`, `=`, `|` or unprintable characters. Boards that already have such
+  a name keep it until they're renamed.
+- `Board.order` is now stored as the board's number in `+bb`, 1 to N, after any
+  change. Boards that shared an order keep the numbers they showed.
+- The Django admin saves boards the same way. It shows the number in `+bb`
+  instead of the raw order, and sets the type only when adding a board.
+- For integrators: new `evennia_boards.services`. Create boards in code with
+  `create_board` rather than `Board.objects.create`.
+- The abbreviations `+bb/n`, `/c`, `/r` and `/re` are now ambiguous and refused.
+  Use `/new`, `/catchup` and `/reply`, or longer abbreviations.
+- Fix: a post or reply saved after its board became read-only was still posted.
+  It is now refused and the text is sent back to its writer.
+- Fix: `+bb ²` and `+bb <board>/²` raised an error.
+- Fix: the API lists boards that share an order in `+bb` order.
+
 ## [0.6.6] - 2026-12-18
 
 - Resolve each covered Board Inbox alert when its post is read or hidden, while

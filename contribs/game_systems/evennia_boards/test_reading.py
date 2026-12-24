@@ -652,9 +652,14 @@ class TestSwitchSyntax(ReadingFixture, EvenniaCommandTest):
     def test_unique_prefixes_resolve(self):
         self.subscribe()
         self.posts(2)
-        self.assertIn("Post #1 — P1", self.call(CmdBoard(), "/n"))
+        self.assertIn("Post #1 — P1", self.call(CmdBoard(), "/ne"))
         self.call(CmdBoard(), "/catch General", "Marked General read.")
         self.assertEqual(read_marks(self.account), {self.general.pk: 2})
+
+    def test_prefixes_shared_with_the_board_switches_are_refused(self):
+        for switch in ("n", "c", "r", "re"):
+            with self.subTest(switch=switch):
+                self.call(CmdBoard(), f"/{switch} General", "Unknown or ambiguous switch.")
 
 
 @override_settings(ROOT_URLCONF=__name__)

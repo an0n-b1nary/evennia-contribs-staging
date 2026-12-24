@@ -21,10 +21,11 @@ Notices; the existing `+bb/unsubscribe` command is still available.
 | `BoardReadMark`, `PostReadReceipt` models | One account-wide read state for game and website |
 | `PostVersion(AbstractVersion)` | Append-only edit history |
 | `PostCalendarLink` | Optional soft-ref bridge to calendar events |
-| `CmdBoard` (`+bb` / `+board`) | Full in-game BBS command, with unread counts, `+bb/new` and `+bb/catchup` |
+| `CmdBoard` (`+bb` / `+board`) | Full in-game BBS command, with unread counts, `+bb/new` and `+bb/catchup`, and staff switches to create and change boards |
+| `services.py` | Create, edit and reorder boards; used by the command, the website and the admin |
 | Login listener | Auto-notifies subscribed accounts of unread posts on login |
 | `post_created`, `board_unread_notified` signals | Hookable events |
-| Website surface (`[web]`) | 7 views (board list, board, post, mark read, new post, reply, edit), accessible forms, Bootstrap 4 templates |
+| Website surface (`[web]`) | 9 views (board list, board, new board, edit board, post, mark read, new post, reply, edit post), accessible forms, Bootstrap 4 templates |
 | DRF API (`[web]`) | Read-only `BoardViewSet` + `PostViewSet` with cursor pagination |
 | `integrations/xp.py` (`[xp]`) | Cutscene XP collector + anti-gaming sweep |
 
@@ -98,12 +99,43 @@ class CharacterCmdSet(CmdSet):
 
 Account-level read and subscription commands also work from AccountCmdSet.
 
-### 4. Create your first board (Django admin)
+### 4. Create your first board
 
-Boards are created in the Django admin, under **Boards**. Give each a name,
-an optional description, a type (`ooc`, or `ic` for in-character posts) and a
-display order; tick **Is read only** for a board only staff may post to. There
-is no in-game command for creating boards.
+In game, as staff (`BOARDS_STAFF_LOCK`), with or without a character:
+
+```
++bb/create General=Talk about anything
+```
+
+That makes an OOC board at the end of the list. Change it with:
+
+| Command | Does |
+|---|---|
+| `+bb/name <board>=<name>` | Renames a board |
+| `+bb/desc <board>=<description>` | Changes the description, or clears it when left empty |
+| `+bb/type <board>=<ic or ooc>` | Changes the type; see below |
+| `+bb/order <board>=<position>` | Moves the board to that number in `+bb` and renumbers the others |
+| `+bb/readonly <board>=<on or off>` | Sets whether only staff can post |
+
+With the web UI, **New board** on `/boards/` and **Edit board** on a board's
+page do the same, for anyone your web staff policy (`evennia_links.is_staff_user`)
+accepts. The Django admin works too, except that it sets the type only when
+adding a board.
+
+Names are unique without regard to case. A name can't be only digits or contain
+`/`, `=`, `|` or unprintable characters, because `+bb` couldn't look it up.
+
+Changing a board's type also affects its recent posts, because the weekly XP
+batch reads the type when it runs. If the board has posts from the past 7 days,
+the change first shows how many and asks you to confirm it.
+
+To create boards from code, such as a game's setup script, use the same service:
+
+```python
+from evennia_boards.services import create_board
+
+create_board("Cutscenes", "In-character writing", board_type="ic")
+```
 
 ### 5. Optional: web UI
 
@@ -121,7 +153,8 @@ urlpatterns = [
 
 The routes are `/boards/` (board list), `/boards/<board>/` (a board's posts),
 `/boards/<board>/posts/<post>/` (one post), `/boards/<board>/mark-read/` (POST
-only), and the new post, reply and edit forms.
+only), the new post, reply and edit forms, and staff's `/boards/new/` and
+`/boards/<board>/edit/`.
 
 ---
 
