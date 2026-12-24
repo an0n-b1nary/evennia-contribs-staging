@@ -15,6 +15,7 @@ from django.contrib.messages import get_messages
 from django.contrib.messages.storage.fallback import FallbackStorage
 from django.core import signing
 from django.core.exceptions import PermissionDenied
+from django.db import IntegrityError
 from django.http import Http404
 from django.test import RequestFactory, override_settings
 from django.urls import resolve, reverse
@@ -155,6 +156,27 @@ class TestBoardNames(BoardFixture, EvenniaTest):
             self.refused(
                 "already a board called News", "name", update_board, other, {"name": "News"}
             )
+
+    def test_other_database_refusals_are_not_called_duplicates(self):
+        board = self.board("News")
+        for operation, args, kwargs in (
+            (update_board, (board, {"is_read_only": None}), {}),
+            (update_board, (board, {"name": "New", "is_read_only": None}), {}),
+            (create_board, ("Other",), {"is_read_only": None}),
+        ):
+            with self.subTest(args=args), self.assertRaises(IntegrityError):
+                operation(*args, **kwargs)
+        self.assertEqual(list(Board.objects.values_list("name", flat=True)), ["News"])
+
+    def test_unknown_values_are_an_error(self):
+        board = self.board("General", 1)
+        for operation in (update_board, services.validate):
+            with (
+                self.subTest(operation=operation.__name__),
+                self.assertRaisesMessage(TypeError, "Not a board value: order."),
+            ):
+                operation(board, {"order": 1, "name": "New"})
+        self.assertEqual(Board.objects.get().name, "General")
 
     def test_spaces_collapse_and_a_board_can_change_its_own_case(self):
         board = create_board("  Town   Crier ")
@@ -362,6 +384,10 @@ class TestTypeChange(BoardFixture, EvenniaTest):
         self.refused(text, "board_type", self.change, board=quiet, token=token)
         self.refused(text, "board_type", self.change, account=self.account2, token=token)
         self.assertEqual((self.saved_type(), self.saved_type(quiet)), (OOC, OOC))
+        # A token to IC doesn't confirm a change to OOC on the same board.
+        Board.objects.filter(pk=self.general.pk).update(board_type=IC)
+        self.refused(text, "board_type", self.change, OOC, token=token)
+        self.assertEqual(self.saved_type(), IC)
         Board.objects.filter(pk=quiet.pk).update(board_type=IC)
         self.refused(text, "board_type", self.change, OOC, board=quiet, token=token)
         self.assertEqual(self.saved_type(quiet), IC)
@@ -508,16 +534,28 @@ class TestBoardCommands(BoardFixture, EvenniaCommandTest):
         self.bb(self.confirm_line(again), "Town News is now an IC board.")
         self.bb(self.confirm_line(again), "Town News is already an IC board.")
 
+    def test_another_staff_account_cannot_confirm_a_type_change(self):
+        board = self.board("General", 1)
+        self.post(board)
+        line = self.confirm_line(self.bb("/type General=ic"))
+        self.account2.permissions.add("Builder")
+        self.bb(line, "That token is for a different change.", caller=self.account2)
+        board.refresh_from_db()
+        self.assertEqual(board.board_type, OOC)
+
     def test_empty_list_tells_staff_how_to_add_a_board(self):
         text = "No bulletin boards configured."
         self.assertEqual(self.bb(""), f"{text} Add one with +bb/create <name>=<description>.")
         self.unstaff()
         self.assertEqual(self.bb(""), text)
 
-    def test_digits_that_are_not_decimals_are_not_numbers(self):
+    def test_digits_python_cannot_convert_are_not_numbers(self):
         self.board("General", 1)
-        self.bb("²", "No board named '²'.")
-        self.bb("General/²", "Post number must be an integer.")
+        for digits in ("²", "9" * 4400):
+            with self.subTest(length=len(digits)):
+                self.bb(digits, f"No board named '{digits}'.")
+                self.bb(f"General/{digits}", "Post number must be an integer.")
+                self.bb(f"/order General={digits}", "Choose a position from 1 to 1.")
 
     def test_names_differing_only_by_case_point_to_the_number(self):
         self.board("News", 1)
@@ -722,6 +760,17 @@ class TestBoardManagePages(BoardFixture, EvenniaTest):
         self.assertEqual(self.submit(path, html).messages, ["Saved Tales."])
         board.refresh_from_db()
         self.assertEqual((board.name, board.board_type), ("Tales", IC))
+
+    def test_another_staff_account_cannot_confirm_a_type_change(self):
+        board = self.board("General", 1)
+        self.post(board)
+        path = self.edit_url(board)
+        html = self.submit(path, board_type="ic").content.decode()
+        self.player.permissions.add("Builder")
+        response = self.submit(path, html, user=self.player)
+        self.assertIn("That token is for a different change.", response.content.decode())
+        board.refresh_from_db()
+        self.assertEqual(board.board_type, OOC)
 
     def test_a_bad_token_previews_again_and_setting_the_type_back_ignores_it(self):
         board = self.board("General", 1)

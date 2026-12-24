@@ -22,6 +22,8 @@ NAME_BLANK = "Give the board a name."
 NAME_LENGTH = Board._meta.get_field("name").max_length
 NAME_TOO_LONG = f"Board names can be up to {NAME_LENGTH} characters."
 
+_VALUES = {"name", "description", "board_type", "is_read_only", "position"}
+
 _TOKEN_SALT = "boards-type-change-v1"
 _TOKEN_SECONDS = 900
 
@@ -102,6 +104,7 @@ def validate(board, values, *, using=None):
 
     Raises:
         BoardError: if a value is refused or the board is gone.
+        TypeError: if *values* has any other name in it.
     """
     using = using or router.db_for_write(Board)
     with transaction.atomic(using=using):
@@ -131,6 +134,7 @@ def create_board(
         "is_read_only": is_read_only,
         "position": position,
     }
+    changes = {}
     try:
         with transaction.atomic(using=using):
             boards = _lock_boards(using)
@@ -140,8 +144,9 @@ def create_board(
             boards.insert(position - 1, board)
             _renumber(boards, board, using)
             board.save(using=using, force_insert=True)
-    except IntegrityError as exc:
-        raise _duplicate(name) from exc
+    except IntegrityError:
+        _refuse_taken(changes.get("name"), None, using)
+        raise
     return board
 
 
@@ -165,8 +170,10 @@ def update_board(board, values, *, account_id=None, token="", using=None):
         TypeChangeUnconfirmed: if the type change affects recent posts and
             isn't confirmed.
         BoardError: if a value is refused or the board is gone.
+        TypeError: if *values* has any other name in it.
     """
     using = using or router.db_for_write(Board, instance=board)
+    changes = {}
     try:
         with transaction.atomic(using=using):
             boards = _lock_boards(using)
@@ -188,8 +195,10 @@ def update_board(board, values, *, account_id=None, token="", using=None):
                 setattr(current, field, value)
             # After the others: a rename takes a stronger row lock.
             current.save(using=using, update_fields=[*changes, "order"])
-    except IntegrityError as exc:
-        raise _duplicate(values.get("name", board.name)) from exc
+    except IntegrityError:
+        if "name" in changes:
+            _refuse_taken(changes["name"], board.pk, using)
+        raise
     return BoardChange(current, changed)
 
 
@@ -231,6 +240,9 @@ def _current(boards, board):
 
 def _changes(boards, current, values):
     """Return the normalized values that differ from *current*, or all for a new board."""
+    unknown = values.keys() - _VALUES
+    if unknown:
+        raise TypeError(f"Not a board value: {', '.join(sorted(unknown))}.")
     changes = {}
     if "name" in values or current is None:
         given = values.get("name", "")
@@ -291,6 +303,17 @@ def _check_name(name, others):
         )
     # In Python: SQLite only folds the case of ASCII letters.
     taken = next((row for row in others if row.name.casefold() == name.casefold()), None)
+    if taken:
+        raise _duplicate(taken.name)
+
+
+def _refuse_taken(name, board_id, using):
+    """Refuse *name* if the database has it on another board.
+
+    For a save the database refused, which ``_check_name`` can miss when two
+    first boards are created at once. Any other cause isn't about the name.
+    """
+    taken = Board.objects.using(using).filter(name=name).exclude(pk=board_id).first()
     if taken:
         raise _duplicate(taken.name)
 

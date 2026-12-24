@@ -32,7 +32,8 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Use `/new`, `/catchup` and `/reply`, or longer abbreviations.
 - Fix: a post or reply saved after its board became read-only was still posted.
   It is now refused and the text is sent back to its writer.
-- Fix: `+bb ²` and `+bb <board>/²` raised an error.
+- Fix: `+bb ²`, `+bb <board>/²` and numbers thousands of digits long raised an
+  error.
 - Fix: the API lists boards that share an order in `+bb` order.
 
 ## [0.6.6] - 2026-12-18

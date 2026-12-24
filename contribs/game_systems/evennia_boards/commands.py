@@ -54,6 +54,18 @@ def is_staff(character):
 # ---------------------------------------------------------------------------
 
 
+def _whole_number(text):
+    """Return a typed whole number, or None if it isn't one.
+
+    ``isdigit`` accepts characters like ``²`` that ``int`` refuses, and
+    ``int`` refuses numbers thousands of digits long.
+    """
+    try:
+        return int(text) if text.isdecimal() else None
+    except ValueError:
+        return None
+
+
 def _lookup_board(arg):
     """Resolve a board by 1-indexed position or case-insensitive name.
 
@@ -64,8 +76,9 @@ def _lookup_board(arg):
     from evennia_boards.models import Board
 
     arg = arg.strip()
-    if arg.isdecimal():
-        idx = int(arg) - 1
+    position = _whole_number(arg)
+    if position is not None:
+        idx = position - 1
         boards = list(Board.objects.all())
         if 0 <= idx < len(boards):
             return boards[idx], None
@@ -87,12 +100,12 @@ def _lookup_post(board, arg):
     """
     from evennia_boards.models import Post
 
-    if not arg.isdecimal():
+    post_num = _whole_number(arg)
+    if post_num is None:
         return (
             None,
             f"Post number must be an integer. Usage: |w+bb {board.name}/<number>|n",
         )
-    post_num = int(arg)
     try:
         return Post.objects.get(board=board, post_number=post_num), None
     except Post.DoesNotExist:
@@ -949,7 +962,7 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
     def _order(self):
         board = self._board_to_manage("order <board>=<position>")
         # The service refuses 0 and names the positions there are.
-        position = int(self.rhs) if board and self.rhs.isdecimal() else 0
+        position = _whole_number(self.rhs or "") or 0
         change = board and self._update(board, "position", position)
         if change:
             now = "now" if change.changed else "already"
