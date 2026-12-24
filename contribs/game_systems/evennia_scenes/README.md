@@ -159,6 +159,35 @@ character's IC entries. Entries don't record whether they counted as activity,
 so emits logged with `capture_room_event`/`counts_as_activity=False` before
 0.8.9 count toward their author's poses.
 
+### Uninvites and invite-checked seats (0.8.10)
+
+`SceneParticipant.objects.revoke(scene, character)` withdraws an invite, or a
+seat taken without one, by demoting the row to observer in one guarded save
+(`is_invited` and `role` together, through `Model.save`, so the Topics guard
+sees it). Pose count, join time, activity and the log are kept, and
+`runner_notified_at` is stamped if it was empty. It returns the row, with a
+transient `had_invite`, or None when there is nothing to withdraw (no row, an
+observer without an invite, the creator or scene staff); repeating it writes
+nothing. `+scene/uninvite` is its command.
+
+`Scene.has_standing_seat(character, seated=)` is the part of `has_seat` that
+needs no invite: vouched, public, creator or staff. A seat that rests on an
+invite is taken only while the invite holds: `seat(..., by_invite=True)`
+re-checks `is_invited` in the flip and creates a missing row as an observer;
+`arrive()` and `+scene/join` use it. `SceneParticipant.objects.seat_for_action()`
+is the seat decision for an IC action (`create_entry` calls it). It enters the
+Topics producer unit, takes the writer and decides on the locked row.
+
+A participant row without an invite in a pose-private or view-private scene
+(a privacy change that skipped the switch's invites, a row kept by migration
+0004, or an admin edit) is invited by that character's next IC action, which
+counts as seated; in a view-private scene that also lets them read it.
+`+scene/uninvite` can remove such a row first. Only an IC action repairs a
+leftover row. Until then, `+scene/join` refuses it and the arrival line says
+you're observing. A revoked or leftover row gets a seat back otherwise only
+through a standing seat: the scene turning public, or a vouched `seated=True`
+portrayal by the NPC contrib.
+
 ### Why no bridges ship in this contrib
 
 `evennia_scenes` deliberately owns zero cross-domain foreign keys. If you
@@ -203,7 +232,7 @@ dependency is added.
 | Tier | Web visibility | Who gets a seat |
 |---|---|---|
 | `public` | Everyone | Anyone in the room who poses or uses `+scene/join` |
-| `pose-private` | Everyone | Invited characters (`+scene/invite`), the creator and staff |
+| `pose-private` | Everyone | Invited characters (`+scene/invite`, withdrawn with `+scene/uninvite`), the creator and staff |
 | `view-private` | Invited characters, the scene's creator and staff | Invited characters, the creator and staff |
 
 Private tiers are soft: an uninvited character's poses still show in the room
@@ -211,6 +240,8 @@ and are logged, but they stay an observer (no seat, no pose count, the scene
 doesn't start), are warned each time and the creator is told once. Switching a
 running scene to a private tier invites the scene's participants (including
 any who used `+scene/leave`); the creator needs no invite. An unknown tier counts as invite-only.
+`+scene/uninvite <character>` makes someone an observer again: their poses stay
+in the log, and in a view-private scene they can no longer read it.
 
 `public` and `pose-private` scenes are readable while running and after closing.
 `/scenes/` stays a finished-scene archive; `/scenes/live/` lists public scenes
@@ -283,6 +314,7 @@ as a database PK.
 | `/desc` | Edit the scene description (EvEditor) |
 | `/privacy <public\|pose-private\|view-private>` | Set scene privacy tier |
 | `/invite <character>` | Invite a character (gives them a seat) |
+| `/uninvite <character>` | Withdraw an invite, or a seat taken without one (creator or staff) |
 | `/join` | Take a seat in the active scene |
 | `/leave` | Leave the active scene |
 | `/info [<scene_number>]` | View detailed scene info |

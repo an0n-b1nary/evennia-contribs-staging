@@ -97,8 +97,8 @@ never as a direct FK.
 The source `world.scenes` had a separate publish command/field to make scenes
 visible on the web. `evennia_scenes` removes this: closed PUBLIC and
 POSE_PRIVATE scenes appear in the web log automatically. STAFF can still hide
-a scene by setting it to VIEW_PRIVATE before closing. The `+scene/publish`
-switch redirects users to the privacy model with an explanatory message.
+a scene by setting it to VIEW_PRIVATE before closing. There is no
+`+scene/publish` switch; it is refused like any unknown switch.
 
 ### `register_room_entry` cannot be auto-wired
 

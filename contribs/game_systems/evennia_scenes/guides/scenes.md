@@ -30,11 +30,11 @@ A scene observer isn't listed as a participant, and their poses don't count towa
 | **Pose-private** | Anyone | Invited characters, the scene's creator and staff |
 | **View-private** | Only invited characters, the scene's creator and staff | Invited characters, the scene's creator and staff |
 
-`+scene/privacy` sets it, and `+scene/invite <character>` invites someone, which gives them a seat.
+`+scene/privacy` sets it, and `+scene/invite <character>` invites someone, which gives them a seat. `+scene/uninvite <character>` takes the invite back. They become an observer again; their earlier poses stay in the log, and in a view-private scene they can no longer read it. `/uninvite` works on the scene running in your room. To withdraw an invite to a paused scene, resume it in its room, uninvite, then close it.
 
 In a private scene, anyone else's poses still show in the room and go into the log, but they stay an observer. They're told the scene is invite-only when they arrive and each time they pose, and the scene's creator is told once that they're posing without an invite.
 
-Switching a running scene to pose-private or view-private invites its participants (including any who used `+scene/leave`). Observers stay observers. Participant lists and counts, in the game and on the website, show participants only.
+Switching a running scene to pose-private or view-private invites its participants (including any who used `+scene/leave`). Observers stay observers. Someone listed as a participant who wasn't invited gets an invite the next time they pose. Making a scene public again gives a seat to everyone who poses, and switching back to private invites them. Participant lists and counts, in the game and on the website, show participants only.
 
 Public and pose-private scenes appear on the website while they're running, so people can follow along, and stay there afterwards. There's no separate step to publish a log.
 
