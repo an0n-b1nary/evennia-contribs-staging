@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-24
+
+- Fence NPC Place seats and full-puppet handoffs with a persisted control generation and exact session receipt. NPCs can join/leave Places and use table talk through the normal attributed command path.
+- Reconcile pending and committed full-puppet bindings after Portal session restoration.
+
 ## [0.3.2] - 2026-12-23
 
 - NPC poses take a scene seat: the scene capture listener tells Scenes the pose passed the NPC access check (`seated=True`), so an invited controller's NPC is a participant and gets no invite-only warning. The `scenes` extra requires evennia-scenes 0.8.9.
