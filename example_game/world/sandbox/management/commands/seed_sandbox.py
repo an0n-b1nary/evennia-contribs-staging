@@ -260,7 +260,16 @@ class Command(BaseCommand):
 
         from evennia_boards.models import Board
 
-        boards = Board.objects.filter(name__in=BOARD_NAMES)
+        # Board names are unique whatever their case, so a seeded board renamed
+        # only by case would block the rebuild.
+        names = {name.casefold() for name in BOARD_NAMES}
+        boards = Board.objects.filter(
+            pk__in=[
+                pk
+                for pk, name in Board.objects.values_list("pk", "name")
+                if name.casefold() in names
+            ]
+        )
         counts["boards"] = boards.count()
         if not dry_run:
             boards.delete()  # cascades to Post/PostVersion
