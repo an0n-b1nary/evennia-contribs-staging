@@ -148,3 +148,65 @@ class TestSceneParticipationSeams(EvenniaTest):
         self.assertEqual((row.role, row.pose_count, scene.status), ("observer", 0, "open"))
         self.assertEqual(len([t for t in _texts(actor_inbox) if WARNING in t]), 2)
         self.assertEqual(len([t for t in _texts(runner_inbox) if NOTICE in t]), 1)
+
+    def scene_cmd(self, caller, args):
+        """Run ``+scene<args>`` as *caller* through the real command class."""
+        from evennia_scenes.commands import CmdScene
+
+        cmd = CmdScene()
+        cmd.caller = caller
+        cmd.cmdstring = cmd.cmdname = "+scene"
+        cmd.args = args
+        cmd.raw_string = f"+scene{args}"
+        cmd.parse()
+        cmd.func()
+
+    def online_runner(self):
+        runner = create.create_object(Character, key="Runner", location=self.room1)
+        runner.account = self.account
+        self.account.puppet_object(self.session, runner)
+        self.assertEqual(runner.sessions.count(), 1)
+        runner.location = self.room1
+        return runner
+
+    def test_uninvited_character_reenters_as_an_observer(self):
+        runner = self.online_runner()
+        scene = self.open_scene(runner, privacy="pose_private")
+        self.arrive()
+        self.scene_cmd(runner, "/invite Char2")
+        self.char2.record_pose("pours a drink.")
+        self.assertEqual(self.row(scene).role, "participant")
+        self.scene_cmd(runner, "/uninvite Char2")
+        row = self.row(scene)
+        self.assertEqual((row.role, row.is_invited, row.pose_count), ("observer", False, 1))
+
+        actor_inbox = self.inbox(self.char2)
+        runner_inbox = self.inbox(runner)
+        self.char2.move_to(self.room2, quiet=True)
+        self.arrive()
+        self.assertEqual(len([t for t in _texts(actor_inbox) if ARRIVAL in t]), 1)
+        with mock.patch("world.sandbox.glue._logger") as glue_logger:
+            self.char2.record_pose("tries the door again.")
+        glue_logger.exception.assert_not_called()
+        row = self.row(scene)
+        self.assertEqual((row.role, row.is_invited, row.pose_count), ("observer", False, 1))
+        self.assertEqual(len([t for t in _texts(actor_inbox) if WARNING in t]), 1)
+        self.assertEqual([t for t in _texts(runner_inbox) if NOTICE in t], [])
+
+    def test_leftover_participant_is_invited_by_its_next_pose(self):
+        runner = self.online_runner()
+        scene = self.open_scene(runner)
+        self.arrive()
+        self.char2.record_pose("pours a drink.")
+        # A privacy change that skipped the switch's invites leaves a
+        # participant without an invite.
+        self.Scene.objects.filter(pk=scene.pk).update(privacy="pose_private")
+        actor_inbox = self.inbox(self.char2)
+        runner_inbox = self.inbox(runner)
+        with mock.patch("world.sandbox.glue._logger") as glue_logger:
+            self.char2.record_pose("pours another.")
+        glue_logger.exception.assert_not_called()
+        row = self.row(scene)
+        self.assertEqual((row.role, row.is_invited, row.pose_count), ("participant", True, 2))
+        self.assertEqual([t for t in _texts(actor_inbox) if WARNING in t], [])
+        self.assertEqual([t for t in _texts(runner_inbox) if NOTICE in t], [])
