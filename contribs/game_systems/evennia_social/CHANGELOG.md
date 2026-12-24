@@ -4,6 +4,15 @@ All notable changes to `evennia_social` are documented here.
 
 ## [Unreleased]
 
+## [0.12.2] - 2026-12-23
+
+- Add `+watch`: watch characters connect and disconnect, with live alerts to
+  puppeted watchers. It follows `who`'s presence rules (`+unfindable`) and
+  ignore in both directions. `+watch/hide on|off|next` hides you from watchers;
+  `off` also cancels a pending `next` and ends a one-time hide in progress, and
+  changing these settings never sends an alert. Guests are excluded. Reload and
+  shutdown send no alerts.
+
 ## [0.12.1] - 2026-12-12
 
 - Offer a private topic enrollment from a matching visible profile theme.

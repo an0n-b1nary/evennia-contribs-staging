@@ -25,6 +25,10 @@ runs before header/highlight processing::
         ...
 
 See README "Integration recipe" for the full wiring guide.
+
+``SocialCharacterMixin`` drives ``+watch`` from ``at_pre_puppet``,
+``at_post_puppet`` and ``at_pre_unpuppet``: a host Character that overrides
+any of them must call ``super()``.
 """
 
 from evennia.typeclasses.attributes import AttributeProperty
@@ -57,9 +61,9 @@ def _ignore_placeholder(msg_type):
 
 
 class SocialCharacterMixin:
-    """Character mixin providing profile, page, ignore, summon/join, and
-    home-room state, plus the ignore-filtering half of the cooperative
-    ``msg()`` chain.
+    """Character mixin providing profile, page, ignore, summon/join,
+    home-room, presence and watch state, plus the ignore-filtering half of
+    the cooperative ``msg()`` chain.
     """
 
     # -- Visited rooms (feeds @tel's "visited" teleport mode) --
@@ -100,6 +104,13 @@ class SocialCharacterMixin:
     # Read and written through evennia_social.presence, never directly.
     presence_visibility = AttributeProperty(default="findable", autocreate=False)
 
+    # -- Watch: list, standing hide, armed one-time hide, current connection --
+    # Read and written through evennia_social.watch, never directly.
+    watch_list = AttributeProperty(default=None, autocreate=False)
+    watch_hide = AttributeProperty(default=None, autocreate=False)
+    watch_hide_next = AttributeProperty(default=None, autocreate=False)
+    watch_connection = AttributeProperty(default=None, autocreate=False)
+
     # -----------------------------------------------------------------
     # Visit tracking
     # -----------------------------------------------------------------
@@ -122,15 +133,39 @@ class SocialCharacterMixin:
         super().at_post_move(source_location, move_type=move_type, **kwargs)
         self._record_visit()
 
+    def at_pre_puppet(self, account, session=None, **kwargs):
+        """Before a puppet. A first session drops watch state a crash left."""
+        result = super().at_pre_puppet(account, session=session, **kwargs)
+        if not self.sessions.count():
+            from evennia_social import watch
+
+            watch.forget_stale_connection(self)
+        return result
+
     def at_post_puppet(self, **kwargs):
         """Called after an Account puppets this Character.
 
-        Records the current room as visited and notifies about unread
-        pages received while offline.
+        Records the current room as visited, notifies about unread pages
+        received while offline, and alerts watchers of a new connection.
         """
         super().at_post_puppet(**kwargs)
         self._record_visit()
         self._notify_unread_pages()
+        from evennia_social import watch
+
+        watch.connection_started(self)
+
+    def at_pre_unpuppet(self, **kwargs):
+        """Before an unpuppet. The last session ending alerts watchers.
+
+        Judged before ``super()``, while the account, session and location
+        are still in place, so the alert matches what who showed.
+        """
+        if self.sessions.count() == 1:
+            from evennia_social import watch
+
+            watch.connection_ending(self)
+        super().at_pre_unpuppet(**kwargs)
 
     def _notify_unread_pages(self):
         """Run Social's standalone and transient guest reminders."""

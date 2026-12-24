@@ -3,11 +3,12 @@ key: social
 title: Finding people and getting together
 category: Roleplaying
 order: 30
-summary: Where people are, profiles, pages, ignoring someone, and moving to each other by consent.
+summary: Where people are, watching for friends to connect, profiles, pages, ignoring someone, and moving to each other by consent.
 ---
 These commands help you find people to play with, talk to them out of character, and get to the same place.
 
 - `+where` shows who's connected and where they are. `+hangouts` lists [[glossary-hangout|hangouts]], busiest first.
+- `+watch <character>` tells you when that character connects or disconnects, and bare `+watch` lists who you watch.
 - `+finger <character>` shows someone's profile, and `+finger/set` fills in yours.
 - `page <character>=<message>` sends a private OOC message, and `page <message>` replies to the last person who paged you.
 - `+join <character>` asks to go to someone, and `+summon <character>` asks them to come to you.
@@ -18,6 +19,16 @@ These commands help you find people to play with, talk to them out of character,
 Some players would rather not be findable from across the game. `+unfindable on` leaves your character out of `who`, `+where`, the hangout counts, and any map of who's where or of where roleplay is happening. Anyone in the same room sees you as usual. Staff can still see where you are. `+unfindable off` undoes it. The setting is per character.
 
 `+where/ic` and `+where/ooc` narrow the list to in-character or out-of-character rooms.
+
+## Watching for friends
+
+`+watch <character>` adds someone to your watch list, and `+watch/remove <character>` takes them off. Bare `+watch` lists the characters you watch and which of them are online. While you're playing, you're told when one of them connects (starts being played) or disconnects (stops being played by anyone). Nothing is saved for later: if you aren't playing at that moment, you don't hear about it. A second session on the same character, or logging in without choosing a character, doesn't count as connecting.
+
+Watching follows `who`: someone who's `+unfindable` shows as offline unless you could see them in `who`. Ignoring someone also keeps your connections out of their `+watch`, and theirs out of yours.
+
+`+watch/hide on` makes you show as offline to everyone who watches you, and `+watch/hide off` undoes it. `+watch/hide next` hides just the connection after this one, from when it starts until its last session ends; later connections go back to your on or off setting. `+watch/hide off` also cancels a pending `next` and ends a one-time hide straight away. Changing these settings never alerts anyone. Bare `+watch/hide` shows your settings. Your watch list and settings are per character, and they don't change `who`.
+
+Watch reports connections only. If your characters often connect at the same moment, watchers could link them. `/hide` keeps your connections out of `+watch`. `who` still shows you unless you're `+unfindable`, which hides you from both.
 
 ## Moving to each other
 
@@ -57,4 +68,4 @@ A room's owner can also add a lasting smell or sound with `+roomconfig/smell` an
 
 ## Visiting as a guest
 
-Guests can page staff but not other players. `+ooc` and `+home` take a guest back to their own lounge, and guests are marked as guests when others list who's connected.
+Guests can page staff but not other players. `+ooc` and `+home` take a guest back to their own lounge, and guests are marked as guests when others list who's connected, and guests can't use `+watch` or be watched.
