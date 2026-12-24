@@ -49,6 +49,7 @@ class LogEntrySerializer(serializers.ModelSerializer):
             "id",
             "scene",
             "author_name",
+            "place_name",
             "content",
             "log_type",
             "log_type_display",

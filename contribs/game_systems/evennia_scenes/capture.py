@@ -147,6 +147,99 @@ def capture_to_scene(character, content, log_type="pose", *, seated=False):
     return entry
 
 
+def capture_table_talk(
+    character,
+    room,
+    content,
+    *,
+    place_name,
+    scene_context,
+    npc_policy=None,
+):
+    """Append a table line only to the accepted, still-current scene run.
+
+    The live audience may already have received the line. This guarded write
+    prevents a close, resume, privacy change, or changed room binding from
+    redirecting it into another run. ``npc_policy`` is a server-side callback
+    supplied by the optional NPC integration and is never stored on the log.
+    """
+    if not scene_context:
+        return None
+    if isinstance(scene_context, dict):
+        scene_id = scene_context.get("scene_id")
+        run_revision = scene_context.get("run_revision")
+    else:
+        scene_id, run_revision = scene_context
+    if type(scene_id) is not int or type(run_revision) is not int:
+        return None
+
+    from django.db import connections, transaction
+    from django.db.models import F
+    from evennia.objects.models import ObjectDB
+
+    from evennia_links.rooms import active_scene_reference
+    from evennia_links.topics import topic_write
+    from evennia_scenes.models import LogEntry, Scene, SceneParticipant
+
+    with topic_write(SceneParticipant, character) as using, transaction.atomic(using=using):
+        connection = connections[using]
+        room_rows = ObjectDB.objects.using(using).filter(pk=room.pk)
+        if connection.vendor == "sqlite":
+            room_rows.update(db_location_id=F("db_location_id"))
+        elif connection.features.has_select_for_update:
+            list(
+                room_rows.select_for_update(no_key=connection.vendor == "postgresql").values_list(
+                    "pk", flat=True
+                )
+            )
+        if active_scene_reference(room) != scene_id:
+            return None
+
+        scene_rows = Scene.all_objects.using(using).filter(pk=scene_id)
+        if connection.vendor == "sqlite":
+            scene_rows.update(ended_at=F("ended_at"))
+        elif connection.features.has_select_for_update:
+            list(
+                scene_rows.select_for_update(no_key=connection.vendor == "postgresql").values_list(
+                    "pk", flat=True
+                )
+            )
+        scene = (
+            Scene.all_objects.using(using)
+            .filter(
+                pk=scene_id,
+                status__in=(Scene.Status.OPEN, Scene.Status.ACTIVE),
+                is_archived=False,
+                run_revision=run_revision,
+            )
+            .first()
+        )
+        if scene is None or active_scene_reference(room) != scene_id:
+            return None
+
+        seated = False
+        if npc_policy is not None:
+            try:
+                seated = bool(npc_policy(scene))
+            except Exception:
+                # A stale NPC invitation or portrayal must not fall back
+                # to the PC observer path or persist private NPC text.
+                return None
+            if not seated:
+                return None
+        entry = LogEntry.create_entry(
+            scene=scene,
+            author=character,
+            content=content,
+            log_type=LogEntry.LogType.TABLE_TALK,
+            place_name=str(place_name),
+            seated=seated,
+        )
+    if entry.seat_refused:
+        _tell_unseated(scene, character)
+    return entry
+
+
 def register_room_entry(room, character):
     """
     Record an arriving character as present in the room's scene.

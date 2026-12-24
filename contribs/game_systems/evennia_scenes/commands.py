@@ -1035,6 +1035,7 @@ class CmdLog(StrictSwitchMixin, EditingMixin, MuxCommand):
                     LogEntry.LogType.POSE,
                     LogEntry.LogType.EMIT,
                     LogEntry.LogType.SAY,
+                    LogEntry.LogType.TABLE_TALK,
                 ]
             )
         elif filter_type == "ooc":
@@ -1056,7 +1057,7 @@ class CmdLog(StrictSwitchMixin, EditingMixin, MuxCommand):
 
         for entry in entries:
             timestamp = entry.created_at.strftime("%H:%M")
-            type_tag = self._format_type_tag(entry.log_type)
+            type_tag = self._format_type_tag(entry.log_type, place_name=entry.place_name)
             lines.append(f"  {type_tag} [{timestamp}] |w{entry.author_name}|n: {entry.content}")
 
         lines.append("-" * 68)
@@ -1160,7 +1161,7 @@ class CmdLog(StrictSwitchMixin, EditingMixin, MuxCommand):
     # --- Helpers -----------------------------------------------------------
 
     @staticmethod
-    def _format_type_tag(log_type):
+    def _format_type_tag(log_type, *, place_name=""):
         """Format a colored type tag for display."""
         tags = {
             "pose": "|G[pose]|n",
@@ -1170,6 +1171,9 @@ class CmdLog(StrictSwitchMixin, EditingMixin, MuxCommand):
             "web_ooc": "|x[wooc]|n",
             "dice": "|C[dice]|n",
             "combat": "|R[cmbt]|n",
+            "table_talk": "|C[table]|n",
             "system": "|x[sys] |n",
         }
+        if log_type == "table_talk" and place_name:
+            return f"|C[table talk at {place_name}]|n"
         return tags.get(log_type, f"[{log_type}]")

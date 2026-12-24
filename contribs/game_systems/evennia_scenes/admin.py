@@ -30,11 +30,12 @@ class LogEntryAdmin(admin.ModelAdmin):
         "scene",
         "author_name",
         "log_type",
+        "place_name",
         "created_at",
         "is_deleted",
     ]
     list_filter = ["log_type", "is_deleted"]  # noqa: RUF012
-    search_fields = ["author_name", "content"]  # noqa: RUF012
+    search_fields = ["author_name", "place_name", "content"]  # noqa: RUF012
 
 
 @admin.register(LogEntryVersion)
