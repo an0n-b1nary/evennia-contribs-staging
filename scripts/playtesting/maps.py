@@ -160,6 +160,14 @@ VIEW_JS = """() => [document.querySelector('.leaflet-map-pane').style.transform,
   document.querySelector('g.evennia-maps-art').getAttribute('transform'),
   document.querySelector('path.evennia-maps-outline').getAttribute('d')].join('|')"""
 
+# Resolves once Leaflet's zoom or pan animation, started by now, has ended. A
+# busy machine can take far longer over one than its nominal quarter second.
+SETTLED_JS = """() => new Promise((done) => {
+  const wait = () => document.querySelector('.leaflet-zoom-anim, .leaflet-pan-anim')
+    ? requestAnimationFrame(wait) : done();
+  requestAnimationFrame(() => requestAnimationFrame(wait));
+})"""
+
 SET_HIDDEN_JS = """(hidden) => {
   Object.defineProperty(document, 'hidden', {configurable: true, get: () => hidden});
   Object.defineProperty(document, 'visibilityState',
@@ -449,7 +457,7 @@ class MapSuite:
             if "leaflet-disabled" in (button.get_attribute("class") or ""):
                 break
             button.click()
-            page.wait_for_timeout(350)
+            page.evaluate(SETTLED_JS)
         assert "leaflet-disabled" in (button.get_attribute("class") or "")
 
     def panel(self, page):
@@ -768,7 +776,7 @@ class MapSuite:
     def zoom(self, page, direction, steps):
         for _ in range(steps):
             page.locator(f".leaflet-control-zoom-{direction}").click()
-            page.wait_for_timeout(350)
+            page.evaluate(SETTLED_JS)
 
     def route_feed(self, page, change):
         """Serve the overworld feed with its results passed through `change`; returns undo."""
@@ -1351,6 +1359,11 @@ class MapSuite:
         # A drag that starts on an outline leaves no focus ring.
         x, y = self.centres(["Sandbox Plaza"])[0]
         page.mouse.move(x, y)
+        # Bootstrap hides the ring on tabindex="-1"; a host may not use it, so
+        # look at what the contrib's own stylesheet does.
+        page.evaluate(
+            "([x, y]) => document.elementFromPoint(x, y).removeAttribute('tabindex')", [x, y]
+        )
         page.mouse.down()
         page.mouse.move(x + 60, y, steps=5)
         page.wait_for_timeout(200)
@@ -1362,7 +1375,8 @@ class MapSuite:
             " ring: getComputedStyle(node).outlineStyle}; }",
             [x + 60, y],
         )
-        assert "evennia-maps-outline" in dragged["cls"] and dragged["ring"] == "none", dragged
+        assert "evennia-maps-outline" in dragged["cls"] and dragged["focused"], dragged
+        assert dragged["ring"] == "none", dragged
         self.live(page, self.ids[OVERWORLD])
         toggle = page.locator("#evennia-maps-list-toggle")
         for _ in range(120):
