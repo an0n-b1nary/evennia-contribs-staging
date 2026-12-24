@@ -132,7 +132,8 @@ class NPCSeams(EvenniaTest):
             with self.captureOnCommitCallbacks(execute=True):
                 run_contest(npc, self.session, f"{self.char2.key}=presence")
             pending = OpposedInvitation.objects.get(status="pending")
-            svc.return_from_full(npc, self.session)
+            with self.captureOnCommitCallbacks(execute=True):
+                svc.return_from_full(npc, self.session)
             svc.control(self.char2, self.spawn)
             self.assertEqual(list_pending(self.char2, session=second), [])
             command = CmdContest()
@@ -150,7 +151,8 @@ class NPCSeams(EvenniaTest):
             try:
                 puppet = self.session.puppet
                 if puppet and puppet == locals().get("npc") and getattr(puppet, "account", None):
-                    svc.return_from_full(puppet, self.session)
+                    with self.captureOnCommitCallbacks(execute=True):
+                        svc.return_from_full(puppet, self.session)
             finally:
                 if second.puppet:
                     self.account2.unpuppet_object(second)
@@ -271,7 +273,8 @@ class NPCSeams(EvenniaTest):
                 locks._notify_locked(self.char1, account_id=self.account.pk)
             session_message.assert_not_called()
             character_message.assert_not_called()
-        svc.return_from_full(npc, self.session)
+        with self.captureOnCommitCallbacks(execute=True):
+            svc.return_from_full(npc, self.session)
 
     @override_settings(NPCS_ALLOW_FULL_PUPPET=True)
     @skipUnless(
@@ -331,7 +334,8 @@ class NPCSeams(EvenniaTest):
             )
         finally:
             if npc and self.session.puppet == npc and getattr(npc, "account", None):
-                svc.return_from_full(npc, self.session)
+                with self.captureOnCommitCallbacks(execute=True):
+                    svc.return_from_full(npc, self.session)
             if second.puppet:
                 self.account2.unpuppet_object(second)
             evennia.SESSION_HANDLER.pop(second.sessid, None)
@@ -396,7 +400,8 @@ class NPCSeams(EvenniaTest):
         ]
         self.assertTrue(any("invites you" in line for line in private_lines), private_lines)
         self.assertTrue(any("Your opposed contest as" in line for line in private_lines))
-        svc.return_from_full(npc, self.session)
+        with self.captureOnCommitCallbacks(execute=True):
+            svc.return_from_full(npc, self.session)
         self.assertEqual(self.session.puppet, self.char1)
 
     @override_settings(NPCS_ALLOW_FULL_PUPPET=True)
@@ -442,7 +447,8 @@ class NPCSeams(EvenniaTest):
             # The issuing NPC is released, and the original controller uses a
             # different NPC. Its consent and Ignore checks still belong to the
             # account verified by the full-puppet session at invitation time.
-            svc.return_from_full(npc, self.session)
+            with self.captureOnCommitCallbacks(execute=True):
+                svc.return_from_full(npc, self.session)
             other_blueprint = svc.create_blueprint(
                 self.char1, "Second contest NPC", "template", stat_block={"presence": "B"}
             )
@@ -481,7 +487,8 @@ class NPCSeams(EvenniaTest):
                     and puppet.tags.has("npc", category="npc_system")
                     and getattr(puppet, "account", None)
                 ):
-                    svc.return_from_full(puppet, self.session)
+                    with self.captureOnCommitCallbacks(execute=True):
+                        svc.return_from_full(puppet, self.session)
             finally:
                 if second.puppet:
                     self.account2.unpuppet_object(second)
@@ -695,7 +702,10 @@ class NPCCommandSeams(EvenniaCommandTest):
         self.assertEqual(self.char1.location, self.room1)
         self.assertIsNone(npc.ndb.npc_puppet_token)
         self.assertFalse(npc.access(self.account, "puppet"))
-        with self.settings(NPCS_REVEALED=False, NPCS_FROZEN=True):
+        with (
+            self.settings(NPCS_REVEALED=False, NPCS_FROZEN=True),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
             svc.return_from_full(npc, self.session)
         self.assertEqual(self.session.puppet, self.char1)
         self.assertEqual(npc.location, self.room1)
@@ -726,7 +736,8 @@ class NPCCommandSeams(EvenniaCommandTest):
         svc.permit(self.char2, blueprint, self.char1)
         spawn = svc.spawn(self.char1, blueprint)
         svc.full_puppet(self.char1, spawn, self.session)
-        svc.permit(self.char2, blueprint, self.char1, revoke=True)
+        with self.captureOnCommitCallbacks(execute=True):
+            svc.permit(self.char2, blueprint, self.char1, revoke=True)
         self.assertEqual(self.session.puppet, self.char1)
 
     @override_settings(NPCS_ALLOW_FULL_PUPPET=True)
@@ -734,7 +745,8 @@ class NPCCommandSeams(EvenniaCommandTest):
         self.account.puppet_object(self.session, self.char1)
         blueprint = svc.create_blueprint(self.char1, "Deleted full visitor", "unique")
         npc = svc.full_puppet(self.char1, svc.spawn(self.char1, blueprint), self.session)
-        npc.delete()
+        with self.captureOnCommitCallbacks(execute=True):
+            npc.delete()
         self.assertEqual(self.session.puppet, self.char1)
 
     @override_settings(NPCS_ALLOW_FULL_PUPPET=True)
@@ -743,7 +755,8 @@ class NPCCommandSeams(EvenniaCommandTest):
         blueprint = svc.create_blueprint(self.char1, "Orphan full visitor", "unique")
         npc = svc.full_puppet(self.char1, svc.spawn(self.char1, blueprint), self.session)
         self.char1.delete()
-        svc.return_from_full(npc, self.session)
+        with self.captureOnCommitCallbacks(execute=True):
+            svc.return_from_full(npc, self.session)
         self.assertIsNone(self.session.puppet)
 
     def test_npc_cmdset_excludes_pc_build_and_economy_commands(self):

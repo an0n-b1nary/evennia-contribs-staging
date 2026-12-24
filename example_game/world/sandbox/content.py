@@ -105,7 +105,17 @@ OOC_ROOMS = (
             "[Placeholder] Should convey: poses are the core verb of the whole "
             "game, and the pose tracker tells you whose turn it is in a scene."
         ),
-        commands=("+pot", "emit", "semipose", "+poseheader", "+highlight", "+lastpose"),
+        commands=(
+            "+pot",
+            "emit",
+            "semipose",
+            "+poseheader",
+            "+highlight",
+            "+lastpose",
+            "+places",
+            "+place/join",
+            "tt",
+        ),
     ),
     OocRoom(
         slug="scenes",
@@ -279,6 +289,23 @@ OOC_ROOMS = (
 )
 
 OOC_ROOMS_BY_SLUG = {room.slug: room for room in OOC_ROOMS}
+
+# Seeded empty Places for the Posing Studio. The prose remains a game-owner
+# placeholder, like the room descriptions and plaques above.
+POSING_PLACES = (
+    {
+        "name": "Reading Table",
+        "description": "[Placeholder] A quiet place for a small conversation.",
+        "capacity": 4,
+        "show_murmur": False,
+    },
+    {
+        "name": "Window Seat",
+        "description": "[Placeholder] A place for a brief aside.",
+        "capacity": None,
+        "show_murmur": False,
+    },
+)
 
 # Spokes, in the order they read on the hub's exit list. Each is joined to
 # ARRIVAL by a pair of direction-less exits (see OOC_SPOKE_EXIT_KEYS), so

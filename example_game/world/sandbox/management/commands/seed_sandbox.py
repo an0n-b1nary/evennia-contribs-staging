@@ -351,6 +351,7 @@ class Command(BaseCommand):
             counts["ic_channel"] = 1
         authors = self._seed_characters()
         rooms = self._create_rooms()
+        counts["places"] = self._create_places(rooms)
         from evennia.utils.create import create_object
         from evennia.utils.search import search_tag
 
@@ -1090,6 +1091,32 @@ class Command(BaseCommand):
             rooms[spec.slug] = room
 
         return rooms
+
+    def _create_places(self, rooms):
+        """Seed two empty Places in the Posing Studio when Posing is installed."""
+        from django.apps import apps
+
+        if not apps.is_installed("evennia_posing"):
+            return 0
+
+        from evennia_posing.models import Place
+
+        room = rooms["posing"]
+        count = 0
+        for spec in content.POSING_PLACES:
+            name = " ".join(spec["name"].split())
+            Place.objects.update_or_create(
+                room=room,
+                name_key=name.casefold(),
+                defaults={
+                    "name": name,
+                    "description": spec["description"],
+                    "capacity": spec["capacity"],
+                    "show_murmur": spec["show_murmur"],
+                },
+            )
+            count += 1
+        return count
 
     def _create_exits(self, rooms):
         """Wire the hub-and-spoke wing, the IC grid, and the one boundary.

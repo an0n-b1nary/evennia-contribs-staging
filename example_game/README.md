@@ -442,7 +442,7 @@ carries one command family and one brass plaque naming its commands:
 | Room | Contribs | Commands |
 |---|---|---|
 | Arrival Hall | — | `+sandbox`, `+sandbox/builder` |
-| Posing Studio | `evennia_posing` | `+pot`, `emit`, `semipose`, `+poseheader`, `+highlight`, `+lastpose` |
+| Posing Studio | `evennia_posing` | `+pot`, `emit`, `semipose`, `+poseheader`, `+highlight`, `+lastpose`, `+places`, `+place/join`, `tt` |
 | Scene Room | `-scenes`, `-rptracker` | `+scene`, `+log`, `+rptracker`, `+activity` |
 | Social Commons | `-social` | `page`, `+finger`, `+where`, `+hangouts`, `+join`, `+summon`, `+home`, `+ooc`, `+ignore`, `+roomconfig`, `+mood`, `+roulette`, `@tel` |
 | Story Office | `-plots`, `-calendar` | `+plot`, `+thread`, `+arc`, `+hook`, `+calendar`, `+cluster`, `+rsvp` |
