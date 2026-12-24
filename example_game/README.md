@@ -263,7 +263,7 @@ nine; `web/urls.py` mounts the two DRF routers:
 | `/scenes/…` | `evennia_scenes` | Scene list, detail, logs |
 | `/calendar/…` | `evennia_calendar` | Event list and detail |
 | `/plots/…` | `evennia_plots` | Plot list, detail, updates, tags |
-| `/boards/…` | `evennia_boards` | Board list, board pages, post pages, mark board read |
+| `/boards/…` | `evennia_boards` | Board list, board pages, post pages, mark board read, and staff's new board and edit board |
 | `/lore/…` | `evennia_lore` | Compendium, approval queue, version diffs |
 | `/jobs/…` | `evennia_jobs` | The queue you triage `+bug` and `+request` from |
 | `/xp/` | `evennia_xp` | XP summary |

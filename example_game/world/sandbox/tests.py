@@ -25,7 +25,7 @@ from django.contrib.auth.models import AnonymousUser
 from django.core.management import call_command
 from django.test import RequestFactory, override_settings
 from django.urls import include, path
-from evennia.utils.test_resources import EvenniaTest, EvenniaTestCase
+from evennia.utils.test_resources import EvenniaCommandTest, EvenniaTest, EvenniaTestCase
 from typeclasses.characters import Character
 from typeclasses.rooms import Room
 
@@ -1798,6 +1798,55 @@ class TestBoardsPostPageSeam(EvenniaTest):
             BoardReadMark.objects.get(account=self.account, board=self.board).post_number,
             self.post.post_number,
         )
+
+    def test_new_and_edit_board_routes_are_mounted_and_need_csrf_and_staff(self):
+        from django.test import Client
+        from django.urls import reverse
+
+        from evennia_boards.models import Board
+
+        new_url = reverse("evennia_boards:board-create")
+        edit_url = reverse("evennia_boards:board-edit", args=[self.board.pk])
+        self.assertEqual(new_url, "/boards/new/")
+        self.assertEqual(edit_url, f"/boards/{self.board.pk}/edit/")
+        data = {"name": "Web board", "description": "", "board_type": "ooc", "position": ""}
+        strict = Client(enforce_csrf_checks=True)
+        strict.force_login(self.account)
+        self.assertEqual(strict.post(new_url, data).status_code, 403)
+
+        self.account2.permissions.clear()
+        self.client.force_login(self.account2)
+        for url in (new_url, edit_url):
+            self.assertEqual(self.client.post(url, data).status_code, 403)
+        self.assertEqual(Board.objects.count(), 1)
+
+        self.client.force_login(self.account)
+        response = self.client.post(new_url, data)
+        board = Board.objects.get(name="Web board")
+        self.assertRedirects(response, f"/boards/{board.pk}/", fetch_redirect_response=False)
+        self.assertEqual(board.order, 2)
+
+
+class TestBoardsManageSeam(EvenniaCommandTest):
+    """Staff make a board in character and from character select."""
+
+    character_typeclass = Character
+    room_typeclass = Room
+
+    def test_both_command_sets_create_a_board(self):
+        from commands.default_cmdsets import AccountCmdSet, CharacterCmdSet
+
+        for number, (cmdset, caller) in enumerate(
+            ((CharacterCmdSet, self.char1), (AccountCmdSet, self.account)), start=1
+        ):
+            with self.subTest(cmdset=cmdset.__name__):
+                command = next(cmd for cmd in cmdset().commands if cmd.key == "+bb")
+                self.call(
+                    type(command)(),
+                    f"/create Board {number}x=",
+                    f"Created Board {number}x as board {number}.",
+                    caller=caller,
+                )
 
 
 class TestLoreReviewSurface(EvenniaTest):
