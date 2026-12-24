@@ -8,7 +8,7 @@ from evennia.utils.test_resources import EvenniaCommandTest
 
 from evennia_links.testing import EditorPersistenceMixin
 from evennia_scenes.commands import CmdLog, CmdScene
-from evennia_scenes.models import LogEntry, LogEntryVersion, Scene
+from evennia_scenes.models import LogEntry, LogEntryVersion, Scene, SceneParticipant
 
 
 class ScenesEditorPersistence(EditorPersistenceMixin, EvenniaCommandTest):
@@ -73,3 +73,37 @@ class ScenesEditorPersistence(EditorPersistenceMixin, EvenniaCommandTest):
         self.assertIn("You can no longer edit this scene's description", output)
         self.scene.refresh_from_db()
         self.assertEqual(self.scene.description, "An archived summary")
+
+    def _invited_author_editing(self, privacy):
+        """char2 is invited to a *privacy* scene by char1 and has its own pose open in the editor."""
+        Scene.all_objects.filter(pk=self.scene.pk).update(privacy=privacy)
+        self.scene.refresh_from_db()
+        SceneParticipant.objects.seat(self.scene, self.char2, invite=True)
+        entry = LogEntry.create_entry(self.scene, self.char2, "An invited pose")
+        self.assertFalse(entry.seat_refused)
+        self.call(CmdLog(), f"/edit {entry.pk}", caller=self.char2)
+        return entry
+
+    def test_log_edit_open_across_uninvite_in_view_private_saves_nothing(self):
+        entry = self._invited_author_editing(Scene.Privacy.VIEW_PRIVATE)
+        self.room1.active_scene_id = self.scene.pk
+        self.call(CmdScene(), "/uninvite Char2", caller=self.char1)
+        self.assertIsNone(
+            SceneParticipant.objects.filter(scene=self.scene, is_invited=True).first()
+        )
+        LogEntry.objects.filter(pk=entry.pk).update(content="A revision after the uninvite")
+        output = self._restore_and_try_saving(self.char2)
+        self.assertNotIn("A revision after the uninvite", output)
+        self.assertIn("You can no longer edit this", output)
+        entry.refresh_from_db()
+        self.assertEqual(entry.content, "A revision after the uninvite")
+        self.assertFalse(LogEntryVersion.objects.filter(parent=entry).exists())
+
+    def test_log_edit_open_across_uninvite_in_pose_private_still_saves(self):
+        entry = self._invited_author_editing(Scene.Privacy.POSE_PRIVATE)
+        self.assertIsNotNone(SceneParticipant.objects.revoke(self.scene, self.char2))
+        editor = self.reload_editor(self.char2)
+        self.save_and_quit_editor(self.char2, editor, "links_editing_context")
+        entry.refresh_from_db()
+        self.assertEqual(entry.content, editor._buffer)
+        self.assertEqual(LogEntryVersion.objects.get(parent=entry).content, "An invited pose")

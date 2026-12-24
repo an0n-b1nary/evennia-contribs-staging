@@ -30,7 +30,7 @@ class Scene(AbstractArchived):
     (pose, say, emit, dice, combat) is recorded; OOC never starts it.
     closed pauses the scene (resumable). Web visibility is controlled by
     privacy tier, not a separate publish step. Who may take a seat is
-    ``has_seat``.
+    ``has_seat``; ``has_standing_seat`` is the part that needs no invite.
     """
 
     class Status(models.TextChoices):
@@ -202,11 +202,25 @@ class Scene(AbstractArchived):
         participant, counts the pose and starts the scene. Without one the
         action is still logged but the character stays an observer.
 
-        Seated when the caller vouches for it (``seated=True``, e.g. the NPC
+        Seated when the character has a standing seat (``has_standing_seat``)
+        or holds an invite. This is a read: the seat for an IC action is
+        decided by ``SceneParticipantManager.seat_for_action``, which also
+        re-checks the invite on the locked row.
+        """
+        if character is None:
+            return False
+        if self.has_standing_seat(character, seated=seated):
+            return True
+        return self.participants.filter(character_id=character.pk, is_invited=True).exists()
+
+    def has_standing_seat(self, character, *, seated=False):
+        """Return True if *character* has a seat that doesn't depend on an invite.
+
+        True when the caller vouches for it (``seated=True``, e.g. the NPC
         contrib after its own access check), the scene is public, or the
-        character is the creator, scene staff (``SCENES_STAFF_LOCK``) or holds
-        an invite. Public is a membership test, so an unknown privacy tier
-        counts as invite-only.
+        character is the creator or scene staff (``SCENES_STAFF_LOCK``).
+        Public is a membership test, so an unknown privacy tier counts as
+        invite-only.
         """
         if character is None:
             return False
@@ -216,9 +230,7 @@ class Scene(AbstractArchived):
             return True
         from evennia_scenes.permissions import is_scene_staff
 
-        if is_scene_staff(character):
-            return True
-        return self.participants.filter(character_id=character.pk, is_invited=True).exists()
+        return bool(is_scene_staff(character))
 
     def start(self):
         """Transition from OPEN to ACTIVE on the first seated IC action."""
@@ -255,13 +267,15 @@ class SceneParticipantQuerySet(models.QuerySet):
 
 
 class SceneParticipantManager(models.Manager.from_queryset(SceneParticipantQuerySet)):
-    """The only writer of scene rows.
+    """The only writer of scene rows' role and invite.
 
     ``seat`` is the only path that gives a row the participant role;
-    ``arrive`` records presence and never seats anyone who has no seat yet.
+    ``seat_for_action`` decides the seat for an IC action; ``arrive`` records
+    presence and never seats anyone who has no seat yet; ``revoke`` withdraws
+    an invite (or a leftover seat) by demoting the row to observer.
     """
 
-    def seat(self, scene, character, *, invite=False, activate=True):
+    def seat(self, scene, character, *, invite=False, by_invite=False, activate=True):
         """Give *character* a seat in *scene*; return ``(participant, change)``.
 
         Creates the row as a participant or flips an observer row to
@@ -269,10 +283,16 @@ class SceneParticipantManager(models.Manager.from_queryset(SceneParticipantQuery
         ``is_invited``. ``activate=False`` leaves a new row inactive and an
         inactive row inactive (an invite for someone elsewhere).
 
-        ``change`` is ``"created"``, ``"seated"`` (observer became
-        participant), ``"rejoined"`` (inactive participant reactivated) or
-        None (nothing changed for the seat; an invite may still have been
-        added).
+        ``by_invite=True`` says the seat is justified only by the row's
+        invite. The flip then re-checks ``is_invited`` in the same UPDATE, and
+        a missing row is created as an observer, so an invite withdrawn
+        meanwhile leaves the row an observer. Callers check
+        ``participant.role``.
+
+        ``change`` is ``"created"`` (a new participant row), ``"seated"``
+        (observer became participant), ``"rejoined"`` (inactive participant
+        reactivated) or None (nothing changed for the seat, including a
+        by-invite seat that was refused; an invite may still have been added).
         """
         role = SceneParticipant.Role
         participant, created = self.get_or_create(
@@ -280,31 +300,35 @@ class SceneParticipantManager(models.Manager.from_queryset(SceneParticipantQuery
             character=character,
             defaults={
                 "character_name": character.key,
-                "role": role.PARTICIPANT,
+                "role": role.OBSERVER if by_invite else role.PARTICIPANT,
                 "is_invited": invite,
                 "is_active": activate,
             },
         )
         if created:
-            return participant, "created"
+            return participant, ("created" if participant.role == role.PARTICIPANT else None)
         change = None
         if participant.role != role.PARTICIPANT:
-            # Conditional so concurrent first poses flip the row once.
-            flipped = self.filter(pk=participant.pk, role=role.OBSERVER).update(
-                role=role.PARTICIPANT
-            )
-            if flipped:
+            # Conditional so concurrent first poses flip the row once. A seat
+            # that rests on the invite flips only while the invite holds.
+            flip = self.filter(pk=participant.pk, role=role.OBSERVER)
+            if by_invite:
+                flip = flip.filter(is_invited=True)
+            if flip.update(role=role.PARTICIPANT):
                 participant.role = role.PARTICIPANT
                 change = "seated"
             else:
-                participant.refresh_from_db(fields=["role"])
+                participant.refresh_from_db(fields=["role", "is_invited"])
         if invite and not participant.is_invited:
             participant.is_invited = True
             # update_fields names is_invited so the Topics guard sees it.
             participant.save(update_fields=["is_invited"])
         if activate and not participant.is_active:
+            # Presence is recorded even when a by-invite seat was refused.
             participant.rejoin()
             change = change or "rejoined"
+        if participant.role != role.PARTICIPANT:
+            change = None
         return participant, change
 
     def arrive(self, scene, character):
@@ -328,10 +352,100 @@ class SceneParticipantManager(models.Manager.from_queryset(SceneParticipantQuery
         if created:
             return participant
         if participant.is_invited:
-            return self.seat(scene, character)[0]
+            return self.seat(scene, character, by_invite=True)[0]
         if not participant.is_active:
             participant.rejoin()
         return participant
+
+    def _locked_row(self, scene, character):
+        """Return *character*'s row in *scene*, locked; call inside the unit.
+
+        The no-op UPDATE takes the SQLite writer (and the row lock elsewhere)
+        before the read, so the decision is made on the row as it is now and
+        a later write can't fail with BUSY inside a stale read transaction.
+        """
+        rows = self.filter(scene=scene, character_id=character.pk)
+        rows.update(is_active=F("is_active"))
+        return rows.select_for_update().first()
+
+    def seat_for_action(self, scene, character, *, seated=False):
+        """Decide the seat for *character*'s IC action in *scene*; return the row or None.
+
+        The one seat decision for an IC action (``LogEntry.create_entry``).
+        A standing seat (``Scene.has_standing_seat``) is taken directly.
+        Otherwise the decision is made on the locked row: an invited row is
+        seated by invite; a participant row without an invite in a
+        pose-private or view-private scene (a privacy-switch leftover, or a
+        row kept by migration 0004) is invited first and then seated. None
+        means no seat: no row, an observer without an invite (including a
+        revoked row), or an invite withdrawn meanwhile.
+
+        The Topics producer unit is entered before the row is read, in the
+        same order as every other Topics writer, so the invite save can't
+        deadlock against ``+scene/invite`` or an admin edit.
+        """
+        if scene.has_standing_seat(character, seated=seated):
+            return self.seat(scene, character)[0]
+        from django.db import router
+
+        from evennia_links.topics import producer_unit
+
+        role = SceneParticipant.Role
+        private = (Scene.Privacy.POSE_PRIVATE, Scene.Privacy.VIEW_PRIVATE)
+        using = router.db_for_write(SceneParticipant)
+        with producer_unit(using), transaction.atomic(using=using):
+            row = self._locked_row(scene, character)
+            if row is None:
+                return None
+            if not row.is_invited:
+                # Observers (walk-ins, revoked rows) are never repaired, and
+                # an unknown tier never auto-invites.
+                if row.role != role.PARTICIPANT or scene.privacy not in private:
+                    return None
+                row.is_invited = True
+                # update_fields names is_invited so the Topics guard sees it.
+                row.save(update_fields=["is_invited"])
+            row, _change = self.seat(scene, character, by_invite=True)
+        return row if row.role == role.PARTICIPANT else None
+
+    def revoke(self, scene, character):
+        """Withdraw *character*'s invite or leftover seat in *scene*; return the row or None.
+
+        The row is demoted to an observer without an invite in one guarded
+        save. Its pose count, join time, activity and the log are kept. If
+        the runner was never told about this character acting without a seat,
+        ``runner_notified_at`` is stamped so they aren't told about someone
+        they removed. The returned row carries a transient ``had_invite``.
+
+        Returns None, writing nothing, when there is nothing to withdraw: no
+        row, an observer without an invite, or the creator or scene staff
+        (the command refuses those first; this is a second line of defence).
+        Repeating a revoke is harmless.
+        """
+        from django.db import router
+
+        from evennia_links.topics import producer_unit
+        from evennia_scenes.permissions import is_scene_staff
+
+        role = SceneParticipant.Role
+        using = router.db_for_write(SceneParticipant)
+        with producer_unit(using), transaction.atomic(using=using):
+            row = self._locked_row(scene, character)
+            if row is None or character.pk == scene.creator_id or is_scene_staff(character):
+                return None
+            if not row.is_invited and row.role != role.PARTICIPANT:
+                return None
+            row.had_invite = row.is_invited
+            row.is_invited = False
+            row.role = role.OBSERVER
+            fields = ["is_invited", "role"]
+            if row.runner_notified_at is None:
+                row.runner_notified_at = timezone.now()
+                fields.append("runner_notified_at")
+            # One UPDATE for both fields, so no reader sees a half state; a
+            # Model.save naming is_invited, so the Topics guard sees it.
+            row.save(update_fields=fields)
+        return row
 
 
 class SceneParticipant(models.Model):
@@ -340,8 +454,10 @@ class SceneParticipant(models.Model):
 
     Entering the room records an observer (``SceneParticipantManager.arrive``);
     the creator and invited characters arrive seated. A seat comes from an IC
-    action where ``Scene.has_seat`` allows it, ``+scene/join``,
-    ``+scene/invite`` or opening the scene (``SceneParticipantManager.seat``).
+    action where ``SceneParticipantManager.seat_for_action`` allows it,
+    ``+scene/join``, ``+scene/invite`` or opening the scene
+    (``SceneParticipantManager.seat``). ``+scene/uninvite``
+    (``SceneParticipantManager.revoke``) demotes the row to observer again.
     Tracks join/leave times, pose count (seated IC actions only) and the
     invite flag. Lists and counts of participants use ``seated()``.
     """
@@ -508,8 +624,9 @@ class LogEntry(models.Model):
         Create a new log entry in the scene.
 
         Handles auto-incrementing order. An IC entry (``IC_LOG_TYPES``) that
-        counts as activity and whose author has a seat (``Scene.has_seat``)
-        starts the scene, seats the author and counts the pose. An IC entry
+        counts as activity and whose author gets a seat
+        (``SceneParticipantManager.seat_for_action``) seats the author, starts
+        the scene and counts the pose. An IC entry
         without a seat is still logged, but only records the author as an
         observer: no seat, no pose count, and the scene does not start. OOC,
         web OOC and system entries never seat, count or start anything.
@@ -524,7 +641,7 @@ class LogEntry(models.Model):
                 registering/rejoining a participant, or incrementing pose counts.
                 Ordinary player-authored emits retain the default True.
             seated: True when the caller has already checked that the author
-                may act in this scene (the NPC contrib). Skips ``has_seat``.
+                may act in this scene (the NPC contrib). Skips the invite check.
 
         Returns:
             The newly created LogEntry instance. Its transient
@@ -551,9 +668,9 @@ class LogEntry(models.Model):
         # entry has nobody to seat, so it is logged without starting anything.
         ic = counts_as_activity and log_type in cls.IC_LOG_TYPES
         if ic and author is not None:
-            if scene.has_seat(author, seated=seated):
+            participant = SceneParticipant.objects.seat_for_action(scene, author, seated=seated)
+            if participant is not None:
                 scene.start()
-                participant, _change = SceneParticipant.objects.seat(scene, author)
                 participant.increment_pose_count()
             else:
                 # Presence only: logged, but no seat, no count, no start.
