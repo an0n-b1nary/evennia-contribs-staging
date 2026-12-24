@@ -206,6 +206,30 @@ class SocialCharacterMixin:
 
         super().msg(text=text, from_obj=from_obj, session=session, options=options, **kwargs)
 
+    def receive_table_talk(
+        self, rendered_text, *, source, responsible, session=None, source_name=None
+    ):
+        """Apply one combined NPC/player ignore decision before Posing formats it."""
+        text = rendered_text
+        if isinstance(text, tuple) and len(text) >= 2 and text[0]:
+            msg_opts = text[1]
+            msg_type = msg_opts.get("type", "")
+            if msg_type in ("pose", "say"):
+                from evennia_social.ignore import HIDDEN, responsible_ignore_level
+
+                if responsible_ignore_level(self, source, responsible) == HIDDEN:
+                    text = (_ignore_placeholder(msg_type), {**msg_opts, "type": "system"})
+        receiver = getattr(super(), "receive_table_talk", None)
+        if callable(receiver):
+            return receiver(
+                text,
+                source=source,
+                responsible=responsible,
+                session=session,
+                source_name=source_name,
+            )
+        return super().msg(text=text, from_obj=source, session=session)
+
     def channel_msg(self, message, channel, senders=None, **kwargs):
         filtered = _filter_channel_message(self, message, channel, senders)
         if filtered is None:

@@ -4,6 +4,10 @@ All notable changes to `evennia_social` are documented here.
 
 ## [Unreleased]
 
+## [0.12.3] - 2026-12-24
+
+- Apply one combined NPC/controller ignore decision to private table-talk output, then use Posing's normal header and highlight formatting.
+
 ## [0.12.2] - 2026-12-23
 
 - Add `+watch`: watch characters connect and disconnect, with live alerts to
