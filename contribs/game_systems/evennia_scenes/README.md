@@ -114,7 +114,9 @@ Three functions in `evennia_scenes.capture` form the public hook API:
 - **`capture_to_scene(character, content, log_type, *, seated=False)`** — call
   from your character's pose/say/emit recording point. No-op if the room has
   no active scene; otherwise returns the `LogEntry`. An IC entry (pose, emit,
-  say, dice, combat) by a character with a seat (`Scene.has_seat`) seats them,
+  say, dice, combat) by a character with a seat
+  (`SceneParticipant.objects.seat_for_action`, see "Uninvites and
+  invite-checked seats") seats them,
   counts the pose and starts the scene. In a private scene an actor without a
   seat is logged but stays an observer, is warned each time, and the scene's
   creator is told once (when online; recorded in
@@ -175,8 +177,9 @@ needs no invite: vouched, public, creator or staff. A seat that rests on an
 invite is taken only while the invite holds: `seat(..., by_invite=True)`
 re-checks `is_invited` in the flip and creates a missing row as an observer;
 `arrive()` and `+scene/join` use it. `SceneParticipant.objects.seat_for_action()`
-is the seat decision for an IC action (`create_entry` calls it). It enters the
-Topics producer unit, takes the writer and decides on the locked row.
+is the seat decision for an IC action (`create_entry` calls it). When the actor
+has no standing seat, it enters the Topics producer unit, takes the writer and
+decides on the locked row.
 
 A participant row without an invite in a pose-private or view-private scene
 (a privacy change that skipped the switch's invites, a row kept by migration
@@ -185,8 +188,8 @@ counts as seated; in a view-private scene that also lets them read it.
 `+scene/uninvite` can remove such a row first. Only an IC action repairs a
 leftover row. Until then, `+scene/join` refuses it and the arrival line says
 you're observing. A revoked or leftover row gets a seat back otherwise only
-through a standing seat: the scene turning public, or a vouched `seated=True`
-portrayal by the NPC contrib.
+through `+scene/invite` or a standing seat: the scene turning public, or a
+vouched `seated=True` portrayal by the NPC contrib.
 
 ### Why no bridges ship in this contrib
 

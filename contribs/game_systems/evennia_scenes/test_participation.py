@@ -4,8 +4,8 @@
 Presence vs participation: observers, seats and private-scene soft enforcement.
 
 Entering a scene's room records an observer. A seat (role participant) comes
-from an IC action where ``Scene.has_seat`` allows it, ``+scene/join``,
-``+scene/invite``, opening the scene, or a privacy switch. In private scenes
+from an IC action where ``SceneParticipantManager.seat_for_action`` allows
+it, ``+scene/join``, ``+scene/invite``, opening the scene, or a privacy switch. In private scenes
 an uninvited actor is logged but stays an observer, is warned each time, and
 the creator is told once. OOC never seats or counts.
 
@@ -910,6 +910,15 @@ class TestUninvite(SeatTestBase):
         self.assertIn(f"#{stranger.pk} isn't invited to this scene.", text)
         self.assertIsNone(self.row(scene, stranger))
 
+        # A Builder can search by #dbref anywhere; a staff stranger outside the
+        # scene still isn't a candidate.
+        staff_stranger = self.new_character("Warden")
+        staff_stranger.permissions.add("Builder")
+        self.assertTrue(is_scene_staff(staff_stranger))
+        text = self.scene_cmd(f"/uninvite #{staff_stranger.pk}", self.char1)
+        self.assertIn(f"#{staff_stranger.pk} isn't invited to this scene.", text)
+        self.assertNotIn("is staff", text)
+
     def test_uninvite_without_a_name_shows_usage(self):
         scene = self.private()
         self.assertIn(
@@ -1201,6 +1210,15 @@ class TestAfterUninvite(SeatTestBase):
         row, change = SceneParticipant.objects.seat(scene, self.char2, by_invite=True)
         self.assertEqual((row.role, change, row.is_invited), (OBSERVER, None, False))
         self.assertEqual(self.row(scene, self.char2).role, OBSERVER)
+        scene.close()
+
+        # An existing observer that left: presence is recorded, but no "rejoined".
+        scene = self.open_scene(Scene.Privacy.POSE_PRIVATE)
+        register_room_entry(self.room1, self.char2)
+        self.row(scene, self.char2).leave()
+        row, change = SceneParticipant.objects.seat(scene, self.char2, by_invite=True)
+        self.assertEqual((row.role, change, row.is_active), (OBSERVER, None, True))
+        self.assertFalse(self.row(scene, self.char2).is_invited)
 
     def test_seat_decision_and_revoke_enter_the_producer_unit_before_reading_the_row(self):
         import evennia_links.topics as links_topics
@@ -1246,6 +1264,13 @@ class TestAfterUninvite(SeatTestBase):
                         for q in ctx.captured_queries[: marks[0]]
                     )
                 )
+                # Inside the unit the row's writer is taken before it is read.
+                first = next(
+                    q["sql"]
+                    for q in ctx.captured_queries[marks[0] :]
+                    if "evennia_scenes_sceneparticipant" in q["sql"]
+                )
+                self.assertTrue(first.lstrip().upper().startswith("UPDATE"), first)
                 Scene.objects.filter(room=self.room1).update(status=Scene.Status.CLOSED)
                 self.room1.active_scene_id = None
 
