@@ -4,8 +4,12 @@
   Variables:
     svg — required — the dict built by evennia_maps.views.build_svg_context():
       tiles      — [{x, y, room_id, room_name, terrain, terrain_label, color,
-                     sprite, region, region_url, latest_scene,
+                     sprite, blend, region, region_url, latest_scene,
                      latest_scene_url, svg_x, svg_y}]
+      art        — terrain layers ({blended: [...], crisp: [...]}) drawn once
+                   beneath the cells, which then draw only an outline; None
+                   when MAPS_TERRAIN_BLEND is unset and each cell draws its
+                   own terrain
       terrains   — legend rows, one terrain_style() per terrain present
       tile_size  — pixel size of one tile
       svg_width, svg_height — total SVG dimensions
@@ -27,6 +31,40 @@
        viewBox="0 0 {{ svg.svg_width }} {{ svg.svg_height }}"
        width="{{ svg.svg_width }}" height="{{ svg.svg_height }}"
        xmlns="http://www.w3.org/2000/svg">
+    {% if svg.art %}
+    <defs>
+      {% for layer in svg.art.blended %}
+      {% if layer.sprite %}
+      <pattern id="{{ layer.id }}" width="{{ svg.tile_size }}" height="{{ svg.tile_size }}" patternUnits="userSpaceOnUse">
+        <image href="{{ layer.sprite }}" width="{{ svg.tile_size }}" height="{{ svg.tile_size }}" preserveAspectRatio="xMidYMid slice" />
+      </pattern>
+      {% endif %}
+      {% empty %}{% endfor %}
+      {% for layer in svg.art.crisp %}
+      {% if layer.sprite %}
+      <pattern id="{{ layer.id }}" width="{{ svg.tile_size }}" height="{{ svg.tile_size }}" patternUnits="userSpaceOnUse">
+        <image href="{{ layer.sprite }}" width="{{ svg.tile_size }}" height="{{ svg.tile_size }}" preserveAspectRatio="xMidYMid slice" />
+      </pattern>
+      {% endif %}
+      {% empty %}{% endfor %}
+    </defs>
+    <g class="evennia-maps-art" aria-hidden="true">
+      {% for layer in svg.art.blended %}
+      <path class="evennia-maps-art-fill" d="{{ layer.d }}"{% if layer.sprite %} fill="url(#{{ layer.id }})"{% elif layer.color %} fill="{{ layer.color }}"{% endif %} />
+      {% empty %}{% endfor %}
+      {% for layer in svg.art.crisp %}
+      <path class="evennia-maps-art-fill" d="{{ layer.d }}"{% if layer.sprite %} fill="url(#{{ layer.id }})"{% elif layer.color %} fill="{{ layer.color }}"{% endif %} />
+      {% empty %}{% endfor %}
+    </g>
+    {% for tile in svg.tiles %}
+    <g class="evennia-maps-tile" data-terrain="{{ tile.terrain|default:'plain' }}">
+      <title>{{ tile.room_name }}{% if tile.terrain_label %} &mdash; {{ tile.terrain_label }}{% endif %}{% if tile.region %} &mdash; {{ tile.region.name }}{% endif %}</title>
+      <rect x="{{ tile.svg_x }}" y="{{ tile.svg_y }}"
+            width="{{ svg.tile_size }}" height="{{ svg.tile_size }}"
+            class="evennia-maps-outline" fill="none" />
+    </g>
+    {% empty %}{% endfor %}
+    {% else %}
     {% for tile in svg.tiles %}
     <g class="evennia-maps-tile" data-terrain="{{ tile.terrain|default:'plain' }}">
       <title>{{ tile.room_name }}{% if tile.terrain_label %} &mdash; {{ tile.terrain_label }}{% endif %}{% if tile.region %} &mdash; {{ tile.region.name }}{% endif %}</title>
@@ -41,6 +79,7 @@
       {% endif %}
     </g>
     {% endfor %}
+    {% endif %}
   </svg>
 </div>
 

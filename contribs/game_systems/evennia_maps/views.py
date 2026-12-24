@@ -49,6 +49,8 @@ per never-seen room after a restart. The SVG map shows no portals and no
 activity inside, so its cost is unchanged.
 """
 
+import json
+
 from django.conf import settings
 from django.db.models import Count
 from django.http import HttpResponseRedirect
@@ -56,6 +58,7 @@ from django.urls import NoReverseMatch, reverse
 from django.views.generic import DetailView, ListView
 
 from evennia_links.visibility import request_viewer
+from evennia_maps.blending import blend_order, blend_tiles, edge_shapes, svg_art
 from evennia_maps.models import MapPlane, RoomTile
 from evennia_maps.overlays import collect_overlays, overlay_url_templates
 from evennia_maps.permissions import (
@@ -167,7 +170,7 @@ def _url_for(template, obj_id):
     return template.replace("/0/", f"/{obj_id}/") if template else ""
 
 
-def _build_tile_context(tile, overlays, urls):
+def _build_tile_context(tile, overlays, urls, blend):
     """Render a RoomTile into the dict the SVG partial iterates over."""
     room = tile.room
     region = overlays.get("primary_region", {}).get(tile.room_id)
@@ -186,6 +189,7 @@ def _build_tile_context(tile, overlays, urls):
         "terrain_label": style["label"],
         "color": style["color"],
         "sprite": style["sprite"],
+        "blend": blend,
         "region": region,
         "region_url": _url_for(urls.get("region", ""), region["id"]) if region else "",
         "active_scenes": [
@@ -206,6 +210,11 @@ def build_svg_context(tiles, *, staff=False, tile_size=TILE_SIZE, padding=1):
     One overlay pass for the whole grid regardless of tile count — see the
     module docstring on query cost.
 
+    Terrain edges are worked out from *tiles* alone, so a tile left out of a
+    mini-map counts as an empty cell. ``art`` holds the terrain layers to draw
+    beneath the cells (``blending.svg_art()``), or None when blending is off and
+    each cell draws its own terrain.
+
     Returns None if *tiles* is empty, so the caller can show an empty state
     rather than a blank ``<svg>``.
     """
@@ -214,7 +223,10 @@ def build_svg_context(tiles, *, staff=False, tile_size=TILE_SIZE, padding=1):
     room_ids = [tile.room_id for tile in tiles]
     overlays = collect_overlays(room_ids, staff=staff)
     urls = overlay_url_templates()
-    rendered = [_build_tile_context(tile, overlays, urls) for tile in tiles]
+    rendered = [
+        _build_tile_context(tile, overlays, urls, blend)
+        for tile, blend in zip(tiles, blend_tiles(tiles), strict=True)
+    ]
     xs = [t["x"] for t in rendered]
     ys = [t["y"] for t in rendered]
     min_x, max_x = min(xs) - padding, max(xs) + padding
@@ -225,6 +237,7 @@ def build_svg_context(tiles, *, staff=False, tile_size=TILE_SIZE, padding=1):
         t["svg_y"] = (max_y - t["y"]) * tile_size
     return {
         "tiles": rendered,
+        "art": svg_art(rendered, tile_size) if blend_order() else None,
         "terrains": terrain_legend(t["terrain"] for t in rendered),
         "tile_size": tile_size,
         "svg_width": (max_x - min_x + 1) * tile_size,
@@ -350,6 +363,8 @@ class PlaneLiveMapView(DetailView):
         ]
         context["tiles_url_template"] = tiles_url_template()
         context["tile_detail_url_template"] = tile_detail_url_template()
+        # The edge shapes the script draws terrain with; "" when blending is off.
+        context["blend_shapes"] = json.dumps(edge_shapes(TILE_SIZE)) if blend_order() else ""
         # Outbound links for tooltips and the room list. An absent role renders no link at all —
         # the partner contrib that owns that page is not installed.
         urls = overlay_url_templates()

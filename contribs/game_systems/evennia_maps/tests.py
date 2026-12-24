@@ -26,8 +26,10 @@ Run:
 """
 
 import contextlib
+import json
 import re
 import time
+from html import unescape
 from unittest import mock
 
 from django.contrib.auth.models import AnonymousUser
@@ -44,6 +46,7 @@ from rest_framework.test import APIClient
 
 from evennia_links.characters import web_character
 from evennia_maps import direction, layout, placement
+from evennia_maps.blending import edge_shapes
 from evennia_maps.commands import CmdMap
 from evennia_maps.detail import MAX_ITEMS, clean_item, clean_section
 from evennia_maps.models import MapPlane, RoomTile
@@ -122,6 +125,21 @@ def _make_plane(name="Overworld", zstack="", elevation=0):
 
 def _make_room(key):
     return create.create_object(ROOM_TYPECLASS, key=key)
+
+
+def _blending(*order):
+    """Settings for three terrains that blend, lowest first, and one that doesn't."""
+    return override_settings(
+        MAPS_TERRAIN_BLEND=list(order or ("water", "scrub", "forest")),
+        MAPS_TERRAIN_PRECEDENCE=["forest", "water", "scrub", "hall"],
+        MAPS_TERRAINS={
+            "water": {"sprite": "/static/water.png"},
+            "scrub": {"color": "#c5a76a"},
+            "forest": {"sprite": "/static/forest.png"},
+            "hall": {"sprite": "/static/hall.png"},
+        },
+        MAPS_TERRAIN_TILESET={},
+    )
 
 
 class MapsTestCase(EvenniaTest):
@@ -2318,6 +2336,7 @@ class TestPlaneMapView(MapsWebTestCase):
 
 
 @override_settings(ROOT_URLCONF=__name__)
+@override_settings(MAPS_TERRAIN_BLEND=[])
 class TestPlaneMapTerrains(MapsWebTestCase):
     def setUp(self):
         super().setUp()
@@ -2372,6 +2391,134 @@ class TestPlaneMapTerrains(MapsWebTestCase):
         self.assertNotIn("Terrain key", html)
         self.assertNotIn('class="evennia-maps-fallback" fill=', html)
 
+    @override_settings(
+        MAPS_TERRAINS={"forest": {"sprite": "/static/forest.svg"}},
+        MAPS_TERRAIN_PRECEDENCE=["forest"],
+    )
+    def test_without_blending_each_cell_draws_its_own_terrain(self):
+        self.room1.set_terrain({"forest"})
+        placement.place_tile(self.room1, self.plane, 0, 0)
+        placement.place_tile(self.room2, self.plane, 1, 0)
+        for off in (None, []):
+            with self.subTest(setting=off), override_settings(MAPS_TERRAIN_BLEND=off):
+                html = self._render()
+                self.assertNotIn("evennia-maps-art", html)
+                self.assertNotIn("evennia-maps-outline", html)
+                self.assertRegex(
+                    html,
+                    r'<image href="/static/forest.svg"\s+x="32" y="32"\s+width="32" height="32" />',
+                )
+                self.assertRegex(
+                    html,
+                    r'<rect x="64" y="32"\s+width="32" height="32"\s+'
+                    r'class="evennia-maps-fallback" />',
+                )
+
+
+@_blending()
+@override_settings(ROOT_URLCONF=__name__)
+class TestBlendedPlaneMap(MapsWebTestCase):
+    """The static map with MAPS_TERRAIN_BLEND set."""
+
+    def setUp(self):
+        super().setUp()
+        self.plane = _make_plane("Blended")
+
+    def _place(self, x, terrain, *, y=0):
+        room = _make_room(f"{terrain or 'plain'} {x} {y}")
+        if terrain:
+            room.set_terrain({terrain})
+        placement.place_tile(room, self.plane, x, y)
+        return room
+
+    def _svg(self, staff=False):
+        return build_svg_context(visible_tiles_for_plane(self.plane, staff=staff), staff=staff)
+
+    def _render(self):
+        request = _attach(self.factory.get("/map/"), AnonymousUser())
+        response = PlaneMapView.as_view()(request, pk=self.plane.pk)
+        response.render()
+        return response.content.decode()
+
+    @staticmethod
+    def _grid(html):
+        """The map itself, without the terrain key, which repeats every colour."""
+        return html[html.index('class="evennia-maps-svg"') : html.index("</svg>")]
+
+    @staticmethod
+    def _art(svg):
+        """The layers without their random ids."""
+        return {
+            kind: [{key: value for key, value in layer.items() if key != "id"} for layer in layers]
+            for kind, layers in svg["art"].items()
+        }
+
+    def test_terrain_is_layers_beneath_the_outlines(self):
+        self._place(0, "forest")
+        self._place(1, "scrub")
+        self._place(2, "water")
+        self._place(3, "hall")
+        grid = self._grid(self._render())
+        fills = re.findall(r'<path class="evennia-maps-art-fill" d="[^"]+" fill="([^"]+)"', grid)
+        # Lowest first, then the crisp hall.
+        self.assertEqual(len(fills), 4)
+        self.assertEqual(fills[1], "#c5a76a")
+        sprites = dict(re.findall(r'<pattern id="([^"]+)"[^>]*>\s*<image href="([^"]+)"', grid))
+        self.assertEqual(
+            [sprites[fill[5:-1]] for fill in fills if fill != "#c5a76a"],
+            ["/static/water.png", "/static/forest.png", "/static/hall.png"],
+        )
+        self.assertEqual(grid.count('class="evennia-maps-outline"'), 4)
+        self.assertGreater(
+            grid.index('class="evennia-maps-tile"'), grid.rindex("evennia-maps-art-fill")
+        )
+        self.assertNotIn("evennia-maps-fallback", grid)
+
+    def test_a_terrain_with_no_sprite_or_colour_uses_the_default_swatch(self):
+        with override_settings(
+            MAPS_TERRAIN_BLEND=["marsh"], MAPS_TERRAIN_PRECEDENCE=["marsh"], MAPS_TERRAINS={}
+        ):
+            self._place(0, "marsh")
+            self._place(1, "")
+            svg, grid = self._svg(), self._grid(self._render())
+        self.assertEqual(len(svg["art"]["blended"]), 1)
+        self.assertEqual(len(svg["art"]["crisp"]), 1)
+        self.assertEqual(
+            len(re.findall(r'<path class="evennia-maps-art-fill" d="[^"]+" />', grid)), 2
+        )
+
+    def test_two_maps_on_a_page_share_no_ids(self):
+        self._place(0, "forest")
+        self._place(1, "hall")
+        ids = [re.findall(r' id="([^"]+)"', self._grid(self._render())) for _ in range(2)]
+        self.assertEqual([len(found) for found in ids], [2, 2])
+        self.assertEqual(len({*ids[0], *ids[1]}), 4)
+
+    def test_sprites_and_terrain_keys_are_escaped(self):
+        key = 'old "wood" & <stone>'
+        with override_settings(
+            MAPS_TERRAIN_BLEND=[key],
+            MAPS_TERRAIN_PRECEDENCE=[key],
+            MAPS_TERRAINS={key: {"sprite": '/s.png?a="1"&b=<2>'}},
+        ):
+            self._place(0, key)
+            grid = self._grid(self._render())
+        self.assertIn('href="/s.png?a=&quot;1&quot;&amp;b=&lt;2&gt;"', grid)
+        self.assertNotIn(key, grid)
+        for found in re.findall(r' id="([^"]+)"', grid):
+            self.assertRegex(found, r"^evennia-maps-art-[0-9a-f]{8}-c?\d+$")
+
+    def test_a_hidden_neighbour_draws_the_same_as_an_empty_cell(self):
+        self._place(0, "water")
+        hidden = self._place(1, "forest")
+        hidden.db.allow_teleport = "secret"
+        html = self._render()
+        self.assertNotIn("forest", html)
+        with_hidden, staff = self._art(self._svg()), self._art(self._svg(staff=True))
+        self.plane.tiles.filter(room=hidden).delete()
+        self.assertEqual(with_hidden, self._art(self._svg()))
+        self.assertNotEqual(with_hidden, staff)
+
 
 class TestSvgContextQueryCost(MapsWebTestCase):
     """The overlay pass must be one send for the grid, not one per tile."""
@@ -2411,6 +2558,18 @@ class TestSvgContextQueryCost(MapsWebTestCase):
         for i in range(5):
             placement.place_tile(_make_room(f"Real grid {i}"), self.plane, i + 1, 0)
         self.assertEqual(small, self._render())
+
+    def test_blending_adds_no_queries(self):
+        for x in range(3):
+            placement.place_tile(_make_room(f"Blend {x}"), self.plane, x, 0)
+        self.plane.tiles.filter(x=0).update(terrain="water")
+        self.plane.tiles.exclude(x=0).update(terrain="forest")
+        with _provider(_full_provider):
+            with override_settings(MAPS_TERRAIN_BLEND=[]):
+                self._render()
+                off = self._render()
+            with _blending():
+                self.assertEqual(off, self._render())
 
 
 @override_settings(ROOT_URLCONF=__name__)
@@ -2531,6 +2690,15 @@ class TestWebPagesRender(MapsWebTestCase):
         self.assertIn('aria-labelledby="evennia-maps-panel-title"', html)
         self.assertIn('data-tile-detail-url-template="/api/v1/planes/0/tiles/0/detail/"', html)
 
+    def test_live_map_carries_the_edge_shapes_only_when_blending(self):
+        with override_settings(MAPS_TERRAIN_BLEND=[]):
+            html = self._render(PlaneLiveMapView, user=self.account2, pk=self.plane.pk)
+        self.assertNotIn("data-blend-shapes", html)
+        with _blending():
+            html = self._render(PlaneLiveMapView, user=self.account2, pk=self.plane.pk)
+        found = re.search(r'data-blend-shapes="([^"]+)"', html)
+        self.assertEqual(json.loads(unescape(found[1])), list(edge_shapes(32)))
+
     @override_settings(MAPS_TILES_URL_NAME="")
     def test_live_map_explains_itself_when_the_api_is_off(self):
         html = self._render(PlaneLiveMapView, user=self.account2, pk=self.plane.pk)
@@ -2639,6 +2807,7 @@ class TestPlaneTilesApi(MapsApiTestCase):
             "terrain_label",
             "terrain_color",
             "sprite_url",
+            "blend",
             "portals",
             "hangout_type",
             "primary_region_id",
@@ -2738,6 +2907,91 @@ class TestPlaneTilesApi(MapsApiTestCase):
     def test_terrain_display_is_empty_without_a_terrain(self):
         tile = self._tiles(self.client)[0]
         self.assertEqual((tile["terrain_label"], tile["terrain_color"]), ("", ""))
+
+    def _blend_row(self, *terrains):
+        """Rooms in a row from (0, 0) east, setUp's room1 first."""
+        rooms = [self.room1, *(_make_room(f"Row {x}") for x in range(1, len(terrains)))]
+        for x, (room, terrain) in enumerate(zip(rooms, terrains, strict=True)):
+            room.set_terrain({terrain})
+            if x:
+                placement.place_tile(room, self.plane, x, 0)
+        return rooms
+
+    def _blend_by_room(self, client):
+        return {tile["room_id"]: tile["blend"] for tile in self._tiles(client)}
+
+    def test_blend_is_null_when_unset(self):
+        for off in (None, []):
+            with self.subTest(setting=off), _blending(), override_settings(MAPS_TERRAIN_BLEND=off):
+                self.room1.set_terrain({"water"})
+                self.assertIsNone(self._tiles(self.client)[0]["blend"])
+
+    @_blending()
+    def test_blend_of_a_listed_and_an_unlisted_terrain(self):
+        water, hall = self._blend_row("water", "hall")
+        blends = self._blend_by_room(self.client)
+        self.assertEqual(
+            blends[water.id],
+            {"rank": 0, "corners": [[[0, 24]], [[0, 28]], [[0, 16]], [[0, 20]]]},
+        )
+        self.assertEqual(blends[hall.id], {"rank": None, "corners": []})
+
+    @_blending()
+    def test_hidden_neighbour_equals_an_empty_cell(self):
+        water, forest = self._blend_row("water", "forest")
+        forest.db.allow_teleport = "secret"
+        player, staff = self._blend_by_room(self.client2), self._blend_by_room(self.client)
+        self.assertNotIn(forest.id, player)
+        self.assertNotEqual(player[water.id], staff[water.id])
+        self.plane.tiles.filter(room=forest).delete()
+        self.assertEqual(player, self._blend_by_room(self.client2))
+
+    @_blending()
+    def test_blend_is_the_same_across_pages(self):
+        # Three terrains in a row, two to a page: the second and third are
+        # neighbours on different pages.
+        self._blend_row("water", "scrub", "forest")
+        whole = self._blend_by_room(self.client)
+        url = f"{self.base}/planes/{self.plane.pk}/tiles/?page_size=2"
+        paged, pages = {}, 0
+        while url:
+            page = self.client.get(url, format="json")
+            paged.update((tile["room_id"], tile["blend"]) for tile in page.data["results"])
+            url, pages = page.data["next"], pages + 1
+        self.assertEqual(pages, 2)
+        self.assertEqual(paged, whole)
+
+    @_blending()
+    def test_both_maps_get_the_same_blend(self):
+        self._blend_row("water", "scrub", "hall", "forest")
+        svg = build_svg_context(visible_tiles_for_plane(self.plane, staff=True), staff=True)
+        static = {tile["room_id"]: tile["blend"] for tile in svg["tiles"]}
+        self.assertEqual(len(static), 4)
+        self.assertEqual(static, self._blend_by_room(self.client))
+
+    def test_blending_adds_no_queries(self):
+        url = f"{self.base}/planes/{self.plane.pk}/tiles/"
+        with _blending():
+            self._blend_row("water", "forest", "water")
+        with _provider(_full_provider):
+            counts = []
+            for order in ([], ["water", "forest"]):
+                with _blending(), override_settings(MAPS_TERRAIN_BLEND=order):
+                    self.client.get(url, format="json")  # warm session/account lookups
+                    with CaptureQueriesContext(connection) as ctx:
+                        self.client.get(url, format="json")
+                counts.append(len(ctx))
+        self.assertEqual(counts[0], counts[1])
+
+    @_blending()
+    def test_set_terrain_changes_the_neighbours_next_feed(self):
+        near, changed = self._blend_row("water", "scrub")
+        before = {tile["room_id"]: tile for tile in self._tiles(self.client)}
+        self.assertEqual(before, {t["room_id"]: t for t in self._tiles(self.client)})
+        changed.set_terrain({"forest"})
+        after = {tile["room_id"]: tile for tile in self._tiles(self.client)}
+        self.assertNotEqual(before[near.id].pop("blend"), after[near.id].pop("blend"))
+        self.assertEqual(before[near.id], after[near.id])
 
     def test_hangout_type_read_from_the_room(self):
         self.room1.db.hangout_type = "bar"
