@@ -33,13 +33,13 @@ direction, and guests. Hidden, unfindable, ignored and guest all read as
 offline.
 
 Lifecycle, driven by ``SocialCharacterMixin``: ``connection_started`` from
-``at_post_puppet`` (a no-op while a connection status is stored, so a hook
-re-run sends nothing), ``connection_ending`` from ``at_pre_unpuppet`` of the
-last session (judged before Evennia stows the character), and
-``forget_stale_connection`` from ``at_pre_puppet`` of a first session (drops
-a status left by a crash). Reload re-attaches puppets without hooks, so
-nothing fires. Shutdown marks every account disconnected before
-unpuppeting, so an end whose account isn't connected is silent.
+``at_post_puppet`` of the first session (a later session, or a re-run while
+a connection status is stored, does nothing), ``connection_ending`` from
+``at_pre_unpuppet`` of the last session (judged before Evennia stows the
+character), and ``forget_stale_connection`` from ``at_pre_puppet`` of a
+first session (drops a status left by a crash). Reload re-attaches puppets
+without hooks, so nothing fires. Shutdown marks every account disconnected
+before unpuppeting, so an end whose account isn't connected is silent.
 """
 
 import logging
