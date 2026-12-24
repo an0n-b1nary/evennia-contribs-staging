@@ -89,6 +89,192 @@ class RoutineGroupWindow(models.Model):
         ]
 
 
+class RoutineGroupEpoch(models.Model):
+    """Capability row for account-scoped hint occupancy in one fixed window.
+
+    Kept separate from ``RoutineGroupWindow`` so an older installed Notices
+    wheel can continue inserting and updating its existing schema. Matching
+    ``opened_at`` prevents an old wheel's reset from inheriting stale
+    per-account occupancy.
+    """
+
+    window = models.ForeignKey(
+        RoutineGroupWindow, on_delete=models.CASCADE, related_name="scoped_epochs"
+    )
+    opened_at = models.DateTimeField()
+    legacy = models.BooleanField(default=False)
+
+    class Meta:
+        constraints: ClassVar = [
+            models.UniqueConstraint(
+                fields=("window", "opened_at"), name="notices_group_epoch_opened"
+            )
+        ]
+
+
+class RoutineGroupViewer(models.Model):
+    """Accounts that have used the first visible outcome in a scoped window."""
+
+    epoch = models.ForeignKey(RoutineGroupEpoch, on_delete=models.CASCADE, related_name="viewers")
+    account = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+
+    class Meta:
+        constraints: ClassVar = [
+            models.UniqueConstraint(fields=("epoch", "account"), name="notices_group_viewer_once")
+        ]
+
+
+class BoardPostActivity(models.Model):
+    """Content-free account claim for one immutable Boards post identity."""
+
+    class State(models.TextChoices):
+        PENDING = "pending", "Pending arbitration"
+        ACTIVE = "active", "Visible delivery"
+        RESOLVED = "resolved", "Read or hidden"
+        ACKNOWLEDGED = "acknowledged", "Acknowledged or cleared"
+        SETTLED = "settled", "Delivered and no longer replayable"
+
+    account = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="board_post_activities"
+    )
+    post_id = models.PositiveBigIntegerField()
+    board_id = models.PositiveBigIntegerField(null=True, blank=True)
+    post_created_at = models.DateTimeField(null=True, blank=True)
+    post_key = models.CharField(max_length=255)
+    board_subscription_id = models.PositiveBigIntegerField(null=True, blank=True)
+    board_subscription_created_at = models.DateTimeField(null=True, blank=True)
+    board_candidate_at = models.DateTimeField(null=True, blank=True)
+    state = models.CharField(max_length=16, choices=State.choices, default=State.PENDING)
+    current_source = models.CharField(max_length=16, blank=True, default="")
+    current_delivery = models.ForeignKey(
+        "BoardPostDelivery",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="current_for",
+    )
+    delivery_mode = models.CharField(max_length=16, blank=True, default="")
+    acknowledged_at = models.DateTimeField(null=True, blank=True)
+    read_at = models.DateTimeField(null=True, blank=True)
+    cleared_at = models.DateTimeField(null=True, blank=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    resolved_reason = models.CharField(max_length=16, blank=True, default="")
+    hint_attempted_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints: ClassVar = [
+            models.UniqueConstraint(
+                fields=("account", "post_key"), name="notices_board_post_account_key"
+            )
+        ]
+        indexes: ClassVar = [
+            models.Index(fields=("account", "post_id")),
+            models.Index(fields=("account", "board_id")),
+            models.Index(fields=("state", "current_source")),
+        ]
+
+
+class BoardPostDelivery(models.Model):
+    """One account-scoped grant to a receipt, including former winners."""
+
+    class State(models.TextChoices):
+        ACTIVE = "active", "Current delivery"
+        TRANSFERRED = "transferred", "Pending delivery transferred away"
+        RESOLVED = "resolved", "Resolved by reading"
+        ACKNOWLEDGED = "acknowledged", "Acknowledged or cleared"
+        SETTLED = "settled", "Delivered and no longer replayable"
+
+    activity = models.ForeignKey(
+        BoardPostActivity, on_delete=models.CASCADE, related_name="deliveries"
+    )
+    account = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    recipient = models.ForeignKey(Recipient, on_delete=models.CASCADE)
+    receipt = models.ForeignKey(
+        "DeliveryReceipt",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+    item_receipt = models.ForeignKey(
+        "TopicItemReceipt", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    occurrence = models.ForeignKey(
+        "TopicOccurrenceReceipt",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="board_post_deliveries",
+    )
+    source = models.CharField(max_length=16)
+    event_id = models.CharField(max_length=255)
+    fingerprint = models.CharField(max_length=64, blank=True, default="")
+    state = models.CharField(max_length=16, choices=State.choices, default=State.ACTIVE)
+    acknowledged_at = models.DateTimeField(null=True, blank=True)
+    read_at = models.DateTimeField(null=True, blank=True)
+    cleared_at = models.DateTimeField(null=True, blank=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    hint_attempted_at = models.DateTimeField(null=True, blank=True)
+    transferred_at = models.DateTimeField(null=True, blank=True)
+
+    evidence = models.ManyToManyField(
+        "TopicEvidence",
+        through="BoardPostGrantEvidence",
+        related_name="board_post_deliveries",
+    )
+
+    class Meta:
+        constraints: ClassVar = [
+            models.UniqueConstraint(
+                fields=("activity", "account", "recipient", "event_id"),
+                name="notices_board_post_delivery_identity",
+            ),
+            models.UniqueConstraint(
+                fields=("activity", "account", "receipt"),
+                name="notices_board_post_delivery_receipt",
+            ),
+        ]
+        indexes: ClassVar = [models.Index(fields=("receipt", "account"))]
+
+
+class BoardPostCandidate(models.Model):
+    """A positively witnessed pending Topics contender for one account."""
+
+    activity = models.ForeignKey(
+        BoardPostActivity, on_delete=models.CASCADE, related_name="topic_candidates"
+    )
+    account = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    recipient = models.ForeignKey(Recipient, on_delete=models.CASCADE)
+    evidence = models.ForeignKey("TopicEvidence", on_delete=models.CASCADE)
+    created_at = models.DateTimeField(auto_now_add=True)
+    settled_at = models.DateTimeField(null=True, blank=True)
+    settled_reason = models.CharField(max_length=16, blank=True, default="")
+
+    class Meta:
+        constraints: ClassVar = [
+            models.UniqueConstraint(
+                fields=("activity", "account", "recipient", "evidence"),
+                name="notices_board_post_candidate_path",
+            )
+        ]
+
+
+class BoardPostGrantEvidence(models.Model):
+    """Exact witness paths retained for an account's character-owned grant."""
+
+    delivery = models.ForeignKey(BoardPostDelivery, on_delete=models.CASCADE)
+    evidence = models.ForeignKey("TopicEvidence", on_delete=models.CASCADE)
+
+    class Meta:
+        constraints: ClassVar = [
+            models.UniqueConstraint(
+                fields=("delivery", "evidence"), name="notices_board_post_grant_evidence"
+            )
+        ]
+
+
 class NoticeEvent(models.Model):
     """Recheckable source data with independent acknowledgement and history clocks."""
 

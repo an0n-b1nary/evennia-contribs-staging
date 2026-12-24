@@ -70,7 +70,8 @@ class RoundTwoTests(EvenniaCommandTest):
         }
 
     def page(self, *args, **kwargs):
-        return project(*args, **kwargs, page_size=2)
+        kwargs.setdefault("page_size", 2)
+        return project(*args, **kwargs)
 
     def test_command_traversal_reaches_every_interleaved_decision(self):
         self.build_examples()

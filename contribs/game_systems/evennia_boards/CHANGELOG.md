@@ -9,6 +9,17 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.6] - 2026-12-18
+
+- Resolve each covered Board Inbox alert when its post is read or hidden, while
+  keeping partially read board alerts active and leaving subscription read
+  checkpoints unchanged.
+- Deduplicate linked Board post alerts against Topics per account. Immediate
+  delivery wins over summary; Boards wins ties. Topic follows still work without
+  a Board subscription.
+- Add per-subscription-generation handled-post markers so completed source
+  decisions do not reappear in standalone counts or later Inbox discovery.
+
 ## [0.6.5] - 2026-12-18
 
 - The website reads one post at a time. A board's page lists post numbers,

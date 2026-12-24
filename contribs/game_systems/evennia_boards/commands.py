@@ -245,7 +245,8 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
     Reading a post with +bb/new or +bb <board>/<post> marks that post read.
     Replies listed under it stay unread. Catching up marks everything now on
     a board read. Later posts stay unread. In-game and website reading share
-    one read state. Reading doesn't clear Inbox alerts.
+    one read state. Matching Inbox activity resolves as its covered posts are
+    read, but acknowledging an Inbox alert never changes the board read state.
 
     Subscribing turns on account alerts for new board activity.
     IC boards (marked [IC]) hold narrative posts that may earn XP.

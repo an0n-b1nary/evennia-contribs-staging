@@ -97,6 +97,15 @@ delivery uses the existing fixed five-minute window. Where both Topics and
 Plots qualify, a viewer receives only the winning route. Immediate wins over
 summary, and Plots wins ties. Story-thread follows are managed by Plots.
 
+For a directly linked Board post, a Board subscription and a Topic follow on the
+same account produce one alert for that post. Immediate delivery wins over
+summary, and the Board source wins a tie. The account still receives a Topic
+alert when it has no Board subscription. Reading the post resolves that post's
+alert activity for the reading account, whether read in game, on the website,
+by board catch-up, or as an ignored-post placeholder. A multi-post Board alert
+remains until every covered post is read or hidden. Clearing the Inbox entry
+does not change the reader's Board marks, receipts or unread count.
+
 Before subscribing, players can see that a topic exists through the command
 acceptance or a matching profile theme. The subscription creates no historical
 activity. Absence of a provider hides its current notices and does not erase

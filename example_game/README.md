@@ -1593,9 +1593,9 @@ Boards show the latest post and author plus unread counts for the signed-in
 account. Game and website share one account read state: opening a post on the
 website, `+bb <board>/<post>` and `+bb/new` mark that post read; the website's
 Mark board read and `+bb/catchup [<board>]` mark a board read; listing a board
-marks nothing but shown placeholders. `+bb` shows the unread count per board. Reading leaves
-Inbox alerts unchanged. The synthetic golden database includes the read-mark
-table. Characters show online state, last seen, and
+marks nothing but shown placeholders. `+bb` shows the unread count per board.
+Reading resolves the corresponding covered Inbox activity for that account.
+The synthetic golden database includes the read-mark table. Characters show online state, last seen, and
 their `+finger/set role` concept. Last seen records character puppet/unpuppet
 activity, so a web login alone does not make a character look active. Existing
 characters show **Not recorded** until they next connect; demo speakers have
@@ -2182,9 +2182,12 @@ account-wide delivery setting and does not change source history or read state.
 Boards activity uses account-owned Inbox alerts. Try it by subscribing to a
 sandbox board with `+bb/subscribe <board>` and adding a new post. The Inbox
 shows one alert for that board, with the same read and clear state at character
-select and while playing. Reading the post with `+bb/new` or catching up with
-`+bb/catchup` doesn't clear the alert. Turn Boards off, choose immediate, or use
-the default login summary under Notices preferences.
+select and while playing. Reading a post with `+bb/new` or on its web page
+resolves that post's covered activity. The alert stays active while other
+covered posts are unread. Catching up resolves all covered posts read by the
+catch-up. Clearing an Inbox alert leaves Board unread state unchanged. Turn
+Boards off, choose immediate, or use the default login summary under Notices
+preferences.
 
 Calendar is registered as a real Inbox source. `+sandbox/notices` also opts your
 current character into labelled synthetic Calendar selection and invitation

@@ -13,7 +13,12 @@ are mirrored in each contrib and checked by `scripts/check_templates.py`.
 - Use `Not recorded` when a scalar value is absent and `Unattributed` when an
   author or creator is absent. A real system attribution remains `System`.
 - Statuses are Bootstrap 4 badges with text. Colour is supplemental and never
-  the only status signal.
+  the only status signal. A status badge attached to an action link contributes
+  its text to the link name; include the item label and status in `aria-label`
+  when the visible link title alone does not say what the item is.
+- Unread statuses use a visible `Unread` badge and counts use `N unread` on
+  the applicable collection. Omit count badges at zero and use the collection's
+  empty state.
 - Player actions and staff actions appear in separate action groups. Staff-only
   controls remain protected by the view's existing permission checks.
 - Empty states say what belongs in the collection and name the in-game command

@@ -67,6 +67,29 @@ class BoardNoticeSource:
         """Verify provenance and live subscription ownership; skip the account's own posts."""
         if not authorize_context(NoticeContext(context.account, session=context.session)):
             return {event.event_id: Evaluation("invalid") for event in events}
+        # A positive account grant keeps authorized history visible after the
+        # post is archived or its subscription generation ends.
+        grants = {}
+        from django.apps import apps
+
+        if apps.is_installed("evennia_notices"):
+            try:
+                from evennia_notices.board_activity import storage_ready
+                from evennia_notices.models import BoardPostDelivery
+                from evennia_notices.services import _fingerprint
+
+                using = context.account._state.db or "default"
+                if storage_ready(using):
+                    grants = {
+                        row.event_id: (row.state, row.fingerprint)
+                        for row in BoardPostDelivery.objects.using(using).filter(
+                            account_id=context.account.pk,
+                            source="boards",
+                            event_id__in=[event.event_id for event in events],
+                        )
+                    }
+            except (ImportError, LookupError):
+                grants = {}
         subscriptions = (
             Subscription.objects.using(context.account._state.db)
             .filter(pk__in=_ids(events, "subscription"), account_id=context.account.pk)
@@ -79,11 +102,42 @@ class BoardNoticeSource:
             .filter(pk__in=_ids(events, "post"))
             .values_list(*POST_FIELDS)
         }
+        read_metadata = {
+            row[0]: row
+            for row in Post.objects.using(context.account._state.db)
+            .filter(pk__in=_ids(events, "post"))
+            .values_list("pk", "board_id", "post_number", "author_id")
+        }
 
         own = own_character_ids(context.account)
         outcomes = {}
         for event in events:
             payload = event.payload
+            grant = grants.get(event.event_id)
+            if grant:
+                grant_state, fingerprint = grant
+                # Ledger-backed history is authorized by the retained grant,
+                # but only while the immutable source data still matches the
+                # fingerprint captured at delivery time.
+                try:
+                    source_event = NoticeEvent(
+                        event.event_id,
+                        event.occurred_at,
+                        event.subject,
+                        event.actors,
+                        event.payload,
+                        event.replacement_key,
+                        event.action_kind,
+                    )
+                    fingerprint_matches = fingerprint == _fingerprint(source_event)
+                except (NameError, TypeError, ValueError):
+                    fingerprint_matches = False
+                if not fingerprint_matches:
+                    outcomes[event.event_id] = Evaluation("invalid")
+                    continue
+                if grant_state != BoardPostDelivery.State.ACTIVE:
+                    outcomes[event.event_id] = Evaluation("visible")
+                    continue
             expected = None
             if all(
                 type(payload.get(key)) is int
@@ -101,6 +155,21 @@ class BoardNoticeSource:
             valid = expected is not None and event == StoredEvent(
                 **expected.__dict__, recipient_kind="account", recipient_id=context.account.pk
             )
+            if grant and grant[0] != BoardPostDelivery.State.ACTIVE:
+                valid = fingerprint_matches
+            if valid and (not grant or grant[0] == BoardPostDelivery.State.ACTIVE):
+                from evennia_boards.presentation import PolicyContext, unread_post_metadata
+
+                metadata = read_metadata.get(payload["post"])
+                valid = bool(
+                    metadata
+                    and unread_post_metadata(
+                        context.account,
+                        [metadata],
+                        context=PolicyContext(context.account),
+                        persist_hidden=False,
+                    )
+                )
             outcomes[event.event_id] = Evaluation("visible" if valid else "invalid")
         return outcomes
 
@@ -108,15 +177,21 @@ class BoardNoticeSource:
         """Show only current public board names or generic Boards navigation."""
         if any(outcome.status != "visible" for outcome in self.evaluate(events, context).values()):
             raise ValueError("Board activity changed before presentation")
-        if len(events) > 1:
+        board_ids = {event.payload.get("board") for event in events}
+        if len(board_ids) != 1 or not all(type(board_id) is int for board_id in board_ids):
             return RenderedNotice("New activity on your subscribed boards.", (_board_action(),))
-        [event] = events
-        board_id = event.payload["board"]
+        board_id = next(iter(board_ids))
         name = (
             Board.objects.using(context.account._state.db)
             .values_list("name", flat=True)
-            .get(pk=board_id)
+            .filter(pk=board_id)
+            .first()
         )
+        if name is None:
+            return RenderedNotice(
+                "New activity on a board you followed.",
+                (_board_action(),),
+            )
         return RenderedNotice(f"New activity on {name}", (_board_action(board_id),))
 
 
