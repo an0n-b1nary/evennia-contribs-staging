@@ -6,6 +6,7 @@ form, plane IDs are read from `/map/` rather than assumed, and each check
 writes the measurements it judged by, plus screenshots, to evidence/maps/.
 """
 
+import base64
 import json
 import re
 import traceback
@@ -37,10 +38,12 @@ PIN_PX = 16
 CELLS_JS = """() => [...document.querySelectorAll(
     '#evennia-maps-live img.evennia-maps-tile,'
     + ' #evennia-maps-live path.evennia-maps-tile-blank,'
+    + ' #evennia-maps-live path.evennia-maps-outline,'
     + ' #evennia-maps-live path.evennia-maps-portal-cell')].map((el) => {
   const r = el.getBoundingClientRect();
   const kind = el.tagName.toLowerCase() === 'img' ? 'sprite'
-    : el.classList.contains('evennia-maps-portal-cell') ? 'portal' : 'blank';
+    : el.classList.contains('evennia-maps-portal-cell') ? 'portal'
+    : el.classList.contains('evennia-maps-outline') ? 'outline' : 'blank';
   return {kind, x: r.left, y: r.top, w: r.width, h: r.height,
           src: el.getAttribute('src') || '', fill: el.getAttribute('fill') || '',
           loaded: kind !== 'sprite' || (el.complete && el.naturalWidth > 0),
@@ -83,7 +86,8 @@ CASINGS_JS = """() => [...document.querySelectorAll('#evennia-maps-live path.eve
 PAINTED_AT_JS = """([x, y]) => {
   const pane = document.querySelector('.leaflet-evennia-maps-now-pane');
   const glows = [...document.querySelectorAll('path.evennia-maps-now')];
-  const tiles = [...document.querySelectorAll('img.evennia-maps-tile')];
+  const tiles = [...document.querySelectorAll(
+    'img.evennia-maps-tile, path.evennia-maps-outline')];
   pane.style.pointerEvents = 'auto';
   glows.forEach((el) => { el.style.pointerEvents = 'visibleStroke'; });
   tiles.forEach((el) => { el.style.pointerEvents = 'auto'; });
@@ -96,6 +100,65 @@ PAINTED_AT_JS = """([x, y]) => {
     tiles.forEach((el) => { el.style.pointerEvents = ''; });
   }
 }"""
+
+# The colour of each point of a screenshot: what is drawn, whatever drew it.
+PIXELS_JS = """async ([png, points]) => {
+  const image = new Image();
+  image.src = 'data:image/png;base64,' + png;
+  await image.decode();
+  const canvas = document.createElement('canvas');
+  canvas.width = image.width;
+  canvas.height = image.height;
+  const g = canvas.getContext('2d', {willReadFrequently: true});
+  g.drawImage(image, 0, 0);
+  return points.map(([x, y]) => [...g.getImageData(x, y, 1, 1).data.slice(0, 3)]);
+}"""
+
+# The colour each tile should be: its sprite's middle, else its terrain's
+# colour, else the default; and the bare canvas and the portal cells' fill.
+COLOURS_JS = """async (tiles) => {
+  const style = getComputedStyle(document.getElementById('evennia-maps-live') || document.body);
+  const g = Object.assign(document.createElement('canvas'), {width: 1, height: 1})
+    .getContext('2d', {willReadFrequently: true});
+  const read = () => [...g.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+  const colour = (value) => { g.fillStyle = value; g.fillRect(0, 0, 1, 1); return read(); };
+  const themed = (name, value) =>
+    colour(style.getPropertyValue('--evennia-maps-' + name).trim() || value);
+  const rooms = {};
+  for (const tile of tiles) {
+    if (tile.portals.length) {
+      rooms[tile.room_name] = themed('portal-fill', '#2b2536');
+    } else if (tile.sprite_url) {
+      const image = new Image();
+      image.src = tile.sprite_url;
+      await image.decode();
+      g.drawImage(image, image.width / 2, image.height / 2, 1, 1, 0, 0, 1, 1);
+      rooms[tile.room_name] = read();
+    } else {
+      rooms[tile.room_name] = tile.terrain_color ? colour(tile.terrain_color)
+        : themed('tile', '#3a3a3a');
+    }
+  }
+  return {rooms, canvas: colour(style.backgroundColor), tile: themed('tile', '#3a3a3a')};
+}"""
+
+# Where the terrain layer puts the north-west corner of each [x, y] cell, and
+# how wide it draws one; and how many layers and drawings there are.
+ART_JS = """(cells) => {
+  const groups = [...document.querySelectorAll('.leaflet-evennia-maps-art-pane g.evennia-maps-art')];
+  const at = groups[0].getScreenCTM();
+  return {groups: groups.length,
+          drawings: document.querySelectorAll('.leaflet-evennia-maps-art-pane svg').length,
+          pitch: at.a * 32,
+          corners: cells.map(([x, y]) => {
+            const p = new DOMPoint(x * 32, -(y + 1) * 32).matrixTransform(at);
+            return [p.x, p.y]; })};
+}"""
+
+# The map's position and the drawn position of its terrain and its cells.
+VIEW_JS = """() => [document.querySelector('.leaflet-map-pane').style.transform,
+  document.querySelector('g.evennia-maps-art').getAttribute('transform'),
+  document.querySelector('path.evennia-maps-outline').getAttribute('d')].join('|')"""
 
 SET_HIDDEN_JS = """(hidden) => {
   Object.defineProperty(document, 'hidden', {configurable: true, get: () => hidden});
@@ -122,7 +185,9 @@ def place_cells(cells, box, tiles, label="grid"):
     find a cell of the right kind and sprite at its own grid position, north
     up. Pure geometry, so it holds at any zoom. Leaflet clips SVG paths to the
     visible map, so a path cell not wholly inside `box` is counted but not
-    measured. Raises AssertionError when no placement fits.
+    measured; an outline is never clipped. Outlines don't say which terrain they
+    are over, so a layout that fits in two places is an error too. Raises
+    AssertionError unless exactly one placement fits.
     """
     assert len(cells) == len(tiles), (label, len(cells), len(tiles))
 
@@ -130,15 +195,22 @@ def place_cells(cells, box, tiles, label="grid"):
         # A path clipped away entirely collapses to an empty box.
         return cell["kind"] == "sprite" or (
             cell["w"] > 0
-            and cell["x"] >= box["x"] - 1
-            and cell["y"] >= box["y"] - 1
-            and cell["x"] + cell["w"] <= box["x"] + box["width"] + 1
-            and cell["y"] + cell["h"] <= box["y"] + box["height"] + 1
+            and (
+                cell["kind"] == "outline"
+                or (
+                    cell["x"] >= box["x"] - 1
+                    and cell["y"] >= box["y"] - 1
+                    and cell["x"] + cell["w"] <= box["x"] + box["width"] + 1
+                    and cell["y"] + cell["h"] <= box["y"] + box["height"] + 1
+                )
+            )
         )
 
     def kind(tile):
         if tile["portals"]:
             return "portal"
+        if tile["blend"]:
+            return "outline"
         return "sprite" if tile["sprite_url"] else "blank"
 
     shown = [cell for cell in cells if measurable(cell)]
@@ -151,6 +223,7 @@ def place_cells(cells, box, tiles, label="grid"):
     max_y = max(tile["y"] for tile in tiles)
     # Anchor the grid on one measured cell by trying each tile it could be.
     anchor = shown[0]
+    fits = []
     for guess in tiles:
         if kind(guess) != anchor["kind"] or (
             anchor["kind"] == "sprite" and guess["sprite_url"] != anchor["src"]
@@ -181,13 +254,25 @@ def place_cells(cells, box, tiles, label="grid"):
                 by_room[tile["room_name"]] = cell
             else:
                 if not at:
-                    return {
+                    layout = {
                         "origin_px": [left, top],
                         "pitch_px": pitch,
                         "cells": placed,
                         "unmeasured_clipped": len(cells) - len(shown),
-                    }, by_room
-    raise AssertionError(f"{label}: no grid placement matches the feed: {cells}")
+                    }
+                    fits.append((layout, by_room))
+    assert fits, f"{label}: no grid placement matches the feed: {cells}"
+    assert len(fits) == 1, f"{label}: {len(fits)} grid placements match the feed: {cells}"
+    return fits[0]
+
+
+def close(colour, expected, tolerance=12):
+    """Two RGB colours match, channel by channel."""
+    return all(abs(a - b) <= tolerance for a, b in zip(colour, expected, strict=True))
+
+
+def rgb_distance(first, second):
+    return sum((a - b) ** 2 for a, b in zip(first, second, strict=True)) ** 0.5
 
 
 class MapSuite:
@@ -419,9 +504,13 @@ class MapSuite:
         expect(svg).to_be_visible()
         drawn = svg.evaluate(
             """svg => [...svg.querySelectorAll('g.evennia-maps-tile')].map((g) => {
-              const art = g.querySelector('image, rect');
-              return {title: g.querySelector('title').textContent, kind: art.tagName,
-                      x: +art.getAttribute('x'), y: +art.getAttribute('y')};
+              const cell = g.querySelector('image, rect');
+              const r = cell.getBoundingClientRect();
+              const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+              return {title: g.querySelector('title').textContent,
+                      kind: cell.getAttribute('class'),
+                      x: +cell.getAttribute('x'), y: +cell.getAttribute('y'),
+                      hit: hit === cell && hit.parentNode.querySelector('title').textContent};
             })"""
         )
         tiles = self.feed[OVERWORLD]
@@ -432,11 +521,16 @@ class MapSuite:
         assert len(drawn) == len(tiles), drawn
         archive, plaza = by_room["The Archive"], by_room["Sandbox Plaza"]
         assert archive["x"] == plaza["x"] and archive["y"] < plaza["y"], (archive, plaza)
-        assert by_room["The Causeway"]["kind"] == "rect", by_room["The Causeway"]
+        # Terrain is drawn beneath: a cell is an outline that still takes the
+        # pointer, so its title shows on hover.
+        for name, cell in by_room.items():
+            assert cell["kind"] == "evennia-maps-outline", (name, cell)
+            assert cell["hit"] == cell["title"], (name, cell)
         self.note("static_overworld", by_room)
         for hidden in ("The Warren", "Arrival Hall", "Posing Studio"):
             assert hidden not in page.content(), hidden
         self.shot(page, "map-static-overworld-player", full_page=True)
+        self.static_blend(page)
         self.live(page, self.ids[OVERWORLD])
         assert page.evaluate("window.L && L.version") == "1.9.4"
         # leaflet.css positions the panes; without it they fall into normal flow.
@@ -453,6 +547,38 @@ class MapSuite:
         self.note("overworld_fitted", layout)
         self.shot(page, "live-overworld-player")
         self.labelled = labelled
+
+    def static_blend(self, page):
+        """The static map's own drawing, enlarged to 128 px a cell."""
+        page.evaluate(
+            """() => { const svg = document.querySelector('svg.evennia-maps-svg');
+              for (const side of ['width', 'height']) {
+                svg.setAttribute(side, svg.getAttribute(side) * 4); } }"""
+        )
+        boxes = page.evaluate(
+            """() => {
+              const cells = [...document.querySelectorAll('.evennia-maps-svg .evennia-maps-tile')];
+              const named = (name) => cells.find(
+                (g) => g.querySelector('title').textContent.startsWith(name)).querySelector('rect');
+              named('The Causeway').scrollIntoView({block: 'center', inline: 'center'});
+              // On whole pixels, so a sample is a known depth from a border.
+              const left = named('The Causeway').getBoundingClientRect().left;
+              document.querySelector('.evennia-maps-svg').style.marginLeft =
+                `${Math.ceil(left) - left}px`;
+              return ['Harbor Steps', 'The Causeway'].map((name) => {
+                const r = named(name).getBoundingClientRect();
+                return {x: r.left, y: r.top, w: r.width, h: r.height}; });
+            }"""
+        )
+        page.mouse.move(1, 1)
+        tiles = [t for t in self.feed[OVERWORLD] if t["room_name"] in (QUIET, "The Causeway")]
+        rooms = self.colours(page, tiles)["rooms"]
+        centres = [(b["x"] + b["w"] / 2, b["y"] + b["h"] / 2) for b in boxes]
+        found = self.painted(page, centres)
+        assert close(found[0], rooms[QUIET]) and close(found[1], rooms["The Causeway"]), found
+        strays = self.edge_strays(page, *boxes, rooms[QUIET], rooms["The Causeway"])
+        self.note("static_blended_edge", {"rows_showing_the_other": strays})
+        self.shot(page, "map-static-blended-edge")
 
     def geometry_at_limits(self):
         page = self.player
@@ -531,64 +657,410 @@ class MapSuite:
         sprited = {t["terrain_label"] for t in feed.values() if t["sprite_url"]}
         assert {e["label"] for e in entries if e["swatch"] == "img"} == sprited, entries
         causeway, causeway_text = self.labelled["The Causeway"]
-        assert causeway["kind"] == "blank", causeway
+        assert causeway["kind"] == "outline", causeway
         assert scrub in causeway_text and "The Waterfront" in causeway_text, causeway_text
-        before = page.locator("path.evennia-maps-tile-blank").first.get_attribute("fill")
+        washed = page.locator('path.evennia-maps-outline[fill-opacity="0.25"]')
+        assert washed.count() == 0
         page.mouse.move(causeway["x"] + causeway["w"] / 2, causeway["y"] + causeway["h"] / 2)
         page.wait_for_timeout(150)
-        after = page.locator("path.evennia-maps-tile-blank").first.get_attribute("fill")
-        assert before != after, (before, after)
-        market, _ = self.labelled["Market Row"]
-        page.mouse.move(market["x"] + market["w"] / 2, market["y"] + market["h"] / 2)
-        page.wait_for_timeout(150)
-        hovered = page.locator("img.evennia-maps-tile:hover").evaluate(
-            "node => getComputedStyle(node).filter"
-        )
-        assert "brightness" in hovered, hovered
-        self.shot(page, "live-hover-sprite")
+        assert washed.count() == 1
+        box = washed.bounding_box()
+        assert abs(box["x"] - causeway["x"]) <= 2 and abs(box["y"] - causeway["y"]) <= 2, box
+        self.shot(page, "live-hover")
         page.mouse.move(1, 1)
-        self.note(
-            "hover",
-            {"fallback_fill": [before, after], "sprite_filter": hovered},
-        )
+        page.wait_for_timeout(150)
+        assert washed.count() == 0
 
     def fallback_contrast(self):
         # The seed puts one fallback swatch beside sprites so the difference
         # can be seen. Sample what was actually drawn, cell by cell.
         page = self.player
-        colours = page.evaluate(
-            """() => [...document.querySelectorAll('#evennia-maps-live img.evennia-maps-tile,'
-                + ' #evennia-maps-live path.evennia-maps-tile-blank')].map((el) => {
-              if (el.tagName === 'IMG') {
-                const canvas = document.createElement('canvas');
-                canvas.width = canvas.height = 1;
-                const g = canvas.getContext('2d');
-                g.drawImage(el, el.naturalWidth / 2, el.naturalHeight / 2, 1, 1, 0, 0, 1, 1);
-                return {src: el.getAttribute('src'), rgb: [...g.getImageData(0, 0, 1, 1).data.slice(0, 3)]};
-              }
-              const probe = document.createElement('canvas').getContext('2d');
-              probe.fillStyle = el.getAttribute('fill');
-              const hex = probe.fillStyle.slice(1);
-              return {fill: el.getAttribute('fill'),
-                      rgb: [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16))};
-            })"""
-        )
-        fallback = [c for c in colours if "fill" in c]
-        sprites = {c["src"]: c["rgb"] for c in colours if "src" in c}
+        self.settle(page)
+        tiles = {tile["room_name"]: tile for tile in self.feed[OVERWORLD]}
+        names = [name for name, tile in tiles.items() if not tile["portals"]]
+        painted = dict(zip(names, self.painted(page, self.centres(names)), strict=True))
+        causeway = tiles["The Causeway"]
+        assert causeway["terrain_color"] and not causeway["sprite_url"], causeway
         distances = {
-            src: round(
-                sum((a - b) ** 2 for a, b in zip(rgb, fallback[0]["rgb"], strict=True)) ** 0.5
-            )
-            for src, rgb in sprites.items()
+            name: round(rgb_distance(painted[name], painted["The Causeway"]))
+            for name in names
+            if tiles[name]["sprite_url"]
         }
-        self.note(
-            "fallback_contrast",
-            {"fallback": fallback, "sprites": sprites, "rgb_distance": distances},
-        )
+        self.note("fallback_contrast", {"painted": painted, "rgb_distance": distances})
         closest = min(distances, key=distances.get)
         assert distances[closest] >= 48, (
-            f"The fallback swatch {fallback[0]['fill']} is hard to tell from {closest} "
+            f"The Causeway's {causeway['terrain_color']} is hard to tell from {closest} "
             f"(RGB distance {distances[closest]})"
+        )
+
+    # -- drawn terrain -----------------------------------------------------
+
+    def painted(self, page, points):
+        """The RGB on screen at each (x, y)."""
+        png = base64.b64encode(page.screenshot()).decode()
+        return page.evaluate(PIXELS_JS, [png, [[int(x), int(y)] for x, y in points]])
+
+    def colours(self, page, tiles):
+        return page.evaluate(COLOURS_JS, tiles)
+
+    def settle(self, page):
+        """Nothing over the terrain but the cells: no glow, pointer or tooltip."""
+        self.overlay(page, "Active now", False)
+        page.mouse.move(1, 1)
+        expect(page.locator(".leaflet-tooltip")).to_have_count(0)
+
+    def centres(self, names):
+        """The middles of cells as last labelled."""
+        cells = [self.labelled[name][0] for name in names]
+        return [(cell["x"] + cell["w"] / 2, cell["y"] + cell["h"] / 2) for cell in cells]
+
+    def edge_strays(self, page, west, east, west_rgb, east_rgb):
+        """Rows, 3 px either side of two cells' shared border, that show the other's terrain."""
+        rows = [west["y"] + at for at in range(2, int(west["h"]) - 2)]
+        # The third pixel in from the border, on each side.
+        inside_west = self.painted(page, [(east["x"] - 3, y) for y in rows])
+        inside_east = self.painted(page, [(east["x"] + 2, y) for y in rows])
+        strays = [
+            sum(close(rgb, east_rgb) for rgb in inside_west),
+            sum(close(rgb, west_rgb) for rgb in inside_east),
+        ]
+        assert min(strays) >= 10, ("the border is not a drawn edge", strays)
+        return strays
+
+    def visible_centres(self, page, by_room):
+        """Room -> its cell's middle, for cells whose middle is on show in the map."""
+        found = {}
+        for name, cell in by_room.items():
+            # A quarter in: a portal's glyph covers its middle. A tiny portal
+            # is all border and glyph.
+            if cell["kind"] == "portal" and cell["w"] < 16:
+                continue
+            part = 0.25 if cell["kind"] == "portal" else 0.5
+            point = [cell["x"] + cell["w"] * part, cell["y"] + cell["h"] * part]
+            if page.evaluate(
+                "([x, y]) => { const hit = document.elementFromPoint(x, y);"
+                " return !!(hit && hit.closest('.leaflet-overlay-pane')); }",
+                point,
+            ):
+                found[name] = point
+        return found
+
+    def art_check(self, page, tiles, label, colours=True):
+        """One terrain layer, lined up with the cells, each cell its own colour."""
+        layout, by_room = self.layout(page, tiles, label)
+        at = {tile["room_name"]: [tile["x"], tile["y"]] for tile in tiles}
+        art = page.evaluate(ART_JS, [at[name] for name in by_room])
+        assert art["groups"] == 1 and art["drawings"] == 1, (label, art)
+        assert abs(art["pitch"] - layout["pitch_px"]) <= 0.5, (label, art, layout)
+        for (name, cell), (x, y) in zip(by_room.items(), art["corners"], strict=True):
+            # Leaflet rounds a cell's corners to whole pixels.
+            assert abs(x - cell["x"]) <= 1 and abs(y - cell["y"]) <= 1, (label, name, x, y, cell)
+        if not colours:
+            return {"pitch_px": layout["pitch_px"]}
+        expected = self.colours(page, tiles)["rooms"]
+        points = self.visible_centres(page, by_room)
+        assert points, label
+        found = dict(zip(points, self.painted(page, points.values()), strict=True))
+        wrong = {n: (rgb, expected[n]) for n, rgb in found.items() if not close(rgb, expected[n])}
+        assert not wrong, (label, wrong)
+        return {"pitch_px": layout["pitch_px"], "painted": found}
+
+    def zoom(self, page, direction, steps):
+        for _ in range(steps):
+            page.locator(f".leaflet-control-zoom-{direction}").click()
+            page.wait_for_timeout(350)
+
+    def route_feed(self, page, change):
+        """Serve the overworld feed with its results passed through `change`; returns undo."""
+        path = f"/api/v1/planes/{self.ids[OVERWORLD]}/tiles/"
+
+        def is_tile_feed(url):
+            return urlsplit(url).path == path
+
+        def handler(route):
+            response = route.fetch()
+            payload = response.json()
+            payload["results"] = change(payload["results"])
+            payload["count"] = len(payload["results"])
+            route.fulfill(response=response, json=payload)
+
+        page.route(is_tile_feed, handler)
+        return lambda: page.unroute(is_tile_feed, handler)
+
+    def blended_edges(self):
+        page = self.player
+        tiles = self.feed[OVERWORLD]
+        by_name = {tile["room_name"]: tile for tile in tiles}
+        self.settle(page)
+        noted = {"fitted": self.art_check(page, tiles, "blend fitted")}
+        assert noted["fitted"]["pitch_px"] >= 128, noted
+        cells = {name: cell for name, (cell, _) in self.labelled.items()}
+        colours = self.colours(page, tiles)
+        rooms, canvas = colours["rooms"], colours["canvas"]
+        harbor, causeway = cells[QUIET], cells["The Causeway"]
+        noted["harbor_causeway_rows"] = self.edge_strays(
+            page, harbor, causeway, rooms[QUIET], rooms["The Causeway"]
+        )
+
+        def along(cell, side, depth):
+            """Points along one side, `depth` px inside the cell (outside if negative)."""
+            span = [part / 100 for part in range(12, 89, 2)]
+            x0, y0, x1, y1 = cell["x"], cell["y"], cell["x"] + cell["w"], cell["y"] + cell["h"]
+            if side in "ns":
+                y = y0 + depth if side == "n" else y1 - depth
+                return [(x0 + cell["w"] * part, y) for part in span]
+            x = x0 + depth if side == "w" else x1 - depth
+            return [(x, y0 + cell["h"] * part) for part in span]
+
+        # A crisp cell keeps a straight border, and so does whatever is beside it.
+        opposite = {"n": "s", "s": "n", "e": "w", "w": "e"}
+        crisp = (
+            ("Sandbox Plaza", "w", GARDEN),
+            ("Sandbox Plaza", "s", QUIET),
+            ("The Archive", "n", "The Overlook"),
+        )
+        for name, side, other in crisp:
+            assert by_name[name]["blend"]["rank"] is None, by_name[name]
+            for cell, edge in ((name, side), (other, opposite[side])):
+                found = self.painted(page, along(cells[cell], edge, 3))
+                assert all(close(rgb, rooms[cell]) for rgb in found), (cell, edge, found)
+        # Terrain runs straight to an empty side, and not past it.
+        for name, sides in (("The Overlook", "nwe"), (GARDEN, "nws"), (QUIET, "ws")):
+            for side in sides:
+                inner = self.painted(page, along(cells[name], side, 3))
+                outer = self.painted(page, along(cells[name], side, -4))
+                assert all(close(rgb, rooms[name]) for rgb in inner), (name, side, inner)
+                assert all(close(rgb, canvas) for rgb in outer), (name, side, outer)
+        self.shot(page, "live-blended-edges")
+
+        self.zoom_to_limit(page, "in")
+        noted["max"] = self.art_check(page, tiles, "blend zoom max")
+        self.shot(page, "live-blended-zoom-max")
+        self.zoom_to_limit(page, "out")
+        # At the last step a cell is 2 px wide and its outline covers it.
+        noted["min"] = self.art_check(page, tiles, "blend zoom min", colours=False)
+        self.zoom(page, "in", 1)
+        noted["min + 1"] = self.art_check(page, tiles, "blend zoom min + 1")
+
+        # Four cells that all blend draw one whole piece, which the seeded map
+        # never does: a higher terrain in the north-east corner alone.
+        low, high = QUIET, "The Causeway"
+        # The pieces at each corner point, as blending.blend_tiles() gives them.
+        points = {
+            (0, 2): [[0, 24]],
+            (1, 2): [[0, 24], [0, 28], [1, 26]],
+            (2, 2): [[1, 28]],
+            (0, 1): [[0, 20], [0, 24]],
+            (1, 1): [[0, 15], [1, 2]],
+            (2, 1): [[0, 16], [0, 28], [1, 17]],
+            (0, 0): [[0, 20]],
+            (1, 0): [[0, 16], [0, 20]],
+            (2, 0): [[0, 16]],
+        }
+
+        def two_by_two(results):
+            """Three low cells and a high one in the north-east."""
+            source = {tile["room_name"]: tile for tile in results}
+            made = []
+            for x, y in ((0, 1), (1, 1), (0, 0), (1, 0)):
+                rank = int((x, y) == (1, 1))
+                around = [(x, y + 1), (x + 1, y + 1), (x + 1, y), (x, y)]
+                made.append(
+                    {
+                        **source[high if rank else low],
+                        "x": x,
+                        "y": y,
+                        "room_id": 900 + len(made),
+                        "room_name": f"Block {x} {y}",
+                        "blend": {"rank": rank, "corners": [points[point] for point in around]},
+                    }
+                )
+            return made
+
+        undo = self.route_feed(page, two_by_two)
+        try:
+            self.live(page, self.ids[OVERWORLD])
+            self.settle(page)
+            cell = self.label_cells(page)["Block 1 1"][0]
+            page.mouse.move(1, 1)
+            expect(page.locator(".leaflet-tooltip")).to_have_count(0)
+            assert cell["w"] >= 128, cell
+            # In from the shared corner, the cell's south-west one.
+            near, far = self.painted(
+                page,
+                [(cell["x"] + px, cell["y"] + cell["h"] - px) for px in (10, 30)],
+            )
+            assert close(near, rooms[low]) and close(far, rooms[high]), (near, far, rooms)
+            noted["whole_piece"] = {"10 px in": near, "30 px in": far}
+            self.shot(page, "live-blended-block")
+        finally:
+            undo()
+        self.note("blended_edges", noted)
+
+    def terrain_follows_a_drag(self):
+        # Leaflet updates its drawings when a drag ends; the terrain must not
+        # wait for that.
+        page = self.player
+        tiles = self.feed[OVERWORLD]
+        self.settle(page)
+        self.zoom_to_limit(page, "in")
+        self.zoom(page, "out", 1)
+        box = page.locator("#evennia-maps-live").bounding_box()
+        view_x, top, height = box["x"] + box["width"] / 2, box["y"], box["height"]
+
+        def overlook():
+            _, by_room = self.layout(page, tiles, "drag")
+            cell = by_room["The Overlook"]
+            return cell["x"] + cell["w"] / 2, cell["y"] + cell["h"] / 2
+
+        def drag(dx, dy, release=True):
+            """Drag the map by up to one screenful; the pointer starts where there is room."""
+            x = view_x - dx / 2
+            y = top + height / 2 - dy / 2
+            page.mouse.move(x, y)
+            page.mouse.down()
+            page.mouse.move(x + dx, y + dy, steps=12)
+            if release:
+                # Hold still first, or Leaflet throws the map on.
+                page.wait_for_timeout(200)
+                page.mouse.up()
+                page.wait_for_timeout(400)
+
+        # Push the Overlook out past the top edge, level with the view's middle.
+        for _ in range(12):
+            x, y = overlook()
+            dx = max(-400, min(400, view_x - x))
+            dy = max(-0.8 * height, min(0.0, top - 0.3 * height - y))
+            if abs(dx) < 2 and dy > -2:
+                break
+            drag(dx, dy)
+        x, y = overlook()
+        outside = (top - y) / height
+        assert outside > 0.1, ("the Overlook started inside the drawn area", outside)
+        assert (top + 60 - y) < 0.9 * height, ("too far to bring back in one drag", outside)
+        down = top + 60 - y
+        drag(0, down, release=False)
+        try:
+            expected = self.colours(page, tiles)["rooms"]["The Overlook"]
+            found = self.painted(page, [(x, top + 60)])[0]
+            self.shot(page, "live-blended-mid-drag")
+        finally:
+            page.mouse.up()
+        self.note(
+            "terrain_follows_a_drag",
+            {"started_outside": round(outside, 2), "dragged_px": down, "painted": found},
+        )
+        assert close(found, expected), ("bare canvas mid-drag", found, expected)
+
+    def redraws_only_when_it_must(self):
+        page = self.open(self.browser, "alice")
+        page.clock.install()
+        self.live(page, self.ids[OVERWORLD])
+        page.clock.pause_at(page.evaluate("Date.now()") + 1000)
+        self.settle(page)
+        group = "document.querySelector('g.evennia-maps-art')"
+
+        def refreshed(action):
+            with page.expect_response(lambda response: TILE_FEED.search(response.url)):
+                action()
+            page.wait_for_timeout(300)
+
+        page.evaluate(f"() => {{ {group}.kept = true; }}")
+        refreshed(lambda: page.clock.run_for(60_000))
+        assert page.evaluate(f"{group}.kept") is True, "an unchanged refresh redrew the terrain"
+
+        # Only Harbor's edges change, and one piece has a rank no tile has: the
+        # floor is drawn again, that piece in the default swatch colour.
+        def altered(results):
+            harbor = next(tile for tile in results if tile["room_name"] == QUIET)
+            harbor["blend"]["corners"][3].append([9, 20])
+            return results
+
+        undo = self.route_feed(page, altered)
+        try:
+            refreshed(lambda: page.clock.run_for(60_000))
+        finally:
+            undo()
+        assert page.evaluate(f"{group}.kept") is None, "a neighbour's change did not redraw"
+        tiles = self.feed[OVERWORLD]
+        _, by_room = self.layout(page, tiles, "after a neighbour changed")
+        assert len(by_room) == len(tiles), sorted(by_room)
+        harbor = by_room[QUIET]
+        south_west = (harbor["x"] + harbor["w"] / 4, harbor["y"] + harbor["h"] * 3 / 4)
+        north_east = (harbor["x"] + harbor["w"] * 3 / 4, harbor["y"] + harbor["h"] / 4)
+        colours = self.colours(page, tiles)
+        unknown, own = self.painted(page, [south_west, north_east])
+        assert close(unknown, colours["tile"]) and close(own, colours["rooms"][QUIET]), (
+            unknown,
+            own,
+        )
+        refreshed(lambda: page.clock.run_for(60_000))
+        noted = {"unknown_rank": unknown, "restored": self.art_check(page, tiles, "restored")}
+
+        # Floors share one drawing, which holds only the floor on show.
+        for name in (UNDERCROFT, OVERWORLD, UNDERCROFT):
+            self.base_layer(page, name)
+            noted[f"on {name}"] = self.art_check(page, self.feed[name], f"terrain of {name}")
+        held = []
+
+        def hold_first(route):
+            if held:
+                route.continue_()
+            else:
+                held.append(route)
+
+        page.route(TILE_FEED, hold_first)
+        page.clock.run_for(60_000)
+        for _ in range(50):
+            if held:
+                break
+            page.wait_for_timeout(100)
+        assert held, "no refresh to hold"
+        self.base_layer(page, OVERWORLD)
+        with page.expect_response(lambda response: TILE_FEED.search(response.url)):
+            held[0].continue_()
+        page.unroute(TILE_FEED, hold_first)
+        page.wait_for_timeout(500)
+        noted["switched mid-refresh"] = self.art_check(page, tiles, "switched mid-refresh")
+        self.shot(page, "live-blended-after-floor-switches")
+        page.close()
+        self.note("redraws", noted)
+
+    def blending_off(self):
+        """A feed with no blend data, as when MAPS_TERRAIN_BLEND is unset."""
+        page = self.player
+
+        def without_blend(results):
+            return [{**tile, "blend": None} for tile in results]
+
+        undo = self.route_feed(page, without_blend)
+        try:
+            self.live(page, self.ids[OVERWORLD])
+            tiles = without_blend(self.feed[OVERWORLD])
+            _, labelled = self.grid_check(page, tiles, "blending off")
+            kinds = {name: cell["kind"] for name, (cell, _) in labelled.items()}
+            assert not page.locator(".leaflet-evennia-maps-art-pane").count()
+            assert not page.locator("path.evennia-maps-outline").count()
+            assert kinds.pop("The Causeway") == "blank", kinds
+            assert kinds.pop("Consulate Hall") == "portal", kinds
+            assert set(kinds.values()) == {"sprite"}, kinds
+            swatch = page.locator("path.evennia-maps-tile-blank")
+            before = swatch.get_attribute("fill")
+            self.hover_label(page, labelled["The Causeway"][0])
+            after = swatch.get_attribute("fill")
+            assert before != after, (before, after)
+            self.hover_label(page, labelled["Market Row"][0])
+            page.wait_for_timeout(150)
+            hovered = page.locator("img.evennia-maps-tile:hover").evaluate(
+                "node => getComputedStyle(node).filter"
+            )
+            assert "brightness" in hovered, hovered
+            self.shot(page, "live-blending-off")
+        finally:
+            undo()
+        self.note(
+            "blending_off",
+            {"kinds": kinds, "swatch_fill": [before, after], "sprite_filter": hovered},
         )
 
     def floors(self):
@@ -636,7 +1108,7 @@ class MapSuite:
         markers = page.evaluate(PINS_JS)["portal"]
         assert [marker["text"] for marker in markers] == ["\u2198"], markers
         # The Plaza has a `down` exit onto the Undercroft: a floor, not a portal.
-        assert self.labelled["Sandbox Plaza"][0]["kind"] == "sprite"
+        assert self.labelled["Sandbox Plaza"][0]["kind"] == "outline"
         self.shot(page, "live-portal-before-click")
         hall_panel = self.open_room(page, self.labelled, "Consulate Hall")
         to_interior = f"/map/{self.ids[INTERIOR]}/live/"
@@ -876,6 +1348,26 @@ class MapSuite:
 
     def keyboard(self):
         page = self.player
+        # Rooms are reached through the room list: an outline is no Tab stop, and
+        # a drag that starts on one leaves no focus ring.
+        outlines = page.locator("path.evennia-maps-outline")
+        stops = outlines.evaluate_all("nodes => nodes.map((node) => node.tabIndex)")
+        assert stops and set(stops) == {-1}, stops
+        x, y = self.centres(["Sandbox Plaza"])[0]
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x + 60, y, steps=5)
+        page.wait_for_timeout(200)
+        page.mouse.up()
+        page.wait_for_timeout(400)
+        dragged = page.evaluate(
+            "([x, y]) => { const node = document.elementFromPoint(x, y);"
+            " return {cls: node.getAttribute('class'), focused: node === document.activeElement,"
+            " ring: getComputedStyle(node).outlineStyle}; }",
+            [x + 60, y],
+        )
+        assert "evennia-maps-outline" in dragged["cls"] and dragged["ring"] == "none", dragged
+        self.live(page, self.ids[OVERWORLD])
         toggle = page.locator("#evennia-maps-list-toggle")
         for _ in range(120):
             page.keyboard.press("Tab")
@@ -898,13 +1390,8 @@ class MapSuite:
             "document.getElementById('evennia-maps-panel').contains(document.activeElement)"
         )
         page.wait_for_timeout(400)
-        cell = next(
-            c
-            for c in self.cells(page)
-            if c["kind"] == "sprite"
-            and c["src"].endswith("urban.png")
-            and self._hit(page, c) == "Market Row"
-        )
+        cell = self.layout(page, self.feed[OVERWORLD], "keyboard")[1]["Market Row"]
+        assert self._hit(page, cell) == "Market Row", cell
         box = page.locator("#evennia-maps-live").bounding_box()
         offset = (
             abs(cell["x"] + cell["w"] / 2 - (box["x"] + box["width"] / 2)),
@@ -918,7 +1405,10 @@ class MapSuite:
         page.locator(".evennia-maps-panel-close").click()
         expect(page.locator("#evennia-maps-panel")).to_be_hidden()
         assert page.evaluate("document.activeElement.textContent") == "Market Row"
-        self.note("keyboard", {"centre_offset_px": offset, "panel": contents["title"]})
+        self.note(
+            "keyboard",
+            {"centre_offset_px": offset, "panel": contents["title"], "dragged_cell": dragged},
+        )
         page.mouse.move(1, 1)
         assert max(offset) <= 24, (
             f"Market Row is {offset} px from the map centre once its panel opens"
@@ -1227,6 +1717,15 @@ class MapSuite:
         labelled = self.label_cells(page)
         market, text = labelled["Market Row"]
         assert market["active"], market
+        # The border really has the active colour, and the portal beside it,
+        # which shares a border line, is drawn first.
+        border = page.locator("path.evennia-maps-outline.evennia-maps-tile-active").evaluate_all(
+            """nodes => nodes.map((node) => ({stroke: getComputedStyle(node).stroke,
+              over: [...document.querySelectorAll('path.evennia-maps-portal-cell')].every(
+                (portal) => portal.compareDocumentPosition(node)
+                  & Node.DOCUMENT_POSITION_FOLLOWING)}))"""
+        )
+        assert border == [{"stroke": "rgb(255, 206, 84)", "over": True}], border
         assert "Live scene" in text, text
         panel = self.open_room(page, labelled, "Market Row")
         assert "Happening now" in panel["sections"], panel
@@ -1343,7 +1842,7 @@ class MapSuite:
         glows = self.glows(page, labelled)
         assert set(glows) == lit, sorted(glows)
         garden, garden_tip = labelled[GARDEN]
-        assert garden["kind"] == "sprite", garden
+        assert garden["kind"] == "outline", garden
         # Alice and Bob are both there: two people, the second strength.
         assert "evennia-maps-now-2" in glows[GARDEN]["cls"], glows[GARDEN]
         assert "evennia-maps-now-pane" in glows[GARDEN]["pane"], glows[GARDEN]
@@ -1382,7 +1881,7 @@ class MapSuite:
                 for c in casings
             ), (glow, casings)
 
-        # Painted above the sprite tiles: on the stroke, just outside the
+        # Painted above the cells: on the stroke, just outside the
         # Garden's cell, over a neighbouring tile, the glow comes first.
         line = glows[GARDEN]
         middle = (garden["x"] + garden["w"] / 2, garden["y"] + garden["h"] / 2)
@@ -1399,7 +1898,7 @@ class MapSuite:
             tiles_at = [
                 i
                 for i, el in enumerate(stack)
-                if el.startswith("img.") and "evennia-maps-tile" in el.split(".")
+                if {"evennia-maps-tile", "evennia-maps-outline"} & set(el.split("."))
             ]
             if tiles_at:
                 over_tiles += 1
@@ -1677,10 +2176,7 @@ class MapSuite:
         page.locator("#evennia-maps-list button", has_text="Harbor Steps").click()
         title = self.panel_contents(page)["title"]
         page.locator("#evennia-maps-list button", has_text="Market Row").focus()
-        view = page.evaluate(
-            "document.querySelector('.leaflet-map-pane').style.transform"
-            " + '|' + document.querySelector('img.evennia-maps-tile').style.transform"
-        )
+        view = page.evaluate(VIEW_JS)
         # The browser's own first focus may already have refreshed once (more
         # than five seconds after the load); count from here.
         page.wait_for_timeout(500)
@@ -1701,10 +2197,7 @@ class MapSuite:
         assert "RP happening now" not in item, item
         assert self.panel_contents(page)["title"] == title
         assert page.evaluate("document.activeElement.textContent").startswith("Market Row")
-        assert view == page.evaluate(
-            "document.querySelector('.leaflet-map-pane').style.transform"
-            " + '|' + document.querySelector('img.evennia-maps-tile').style.transform"
-        )
+        assert view == page.evaluate(VIEW_JS)
 
         # Hidden: nothing for five minutes. Visible again: one request at once.
         page.evaluate(SET_HIDDEN_JS, True)
@@ -1879,6 +2372,9 @@ class MapSuite:
                         "§1 the fallback cell is visibly distinct from sprites",
                         self.fallback_contrast,
                     ),
+                    ("§1 terrain blends along drawn edges", self.blended_edges),
+                    ("§1 terrain is drawn while the map is dragged", self.terrain_follows_a_drag),
+                    ("§1 blending off draws each cell's own terrain", self.blending_off),
                     ("§2 base-layer control switches floors both ways", self.floors),
                     (
                         "§2 portal panels' Go to links cross planes both ways; "
@@ -1911,6 +2407,7 @@ class MapSuite:
                         "panel, position and focus kept",
                         self.refresh,
                     ),
+                    ("§6 terrain redraws only when it must", self.redraws_only_when_it_must),
                     ("§5 presence follows viewer permissions and +unfindable", self.presence),
                     (
                         "§1 active-scene highlight on portal and ordinary tiles",
