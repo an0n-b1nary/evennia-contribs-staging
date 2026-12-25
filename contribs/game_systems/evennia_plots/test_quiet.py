@@ -9,6 +9,7 @@ loads in games without Calendar, Lore, Scenes, Boards or Jobs.
 EvenniaTest defaults: account/char1 is staff (Developer); account2/char2 isn't.
 """
 
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from importlib import import_module
 from itertools import product
@@ -24,6 +25,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from evennia.utils.test_resources import EvenniaCommandTest, EvenniaTest
 
+from evennia_links import topic_writers
 from evennia_plots import commands, follows, quiet, signals, threads
 from evennia_plots import models as plot_models
 from evennia_plots.admin import PlotUpdateInline
@@ -613,6 +615,19 @@ class ActivityAdminTests(AdminFormMixin, EvenniaTest):
         update.refresh_from_db()
         self.assertEqual(update.content, "One\nFour")
 
+    def test_an_update_stored_with_crlf(self):
+        """Updates posted on the web keep the browser's line endings."""
+        update = PlotUpdate.create_update(self.plot, self.char1, "One\r\nTwo")
+        for name, obj, changes, wakes in (
+            ("rename the plot", self.plot, {"name": "Renamed"}, False),
+            ("save the update unchanged", update, {}, False),
+            ("edit on the plot page", self.plot, {"updates-0-content": "One\r\nThree"}, True),
+            ("edit on its own page", update, {"content": "One\r\nThree"}, True),
+        ):
+            with self.subTest(name):
+                PlotUpdate.objects.filter(pk=update.pk).update(content="One\r\nTwo")
+                self.change(obj, changes, wakes=wakes)
+
     def test_added_links(self):
         for model, field in (
             (ScenePlotLink, "scene_id"),
@@ -669,6 +684,37 @@ class ActivityAdminTests(AdminFormMixin, EvenniaTest):
                 link = model.objects.get(**{field: 5})
                 self.assertPlotsLockedFirst(link, {field: 6}, self.plot)
                 self.assertPlotsLockedFirst(link, {"thread": other.pk}, self.plot, other)
+
+    def test_topics_guard_is_entered_before_the_plot_lock(self):
+        """Play takes the two in this order, so the admin must as well."""
+        events = []
+        topic_write = topic_writers.topic_write
+
+        @contextmanager
+        def guard(*args):
+            with topic_write(*args) as using:
+                events.append("topics")
+                yield using
+                events.append("topics released")
+
+        def lock(*args):
+            events.append("plot")
+            return lock_plot_parents(*args)
+
+        for model, field in ((ScenePlotLink, "scene_id"), (PlotBoardLink, "post_id")):
+            link = model.objects.create(thread=self.plot, **{field: 5})
+            for obj, changes in (
+                (model, {field: 6, "thread": self.plot.pk}),
+                (link, {field: 7}),
+            ):
+                events.clear()
+                with (
+                    self.subTest(model.__name__, adding=obj is model),
+                    patch.object(topic_writers, "topic_write", guard),
+                    patch.object(plot_models, "lock_plot_parents", lock),
+                ):
+                    self.change(obj, changes, wakes=True)
+                    self.assertEqual(events, ["topics", "plot", "topics released"])
 
     def test_a_missing_plot_is_a_form_error(self):
         link = PlotCalendarLink.objects.create(thread=self.plot, event_id=5)
