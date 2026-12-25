@@ -905,6 +905,31 @@ class MapSuite:
             self.shot(page, "live-blended-block")
         finally:
             undo()
+
+        # A see-through sprite shows the tile colour, not the canvas, on a
+        # crisp and on a blending cell. A terrain named like a property every
+        # object has, or a tile without blend data, doesn't stop the map.
+        clear = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E"
+        changes = {
+            "Market Row": {"terrain": "constructor", "sprite_url": clear},
+            QUIET: {"sprite_url": clear},
+            "The Overlook": {"blend": None},
+        }
+
+        def unusual(results):
+            return [{**tile, **changes.get(tile["room_name"], {})} for tile in results]
+
+        undo = self.route_feed(page, unusual)
+        try:
+            self.live(page, self.ids[OVERWORLD])
+            self.settle(page)
+            found = dict(zip(changes, self.painted(page, self.centres(changes)), strict=True))
+            assert close(found["Market Row"], colours["tile"]), (found, colours)
+            assert close(found[QUIET], colours["tile"]), (found, colours)
+            assert close(found["The Overlook"], rooms["The Overlook"]), (found, rooms)
+            noted["unusual_tiles"] = found
+        finally:
+            undo()
         self.note("blended_edges", noted)
 
     def terrain_follows_a_drag(self):
@@ -1383,6 +1408,20 @@ class MapSuite:
         )
         assert "evennia-maps-outline" in dragged["cls"] and dragged["focused"], dragged
         assert dragged["ring"] == "none", dragged
+        # The cell keeps focus. Coming back to the window must not bring its
+        # tooltip back with the pointer elsewhere.
+        page.mouse.move(1, 1)
+        expect(page.locator(".leaflet-tooltip")).to_have_count(0)
+        tooltips = page.evaluate(
+            """() => {
+              const cell = document.activeElement;
+              cell.blur();
+              cell.focus();
+              return [cell === document.activeElement,
+                      document.querySelectorAll('.leaflet-tooltip').length];
+            }"""
+        )
+        assert tooltips == [True, 0], tooltips
         self.live(page, self.ids[OVERWORLD])
         toggle = page.locator("#evennia-maps-list-toggle")
         for _ in range(120):
