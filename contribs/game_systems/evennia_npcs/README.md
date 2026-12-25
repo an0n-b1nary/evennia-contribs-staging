@@ -1,6 +1,6 @@
 # evennia-npcs
 
-Player-authored NPCs for Evennia 6.x. Preview release 0.3.2.
+Player-authored NPCs for Evennia 6.x. Preview release 0.3.3.
 
 Templates are open to play and allow many simultaneous instances. Unique NPCs
 have one active instance, an owner, and explicitly shared players. Both spawn

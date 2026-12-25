@@ -136,7 +136,7 @@ create review flags without blocking pickup. The room's `MarketRoomMixin` comes
 before the host room class and cooperatively adds the roster; the login hook
 calls `stalls.note_login`. These hooks are gated in absent-partner profiles.
 
-`evennia-rp-resources` 0.3.1 is wired with a generic Materials / Provisions /
+`evennia-rp-resources` 0.3.2 is wired with a generic Materials / Provisions /
 Essences catalogue. The IC rooms already carry forest, hills, urban and water
 terrains; these define the open trickle pool, while Grain is always common.
 The demonstration characters have Timber holdings and the Proving Grounds
@@ -166,8 +166,9 @@ The **Supply Court** off the market holds **Sample Supply Shop**, with a timber
 lot available through `+browse` and `+buy`. `The Supply Expedition` demonstrates
 a staff-approved rare-crystal payout budget. Eligible active participants
 receive rewards when the Plot concludes. Owners propose with
-`+resources/payout #<plot>=quantity resource`; staff use `/payoutapprove` and
-`/payoutretry` for authorization and recovery.
+`+resources/payout #<plot>=quantity resource`; staff list the plots awaiting
+approval with `+resources/payouts`, and use `/payoutapprove` and `/payoutretry`
+for authorization and recovery.
 
 The market also has a system seller, switched off by default. Staff may enable
 `RP_ECONOMY_SYSTEM_SELLER` through `+runtime`, then use `+browse/system` and
@@ -414,6 +415,13 @@ terms, and staff pages: guides' own `writing-guides` and the contribs'
 `combat-staff`, `party-staff`, `economy-staff`, `resources-staff` and
 `crafting-staff`. A page here with the same
 key as a contrib's page replaces it.
+
+The account menu's **Staff dashboard** (`/staff/`) shows what is waiting in each
+staff queue, under the same groups as `staff-start-here`. Each line gives a count
+and either links the queue's page or names its command. The table is in
+`web/website/staff_dashboard.py`, and every count comes from the contrib that owns
+the queue. A queue that is not installed, does not apply or cannot be counted is
+left out rather than shown as empty.
 
 The navbar's **Guide** dropdown links Start here, the full index, the design
 principles and the glossary. Staff also get **Staff guides**, which opens

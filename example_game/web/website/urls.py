@@ -53,6 +53,7 @@ from web.website.views.native import (
     SandboxHelpDetailView,
     SandboxHelpListView,
 )
+from web.website.views.staff import StaffDashboardView
 
 # add patterns here
 urlpatterns = [
@@ -81,6 +82,8 @@ urlpatterns = [
         SandboxCharacterManageView.as_view(),
         name="character-manage",
     ),
+    # Every staff queue on one page; see web/website/staff_dashboard.py.
+    path("staff/", StaffDashboardView.as_view(), name="staff-dashboard"),
     path("map/", include("evennia_maps.urls")),
     path("regions/", include("evennia_regions.urls")),
     path("calendar/", include("evennia_calendar.urls")),

@@ -369,7 +369,7 @@ class CmdAdmissions(StaffCommand):
                 lines = [f"Reserved and approved seats: {admissions.seat_count()}"]
                 lines.extend(
                     f"#{a.job.job_number} {a.account_name} — expires {a.expires_at.isoformat()}"
-                    for a in Application.objects.select_related("job").filter(status="pending")
+                    for a in admissions.pending_applications().select_related("job")
                 )
                 self.msg("\n".join(lines))
         except Application.DoesNotExist:

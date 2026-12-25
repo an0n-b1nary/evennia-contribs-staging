@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+## [0.7.2] - 2026-12-24
+
+- Add `services.pending_submissions()` and `services.pending_submission_count()`, shared by `/building/` and `+buildadmin`. The page now lists only each submitted project's latest revision, oldest first, as the command already did.
+
 ## [0.7.1] - 2026-12-13
 
 ### Added

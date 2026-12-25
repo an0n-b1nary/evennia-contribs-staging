@@ -1963,7 +1963,7 @@ class TestNavCoversEveryWebSurface(EvenniaTest):
 
         self.assertEqual(
             [item["label"] for item in menu["account"]["staff"]],
-            ["Lore Queue", "All Jobs", "Plot Arcs"],
+            ["Staff dashboard", "Lore Queue", "All Jobs", "Plot Arcs"],
         )
 
     def test_nav_marks_the_active_group(self):
@@ -2425,7 +2425,8 @@ class TestPhaseOneWebUi(SeededSandboxMixin, EvenniaTest):
         request.user = self.account
         staff_links = build_menu(request)["account"]["staff"]
         self.assertEqual(
-            [link["label"] for link in staff_links], ["Lore Queue", "All Jobs", "Plot Arcs"]
+            [link["label"] for link in staff_links],
+            ["Staff dashboard", "Lore Queue", "All Jobs", "Plot Arcs"],
         )
 
         html = self._render(SandboxIndexView, reverse("index"), user=self.account)
@@ -2442,7 +2443,8 @@ class TestPhaseOneWebUi(SeededSandboxMixin, EvenniaTest):
 
         staff_links = build_menu(self._request("/", user=self.account))["account"]["staff"]
         self.assertEqual(
-            [link["label"] for link in staff_links], ["Lore Queue", "All Jobs", "Plot Arcs"]
+            [link["label"] for link in staff_links],
+            ["Staff dashboard", "Lore Queue", "All Jobs", "Plot Arcs"],
         )
 
     def test_channel_list_filters_mudinfo_even_when_its_case_differs(self):

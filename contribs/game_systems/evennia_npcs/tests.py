@@ -366,6 +366,32 @@ class NPCCommandTests(BaseEvenniaCommandTest):
             self.assertIn(text, output)
         return output
 
+    def test_requests_lists_only_undecided_requests(self):
+        blueprint = svc.create_blueprint(self.char1, "Field Guard")
+        request = svc.request_permission(self.char2, blueprint, "A cameo")
+        self.assertEqual(svc.pending_request_count(), 1)
+        self.assertNotIn("Showing", self.expect(CmdNPC(), "/requests", "A cameo"))
+        svc.resolve_request(self.char1, request.pk, approved=False)
+        self.assertEqual(svc.pending_request_count(), 0)
+        self.expect(CmdNPC(), "/requests", "No pending NPC requests.")
+
+    def test_requests_says_when_rows_are_cut_off(self):
+        def fill(owner, name, count):
+            blueprint = svc.create_blueprint(owner, name)
+            NPCPermissionRequest.objects.bulk_create(
+                NPCPermissionRequest(blueprint=blueprint, requester_name=f"Player {number}")
+                for number in range(count)
+            )
+
+        fill(self.char2, "Owned", 50)
+        owned = self.expect(CmdNPC(), "/requests", "Player 49", caller=self.char2)
+        self.assertNotIn("Showing", owned)
+        fill(self.char2, "Also owned", 2)
+        fill(self.char1, "Not theirs", 3)
+        self.assertEqual(svc.pending_request_count(), 55)
+        self.expect(CmdNPC(), "/requests", "Showing 50 of 55.")
+        self.expect(CmdNPC(), "/requests", "Showing 50 of 52.", caller=self.char2)
+
     def test_single_stat_updates_preserve_other_stats_and_require_management(self):
         blueprint = svc.create_blueprint(self.char1, "Field Guard")
         first, second = list(get_ruleset().stats.values())[:2]

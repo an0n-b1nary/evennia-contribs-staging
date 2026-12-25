@@ -20,6 +20,7 @@ from .exchange import (
 )
 from .models import LedgerEntry, Listing, Offer, ReviewFlag, Storefront
 from .reports import account_accrual, reconciliation
+from .review import unreviewed_count, unreviewed_flags
 from .services import EconomyError, balance, credit, debit
 
 
@@ -271,13 +272,11 @@ class CmdEconomy(EconomyCommand):
                 or "No ledger entries."
             )
         elif switch == "flags":
-            self.msg(
-                "\n".join(
-                    f"#{r.pk} {r.title}: {r.description}"
-                    for r in ReviewFlag.objects.filter(reviewed=False).order_by("-pk")[:50]
-                )
-                or "No review flags."
-            )
+            lines = [f"#{r.pk} {r.title}: {r.description}" for r in unreviewed_flags()[:50]]
+            total = unreviewed_count()
+            if total > len(lines):
+                lines.append(f"Showing {len(lines)} of {total}.")
+            self.msg("\n".join(lines) or "No review flags.")
         elif switch == "reviewed":
             if not ReviewFlag.objects.filter(pk=whole_number(self.args.strip().lstrip("#"))).update(
                 reviewed=True

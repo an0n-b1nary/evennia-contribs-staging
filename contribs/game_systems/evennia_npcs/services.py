@@ -252,6 +252,19 @@ def request_permission(actor, blueprint, reason=""):
         return request
 
 
+def pending_requests():
+    """Return every permission request awaiting an answer, oldest first.
+
+    This only reads and does not check permissions: callers narrow it for non-staff.
+    """
+    return NPCPermissionRequest.objects.filter(status="pending").order_by("pk")
+
+
+def pending_request_count():
+    """Return how many permission requests await an answer, across all NPCs."""
+    return pending_requests().count()
+
+
 def _resolve_request(request, *, approved, automatic=False):
     if approved:
         if request.requester_id is None:

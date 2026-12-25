@@ -72,6 +72,7 @@ class CmdResources(_ResourceCommand):
       +resources/audit [character]            (staff; last 30 ledger rows)
       +resources/payout <plot>=<quantity> <resource> (owner/staff proposal)
       +resources/payoutremove <plot>=<resource>      (owner/staff)
+      +resources/payouts                           (staff; plots awaiting payout approval)
       +resources/payouts <plot>                    (owner/staff inspection)
       +resources/payoutapprove <plot>              (staff)
       +resources/payoutretry <plot>                (staff; frozen award only)
@@ -100,6 +101,27 @@ class CmdResources(_ResourceCommand):
         except (ResourceError, ValueError) as exc:
             self.msg(str(exc))
 
+    def _list_payouts(self):
+        """Show staff the plots whose payout budget awaits approval."""
+        from . import payouts
+
+        if not conf.is_staff(self.caller):
+            raise ResourceError("Usage: +resources/payouts <plot>")
+        lines = [f"#{plot.plot_number} {plot.name}" for plot in payouts.awaiting_approval()]
+        if not lines:
+            self.msg("No plot payouts await approval.")
+            return
+        self.msg(
+            "\n".join(
+                [
+                    "Plots awaiting payout approval:",
+                    *lines,
+                    "Inspect with +resources/payouts <plot>; "
+                    "approve with +resources/payoutapprove <plot>.",
+                ]
+            )
+        )
+
     def _run(self):
         if self.switches:
             if len(self.switches) != 1:
@@ -114,6 +136,9 @@ class CmdResources(_ResourceCommand):
 
                 if not apps.is_installed("evennia_plots"):
                     raise ResourceError("Plots is not installed.")
+                if switch == "payouts" and not self.args.strip():
+                    self._list_payouts()
+                    return
                 plot = (
                     apps.get_model("evennia_plots", "PlotThread")
                     .objects.filter(plot_number=whole_number(self.lhs.strip().lstrip("#")))
