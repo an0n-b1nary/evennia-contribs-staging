@@ -32,7 +32,7 @@ Each system's staff tools are listed below by task, with a link to its staff pag
 - **Lore:** `+lore/queue` lists submissions; `+lore/approve` and its siblings decide them. `+tome` writes and publishes a book whose pages cite lore entries. See [[lore-staff]].
 - **Scenes:** `+log/rollback` returns a log entry to an earlier version. See [[scenes-staff]].
 - **Calendar:** `+calendar/staff` turns lottery mode on or off for a staff event. See [[calendar-staff]].
-- **Boards:** `+bb/create` makes a board, and Edit board on its web page changes one; `+bb/archive` archives old posts. See [[boards-staff]].
+- **Boards:** `+bb/create` makes a board, and Edit board on its web page changes one; `+bb/archive` archives a post or a whole board, and `+bb/restore` brings a board back. See [[boards-staff]].
 - **XP:** `+xp/grant` makes a one-off award. See [[xp-staff]].
 
 ## World and places

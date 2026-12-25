@@ -261,12 +261,12 @@ class Command(BaseCommand):
         from evennia_boards.models import Board
 
         # Board names are unique whatever their case, so a seeded board renamed
-        # only by case would block the rebuild.
+        # only by case would block the rebuild. So would an archived one.
         names = {name.casefold() for name in BOARD_NAMES}
-        boards = Board.objects.filter(
+        boards = Board.all_objects.filter(
             pk__in=[
                 pk
-                for pk, name in Board.objects.values_list("pk", "name")
+                for pk, name in Board.all_objects.values_list("pk", "name")
                 if name.casefold() in names
             ]
         )
