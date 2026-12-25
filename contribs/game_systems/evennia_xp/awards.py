@@ -45,18 +45,14 @@ def _current_week() -> str:
 
 
 def _resolve_character_name(character_id: int, fallback: str = "") -> str:
-    """Try to look up the character's current display name via Evennia."""
+    """Return *fallback*, or the character's current name, or "" if it's gone."""
     if fallback:
         return fallback
-    try:
-        import evennia
+    from evennia.objects.models import ObjectDB
 
-        results = evennia.search_object(f"#{character_id}", global_search=True)
-        if results:
-            return results[0].key
-    except Exception:
-        pass
-    return ""
+    # Not evennia.search_object: it is None in `evennia run_xp_batch`.
+    obj = ObjectDB.objects.filter(pk=character_id).first()
+    return obj.key if obj else ""
 
 
 def record_xp(

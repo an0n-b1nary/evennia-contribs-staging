@@ -93,9 +93,10 @@ since landed in the indicated contrib package.
   the function returns whether it showed anything. The source's 13 tests are
   ported (some merged), plus a failure-path test and a mixin MRO test.
 
-- **No `evennia-links` dependency.** The source XP app had no bridge models
-  and no `AbstractLink`/`Archived` usage. The contrib correctly has zero
-  `evennia-links` dependency.
+- **`evennia-links` dependency (0.7.0).** The source XP app had none, and
+  0.1 to 0.6 declared none outside the `[web]` extra. The contrib now requires
+  it, because `+xp` and the web views import its helpers. The models still use
+  no bridge models.
 
 - **No `objects` migration dependency.** Because `XPLog`/`CharacterXP` use
   plain integer fields instead of `ObjectDB` FKs, `0001_initial` has no

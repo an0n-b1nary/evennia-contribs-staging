@@ -1,6 +1,6 @@
 # evennia-rp-chargen
 
-> **Preview (0.6.2, Pre-Alpha).** This package was written directly as a
+> **Preview (0.6.3, Pre-Alpha).** This package was written directly as a
 > contrib rather than extracted from a running game, and its API will move
 > while the rest of the rp- cluster is built on it. Pin an exact commit.
 

@@ -66,8 +66,8 @@ def _backend():
 def _roster_accounts(character, accounts=None):
     """Accounts whose stored roster lists *character*, read fresh in one query.
 
-    Core-only fallback for games without Links; mirrors its roster sweep so each
-    award or puppet costs one query rather than several per account.
+    Fallback for games that don't register ``evennia_links``; mirrors its roster
+    sweep so each award or puppet costs one query rather than several per account.
     """
     from evennia.utils.dbserialize import from_pickle
 

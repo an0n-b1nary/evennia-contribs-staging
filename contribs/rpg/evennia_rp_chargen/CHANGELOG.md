@@ -7,7 +7,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [Unreleased]
+## [0.6.3] - 2026-12-25
+
+- Allow XP 0.7 in the optional `xp` extra; its award and spending services are unchanged.
 
 ## [0.6.2] - 2026-12-24
 
