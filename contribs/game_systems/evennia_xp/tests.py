@@ -398,6 +398,19 @@ class TestBatchRegistry(EvenniaTest):
         self.assertEqual(XPLog.objects.get().character_name, "Char2")
         self.assertEqual(CharacterXP.objects.get().character_name, "Char2")
 
+    def test_payout_saves_the_name_before_evennia_is_initialised(self):
+        # As in `evennia run_xp_batch`, where evennia.search_object is still None.
+        with patch("evennia.search_object", None):
+            self.pay_char2()
+        self.assertEqual(XPLog.objects.get().character_name, "Char2")
+
+    def test_a_missing_id_does_not_take_another_objects_name(self):
+        character_id = self.char2.pk
+        self.obj1.aliases.add(f"#{character_id}")
+        self.char2.delete()
+        log = record_xp(character_id, "1.0", XPLog.SourceType.RP_SESSION, 9107)
+        self.assertEqual(log.character_name, "")
+
     def test_a_paid_character_keeps_their_name_after_deletion(self):
         self.pay_char2()
         character_id = self.char2.pk
