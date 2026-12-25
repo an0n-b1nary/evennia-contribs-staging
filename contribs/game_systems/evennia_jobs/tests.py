@@ -477,6 +477,28 @@ class TestWebPagesRender(EvenniaTest):
         self.assertIn("You have no open tickets.", html)
         self.assertIn("+request", html)
 
+    def test_both_lists_page_at_the_shared_size_and_keep_the_query(self):
+        for number in range(19):
+            _make_job(self.char2, title=f"Ticket {number}")
+        for view, user, puppet in (
+            (JobListView, self.account2, self.char2),
+            (JobAllView, self.account, self.char1),
+        ):
+            with self.subTest(view=view.__name__):
+
+                def page(query, view=view, user=user, puppet=puppet):
+                    return self._render(view, user=user, puppet=puppet, path="/jobs/" + query)
+
+                html = page("?ref=a+%26+b&ref=c")
+                self.assertEqual(html.count('<tr role="row">'), 1 + 20)
+                self.assertIn('href="?ref=a+%26+b&amp;ref=c&page=2"', html)
+                self.assertIn("Page 1 of 2 · 21 tickets", html)
+                html = page("?ref=a+%26+b&page=2")
+                self.assertEqual(html.count('<tr role="row">'), 1 + 1)
+                self.assertIn('href="?ref=a+%26+b&page=1"', html)
+                self.assertIn("Page 2 of 2 · 21 tickets", page("?page=99"))
+                self.assertIn("Page 1 of 2 · 21 tickets", page("?page=x"))
+
     # -- ticket detail ------------------------------------------------------
 
     def test_ticket_detail_renders_description_and_comments(self):

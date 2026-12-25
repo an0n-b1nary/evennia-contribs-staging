@@ -42,19 +42,21 @@ from evennia_jobs.models import Job, JobComment, JobStatus, JobType
 from evennia_jobs.permissions import get_character_id, is_staff_user
 from evennia_jobs.queues import open_jobs
 from evennia_jobs.requests import request_forms
+from evennia_links.web_paging import SITE_PAGE_SIZE, PagedListMixin
 
 _VALID_JOB_TYPES = frozenset({JobType.REQUEST.value, JobType.BUG.value, JobType.ISSUE.value})
 # Query-string prefill is a starting point the submitter edits, never trusted input.
 _PREFILL_LIMITS = {"title": 255, "description": 2000}
 
 
-class JobListView(LoginRequiredMixin, ListView):
+class JobListView(LoginRequiredMixin, PagedListMixin, ListView):
     """A player's own open tickets plus any tickets assigned to them."""
 
     model = Job
     template_name = "evennia_jobs/job_list.html"
     context_object_name = "jobs"
-    paginate_by = 25
+    paginate_by = SITE_PAGE_SIZE
+    page_noun = "tickets"
     login_url = "/accounts/login/"
 
     def get_queryset(self):
@@ -86,13 +88,14 @@ class JobListView(LoginRequiredMixin, ListView):
         return context
 
 
-class JobAllView(LoginRequiredMixin, ListView):
+class JobAllView(LoginRequiredMixin, PagedListMixin, ListView):
     """Full ticket queue — staff only."""
 
     model = Job
     template_name = "evennia_jobs/job_list.html"
     context_object_name = "jobs"
-    paginate_by = 25
+    paginate_by = SITE_PAGE_SIZE
+    page_noun = "tickets"
     login_url = "/accounts/login/"
 
     def get(self, request, *args, **kwargs):
