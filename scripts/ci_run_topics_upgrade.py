@@ -444,6 +444,10 @@ def worker(game, phase):
 
     if phase in {"before", "after"}:
         call_command("migrate", interactive=False, verbosity=0)
+    elif phase == "pre-schema":
+        # Only the Topics and Notices tables are meant to be old here. This phase
+        # creates a scene, so Scenes' own columns must match its installed code.
+        call_command("migrate", "evennia_scenes", interactive=False, verbosity=0)
     elif phase == "notices-only":
         call_command("migrate", "evennia_notices", interactive=False, verbosity=0)
     state_path = game / "topic-upgrade-state.json"

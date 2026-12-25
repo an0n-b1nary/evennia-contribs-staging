@@ -1,6 +1,6 @@
 # evennia-npcs
 
-Player-authored NPCs for Evennia 6.x. Preview release 0.3.3.
+Player-authored NPCs for Evennia 6.x. Preview release 0.3.4.
 
 Templates are open to play and allow many simultaneous instances. Unique NPCs
 have one active instance, an owner, and explicitly shared players. Both spawn
@@ -51,6 +51,13 @@ class NPC(NPCCharacterMixin, Character):
 
 NPCS_TYPECLASS = "typeclasses.npcs.NPC"
 ```
+
+When using Places, the host `Character` must include
+`PosingCharacterMixin` before its Evennia base class. Install
+`evennia-npcs[posing]>=0.3.4` for NPC-aware `+places`, `+place/join`,
+`+place/leave` and `tt` commands. Virtual and full puppets use the same
+room-local seat and private delivery rules as characters; NPCs cannot use
+their controller's Builder or property grant to manage places.
 
 NPC login hooks deliberately skip PC login rewards and summaries. NPCs carry
 `npc` in tag category `npc_system`; evennia-rptracker excludes that marker from

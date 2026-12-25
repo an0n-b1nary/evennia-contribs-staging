@@ -217,6 +217,22 @@ class CommandSyntaxSeams(EvenniaCommandTest):
             CharacterXP.objects.get(character_id=self.char2.pk).current_balance, Decimal("3")
         )
 
+    def test_staff_view_of_another_characters_xp(self):
+        from evennia_xp.spending import refund_xp, spend_xp
+
+        command = self.command("+xp")
+        self.call(command, "/grant Char2=7 # Seam award", "Granted 7 XP")
+        spend_xp(self.char2.pk, 2, ref_key="seam-kept", reason="Seam purchase")
+        spend_xp(self.char2.pk, 1, ref_key="seam-refunded")
+        refund_xp(self.char2.pk, ref_key="seam-refunded")
+        self.assertIn("Balance : 5.00 XP", self.call(command, "Char2"))
+        log = self.call(command, "/log Char2")
+        for text in ("+7.00", "Seam award", "-2.00", "Seam purchase", "refunded"):
+            self.assertIn(text, log)
+        for args in ("Char", "/log Char"):
+            with self.subTest(args=args):
+                self.call(command, args, "Only staff can view", caller=self.char2)
+
     def test_money_and_resource_adjustments_keep_host_audit_metadata(self):
         from evennia_economy.models import LedgerEntry
         from evennia_economy.services import balance

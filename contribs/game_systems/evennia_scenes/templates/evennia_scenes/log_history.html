@@ -23,6 +23,7 @@
 <div class="mb-2 text-muted small">
   Scene: <a href="{% url 'evennia_scenes:scene-detail' scene.pk %}">{{ scene.title|default:"Untitled Scene" }}</a>
   &mdash; Author: <strong>{{ entry.author_name|default:"Unattributed" }}</strong>
+  &mdash; Type: {{ entry.get_log_type_display }}
 </div>
 
 <div class="card mb-3">

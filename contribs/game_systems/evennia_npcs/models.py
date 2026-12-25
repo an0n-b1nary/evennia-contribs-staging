@@ -88,6 +88,13 @@ class NPCPermissionRequest(models.Model):
 
 
 class NPCSpawnRecord(models.Model):
+    CONTROL_MODES = (
+        ("", "Legacy / unbound"),
+        ("virtual", "Virtual portrayal"),
+        ("entering_full", "Entering full puppet"),
+        ("full", "Full puppet"),
+    )
+
     blueprint = models.ForeignKey(NPCBlueprint, on_delete=models.PROTECT, related_name="spawns")
     spawned_object = models.OneToOneField(
         "objects.ObjectDB", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
@@ -101,6 +108,8 @@ class NPCSpawnRecord(models.Model):
         "objects.ObjectDB", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
     )
     controller_name = models.CharField(max_length=200, blank=True)
+    control_epoch = models.PositiveBigIntegerField(default=0)
+    control_mode = models.CharField(max_length=16, choices=CONTROL_MODES, default="", blank=True)
     room_id_snapshot = models.PositiveIntegerField(null=True)
     spawned_at = models.DateTimeField(auto_now_add=True)
     last_active_at = models.DateTimeField()

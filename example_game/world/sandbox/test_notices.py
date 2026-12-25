@@ -477,6 +477,7 @@ class XPNoticeSeams(EvenniaTest):
             command = CmdXp()
             command.caller = self.char1
             command.switches = []
+            command.args = ""
             command.func()
         self.assertIn("2.50", message.call_args.args[0])
         xp_route = resolve("/xp/")

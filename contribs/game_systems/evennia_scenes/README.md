@@ -109,7 +109,7 @@ This avoids a hard dependency on `evennia_scenes` being installed.
 
 ### Capture hooks
 
-Three functions in `evennia_scenes.capture` form the public hook API:
+Four functions in `evennia_scenes.capture` form the public hook API:
 
 - **`capture_to_scene(character, content, log_type, *, seated=False)`** — call
   from your character's pose/say/emit recording point. No-op if the room has
@@ -138,11 +138,23 @@ Three functions in `evennia_scenes.capture` form the public hook API:
   register/rejoin participants or increment pose counts. Individual viewers'
   ignore/mute preferences do not change the shared log.
 
+- **`capture_table_talk(character, room, content, *, place_name,
+  scene_context, npc_policy=None)`** — capture the full line to the accepted
+  open Scene run, with a stored Place-name label. `scene_context` is the
+  `(scene_id, run_revision)` snapshot taken when the line was accepted. The
+  room pointer and Scene row are rechecked under the capture reservation; a
+  delayed line cannot enter a closed or resumed run. Table talk is an IC log
+  type, so ordinary Scene seating and pose-count rules apply. NPC callers may
+  provide a server-side policy callback after checking the controller against
+  the same Scene. Web, API and in-game readers continue to use each Scene's
+  existing permissions.
+
 `LogEntry.create_entry(..., counts_as_activity=False)` exposes the same opt-out
 for integrations that already resolved their scene. Ordering, authorship and
 `log_entry_created` signals remain intact. The default is `True`, so ordinary
 player-authored emits and existing capture hooks retain their activity behavior.
-These APIs were added in 0.8.2 and require no migration or historical recount.
+The original capture APIs require no migration. Table-talk labels and run
+revisions were added in 0.8.11 with a generated additive migration.
 
 ### Observers and seats (0.8.9)
 

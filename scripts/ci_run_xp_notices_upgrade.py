@@ -97,7 +97,7 @@ def verify(state, phase):
     from evennia_xp.models import XPNoticeReceipt
     from evennia_xp.summary import notify_xp_summary
 
-    assert metadata.version("evennia-xp") == "0.6.1"
+    assert metadata.version("evennia-xp") == "0.7.0"
     account = AccountDB.objects.get(pk=state["owner"])
     character, alt, empty, npc = [ObjectDB.objects.get(pk=pk) for pk in state["ids"]]
     session = connected(account, character)

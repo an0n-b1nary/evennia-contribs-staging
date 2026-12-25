@@ -162,6 +162,7 @@ class Resident(models.Model):
     property = models.ForeignKey(Property, on_delete=models.CASCADE, related_name="residents")
     character = models.ForeignKey("objects.ObjectDB", on_delete=models.CASCADE, related_name="+")
     can_install = models.BooleanField(default=False)
+    can_manage_places = models.BooleanField(default=False)
 
     class Meta:
         constraints = [  # noqa: RUF012

@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-25
+
+- Fence NPC Place seats and full-puppet handoffs with a persisted control generation and exact session receipt. NPCs can join/leave Places and use table talk through the normal attributed command path.
+- Reconcile pending and committed full-puppet bindings after Portal session restoration.
+
 ## [0.3.3] - 2026-12-24
 
 - Add `services.pending_requests()` and `services.pending_request_count()`. `+npc/requests` lists oldest first, and says how many requests there are when it shows only the first 50.

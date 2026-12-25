@@ -114,3 +114,60 @@ def on_pose_recorded(sender, character, pose_text, pose_type, location, **kwargs
             note_ic_action(character)
         except Exception:
             _logger.exception("on_pose_recorded: note_ic_action failed")
+
+
+def on_table_talk_recorded(
+    sender,
+    character,
+    text,
+    place_name,
+    location,
+    controller,
+    scene_id,
+    scene_revision,
+    npc_context=None,
+    **kwargs,
+):
+    """Route one private line through the ordered, failure-isolated partners."""
+    confirmed_scene_id = None
+    if apps.is_installed("evennia_scenes"):
+        try:
+            from evennia_scenes.capture import capture_table_talk
+
+            npc_policy = None
+            if controller is not None and apps.is_installed("evennia_npcs"):
+                from evennia_npcs.integrations import require_scene_access
+
+                def npc_policy(scene):
+                    return require_scene_access(character, controller, scene=scene)
+
+            entry = capture_table_talk(
+                character,
+                location,
+                text,
+                place_name=place_name,
+                scene_context=(scene_id, scene_revision),
+                npc_policy=npc_policy,
+            )
+            if entry is not None:
+                confirmed_scene_id = entry.scene_id
+        except Exception:
+            # Exceptions can include the private body. Never include them in
+            # the diagnostic or send the body through another route.
+            _logger.error("on_table_talk_recorded: scene capture failed")
+
+    if controller is None and location is not None and apps.is_installed("evennia_rptracker"):
+        try:
+            from evennia_rptracker import record_rp_activity
+
+            record_rp_activity(character, location, scene_id=confirmed_scene_id)
+        except Exception:
+            _logger.error("on_table_talk_recorded: RP Tracker failed")
+
+    if controller is None and apps.is_installed("evennia_rp_chargen"):
+        try:
+            from evennia_rp_chargen.locks import note_ic_action
+
+            note_ic_action(character)
+        except Exception:
+            _logger.error("on_table_talk_recorded: Chargen activity failed")

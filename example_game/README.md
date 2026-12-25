@@ -20,8 +20,8 @@ All current contribs, in dependency order — `evennia_links` first, then
 `evennia_economy` and `evennia_rp_resources`, followed by `evennia_rp_crafting`.
 Other apps that depend on links include `evennia_rptracker`, `evennia_scenes`,
 `evennia_boards`, `evennia_lore`, `evennia_plots`, `evennia_regions`,
-`evennia_maps`; then come the standalone apps (`evennia_calendar`,
-`evennia_jobs`, `evennia_xp`, `evennia_accessibility`, `evennia_guides`), then
+`evennia_maps`, `evennia_xp`; then come the standalone apps (`evennia_calendar`,
+`evennia_jobs`, `evennia_accessibility`, `evennia_guides`), then
 the pose/social layer (`evennia_posing` before `evennia_social` — social hard-depends on
 posing), and the RP cluster (`evennia_rp_rules` before `evennia_rp_chargen`,
 `evennia_rp_equipment` and `evennia_rp_contest`; equipment requires chargen). See `server/conf/settings.py` for the full `INSTALLED_APPS` list and
@@ -267,7 +267,7 @@ nine; `web/urls.py` mounts the two DRF routers:
 | `/boards/…` | `evennia_boards` | Board list, board pages, post pages, mark board read, and staff's new board, edit board, archive board and archived boards |
 | `/lore/…` | `evennia_lore` | Compendium, approval queue, version diffs |
 | `/jobs/…` | `evennia_jobs` | The queue you triage `+bug` and `+request` from |
-| `/xp/` | `evennia_xp` | XP summary |
+| `/xp/`, `/xp/character/<id>/` | `evennia_xp` | XP summary; staff view of one character |
 | `/api/v1/planes/…`, `/api/v1/regions/…` | maps, regions | Read-only DRF feeds; the live map pulls tiles from the first |
 
 **Namespacing differs per contrib, and the wrong choice breaks pages rather
@@ -450,7 +450,7 @@ carries one command family and one brass plaque naming its commands:
 | Room | Contribs | Commands |
 |---|---|---|
 | Arrival Hall | — | `+sandbox`, `+sandbox/builder` |
-| Posing Studio | `evennia_posing` | `+pot`, `emit`, `semipose`, `+poseheader`, `+highlight`, `+lastpose` |
+| Posing Studio | `evennia_posing` | `+pot`, `emit`, `semipose`, `+poseheader`, `+highlight`, `+lastpose`, `+places`, `+place/join`, `tt` |
 | Scene Room | `-scenes`, `-rptracker` | `+scene`, `+log`, `+rptracker`, `+activity` |
 | Social Commons | `-social` | `page`, `+finger`, `+where`, `+hangouts`, `+join`, `+summon`, `+home`, `+ooc`, `+ignore`, `+roomconfig`, `+mood`, `+roulette`, `@tel` |
 | Story Office | `-plots`, `-calendar` | `+plot`, `+thread`, `+arc`, `+hook`, `+calendar`, `+cluster`, `+rsvp` |

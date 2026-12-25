@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.8.21] - 2026-12-24
+
+- Add the `manage_places` room action and scalar `active_scene_reference` / `scene_run_revision` helpers for room-local Places and captured scene context.
+
 ## [0.8.20] - 2026-12-22
 
 - `EditingMixin.start_edit` takes an optional `access_check`, a module-level

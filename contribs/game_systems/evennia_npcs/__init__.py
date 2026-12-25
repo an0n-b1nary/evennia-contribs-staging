@@ -2,4 +2,4 @@
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
 """Reusable, player-authored NPCs for Evennia."""
 
-__version__ = "0.3.3"
+__version__ = "0.3.4"

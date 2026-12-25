@@ -216,7 +216,7 @@ class PortrayalMixin(StrictSwitchMixin):
 
     def func(self):
         try:
-            npc, _ = svc.controlled(self.caller)
+            npc, _ = svc.controlled(self.caller, self.session)
             if npc is None:
                 from evennia_links.communication import denial
 
@@ -236,17 +236,26 @@ class PortrayalMixin(StrictSwitchMixin):
                             self.caller.location.msg_contents(body, from_obj=self.caller)
                         return
                 return super().func()
-            svc.portray(self.caller, self.args.strip(), pose_type=self.npc_pose_type)
+            svc.portray(
+                self.caller,
+                self.args.strip(),
+                pose_type=self.npc_pose_type,
+                session=self.session,
+            )
         except svc.NPCError as exc:
             self.msg(str(exc))
 
 
 if apps.is_installed("evennia_posing"):
     from evennia_posing.commands import CmdEmit as BaseEmit
+    from evennia_posing.commands import CmdPlace as BasePlace
+    from evennia_posing.commands import CmdPlaces as BasePlaces
     from evennia_posing.commands import CmdPose as BasePose
     from evennia_posing.commands import CmdSemipose as BaseSemipose
+    from evennia_posing.commands import CmdTableTalk as BaseTableTalk
 else:
     BasePose = DefaultPose
+    BasePlace = BasePlaces = BaseTableTalk = None
 
     class BaseEmit(StrictSwitchMixin, MuxCommand):
         key = "emit"
@@ -282,6 +291,125 @@ class CmdNPCSemipose(PortrayalMixin, BaseSemipose):
     npc_pose_type = "semipose"
 
 
+if BasePlace is not None:
+    from evennia_posing.places import PlaceError as PlacesError
+
+    class CmdNPCPlaces(BasePlaces):
+        # Both the controller and the NPC must be able to see the room.
+        __doc__ = BasePlaces.__doc__  # Players read this as the command's help.
+
+        def func(self):
+            try:
+                npc, controller = svc.controlled(self.caller, self.session)
+                if npc is None:
+                    return super().func()
+                binding_actor = npc if self.session and self.session.puppet == npc else controller
+                with svc.reserve_place_binding(binding_actor, self.session) as binding:
+                    if binding is None or binding.npc.pk != npc.pk:
+                        raise svc.NPCError("The NPC portrayal binding changed.")
+                    room = npc.location
+                    if (
+                        not room
+                        or not room.access(controller, "view")
+                        or not room.access(npc, "view")
+                    ):
+                        raise svc.NPCError("The NPC cannot see Places in this room.")
+                    from evennia_posing.places import format_places
+
+                    self.msg(format_places(room, controller, detail=True))
+            except (svc.NPCError, PlacesError) as exc:
+                self.msg(str(exc))
+
+    class CmdNPCPlace(BasePlace):
+        # Joining and leaving go through the exact NPC binding.
+        __doc__ = BasePlace.__doc__  # Players read this as the command's help.
+
+        def func(self):
+            try:
+                npc, controller = svc.controlled(self.caller, self.session)
+                if npc is None:
+                    return super().func()
+                switch = self.switches[0].lower() if self.switches else ""
+                if switch not in {"join", "leave"}:
+                    raise svc.NPCError(
+                        "NPCs may join or leave Places; release portrayal to manage them."
+                    )
+                binding_actor = npc if self.session and self.session.puppet == npc else controller
+                with svc.reserve_place_binding(binding_actor, self.session) as binding:
+                    if binding is None or binding.npc.pk != npc.pk:
+                        raise svc.NPCError("The NPC portrayal binding changed.")
+                    room = npc.location
+                    if (
+                        not room
+                        or not room.access(controller, "view")
+                        or not room.access(npc, "view")
+                    ):
+                        raise svc.NPCError("The NPC cannot see Places in this room.")
+                    from evennia_links.rooms import active_scene_reference
+
+                    scene_id = active_scene_reference(room)
+                    if scene_id:
+                        from .integrations import require_scene_access
+
+                        require_scene_access(npc, controller, scene_id=scene_id)
+                    from evennia_posing import places as place_services
+
+                    if switch == "join":
+                        if not self.args.strip():
+                            raise svc.NPCError("Usage: +place/join <place>")
+                        seat = place_services.join_place(
+                            npc,
+                            room,
+                            self.args,
+                            virtual_controller=controller if binding.mode == "virtual" else None,
+                            portrayal_epoch=binding.epoch,
+                            _responsible_controller_id=controller.pk,
+                        )
+                        self.msg(f"{binding.attribution} joins {seat.place.name}.")
+                    else:
+                        if self.args.strip():
+                            raise svc.NPCError("Usage: +place/leave")
+                        left = place_services.leave_place(
+                            npc, room, _responsible_controller_id=controller.pk
+                        )
+                        self.msg(
+                            f"{binding.attribution} leaves its place."
+                            if left
+                            else f"{binding.attribution} isn't at a place."
+                        )
+            except (svc.NPCError, PlacesError) as exc:
+                self.msg(str(exc))
+
+    class CmdNPCTableTalk(BaseTableTalk):
+        # The NPC speaks only for its exact controlling session.
+        __doc__ = BaseTableTalk.__doc__  # Players read this as the command's help.
+
+        def func(self):
+            try:
+                npc, controller = svc.controlled(self.caller, self.session)
+                if npc is None:
+                    return super().func()
+                text = self.args.strip()
+                if not text:
+                    raise svc.NPCError("Usage: tt <message> or tt :<pose>")
+                pose = text.startswith(":")
+                body = text[1:].strip() if pose else text
+                if not body:
+                    raise svc.NPCError("Usage: tt <message> or tt :<pose>")
+                from evennia_posing.places import table_talk
+
+                return table_talk(
+                    npc,
+                    body,
+                    pose=pose,
+                    responsible=controller,
+                    session=self.session,
+                    responsible_controller_id=controller.pk,
+                )
+            except (svc.NPCError, PlacesError) as exc:
+                self.msg(str(exc))
+
+
 @lru_cache(maxsize=1)
 def contest_command():
     """Called only with the optional contest app installed."""
@@ -291,7 +419,7 @@ def contest_command():
         def func(self):
             player = self.caller
             try:
-                npc, _ = svc.controlled(player)
+                npc, _ = svc.controlled(player, self.session)
                 if npc is not None:
                     if self.switches:
                         raise svc.NPCError("Release NPC portrayal to manage or review challenges.")
@@ -328,7 +456,7 @@ def challenge_command():
     class CmdNPCChallenge(CmdChallenge):
         def func(self):
             try:
-                npc, _ = svc.controlled(self.caller)
+                npc, _ = svc.controlled(self.caller, self.session)
                 if npc is not None:
                     raise svc.NPCError("Release NPC portrayal to manage or review challenges.")
                 return super().func()
@@ -347,6 +475,10 @@ class NPCCmdSet(CmdSet):
         self.add(CmdNPCSay)
         self.add(CmdNPCEmit)
         self.add(CmdNPCSemipose)
+        if BasePlace is not None:
+            self.add(CmdNPCPlaces())
+            self.add(CmdNPCPlace())
+            self.add(CmdNPCTableTalk())
         self.add(CmdNPCIC)
         if apps.is_installed("evennia_rp_contest"):
             self.add(contest_command())

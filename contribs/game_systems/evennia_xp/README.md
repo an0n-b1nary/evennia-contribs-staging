@@ -12,7 +12,7 @@ aggregation, scheduling, and the web/API surface.
 ## Features
 
 - **`XPLog` / `CharacterXP`** — integer-keyed ledger + aggregate models (no
-  `ObjectDB` FK; install without any other Evennia model dependency).
+  `ObjectDB` FK).
 - **`record_xp()`** — idempotent single write path with F()-expression
   `CharacterXP` aggregation and `xp_awarded` signal.
 - **Registry-driven batch** — `XP_COLLECTORS`, `XP_ANTIGAMING_SWEEPS`,
@@ -20,14 +20,16 @@ aggregation, scheduling, and the web/API surface.
   scaling.
 - **`XPBatchScript`** — Evennia Script that runs the batch every Monday at
   00:00 UTC; idempotent across server restarts.
-- **`CmdXp`** — `+xp`, `+xp/log`, `+xp/sources`,
-  `+xp/grant <character>=<amount> # <reason>` with
+- **`CmdXp`** — `+xp`, `+xp/log`, `+xp/sources`, and for staff
+  `+xp <character>`, `+xp/log <character>=<number>` and
+  `+xp/grant <character>=<amount> # <reason>`, with
   `XP_STAFF_LOCK` and optional `evennia-accessibility` screen-reader support.
 - **Weekly XP summary** — a routine alert in the optional Inbox, or a one-time
   summary at first puppet through `XPSummaryCharacterMixin`.
 - **Projected XP** — `+xp` and (with evennia-rptracker) `+activity` show what
   the collectors would pay a character so far, before the batch runs.
-- **Web + API** (`[web]` extra) — `XPSummaryView` (self-only balance + log)
+- **Web + API** (`[web]` extra) — `XPSummaryView` (own balance + history),
+  `XPCharacterView` (the same for one character, staff only)
   and `XPLogViewSet` (DRF read-only self-only).
 - **`run_xp_batch`** management command for backfills and debugging.
 
@@ -41,6 +43,9 @@ aggregation, scheduling, and the web/API surface.
 pip install evennia-xp              # core only
 pip install "evennia-xp[web]"       # + web/API surface
 ```
+
+Install `evennia-links>=0.8.13` first, then `evennia-xp`. XP doesn't need
+`evennia_links` in `INSTALLED_APPS`.
 
 ### 2. Add to `INSTALLED_APPS`
 
@@ -70,7 +75,7 @@ ensure_xp_batch_script_running()
 ### 5. Add the command
 
 ```python
-# In your CharacterCmdSet or AccountCmdSet
+# In your CharacterCmdSet
 from evennia_xp.commands import CmdXp
 self.add(CmdXp)
 ```
@@ -124,7 +129,7 @@ rows via `record_xp()`.
 | `XP_ANTIGAMING_SWEEPS` | `[]` | List of dotted paths. Each: `sweep(window_end)`. Called before collectors. |
 | `XP_POST_BATCH_HOOKS` | `[]` | List of dotted paths. Each: `hook(window_end, awards, week_label)`. Called after writes. |
 | `XP_MULTIPLIER_RESOLVER` | `None` | Dotted path to `fn(source, *, thread, room, character) → Decimal`. Returns 1.0 when unset. |
-| `XP_STAFF_LOCK` | `"cmd:perm(Builder)"` | Evennia lock expression for `+xp/grant`; HTTP staff checks use `EVENNIA_WEB_STAFF_LOCK`. |
+| `XP_STAFF_LOCK` | `"cmd:perm(Builder)"` | Evennia lock expression for `+xp/grant` and for viewing another character with `+xp` and `+xp/log`; HTTP staff checks use `EVENNIA_WEB_STAFF_LOCK`. |
 
 ---
 
@@ -243,7 +248,7 @@ With Inbox absent, disabled, or deliberately unconfigured for XP, the hook
 shows the latest eligible payout to that character on its next eligible
 puppet. A quiet week has no summary. With `evennia-accessibility` installed
 and `screenreader_mode` on, the standalone message uses plain text. XP needs
-only Evennia for standalone use. The existing `[web]` extra enables the
+Evennia and evennia-links; Inbox is optional. The `[web]` extra enables the
 separate XP balance and history page and API.
 
 ---
@@ -285,6 +290,9 @@ title-casing the key (`tavern_tales` → "Tavern Tales").
 
 ## Web / API (requires `[web]` extra)
 
+Add the URL patterns to your game's URL config (no namespace: the pages link to
+`xp-summary` and `xp-character` by bare name):
+
 ```python
 # urls.py
 from django.urls import include, path
@@ -294,7 +302,8 @@ urlpatterns += [
 ]
 ```
 
-- `GET /xp/` — `XPSummaryView` — balance card + by-source breakdown + paginated log. Requires login; the account's playable roster supplies the read-only character identity, with an explanatory empty state when none is linked.
+- `GET /xp/` — `XPSummaryView` — balance card + by-source breakdown + paginated history of awards and spends. Requires login; the account's playable roster supplies the read-only character identity, with an explanatory empty state when none is linked. Staff also get a search by character name.
+- `GET /xp/character/<id>/` — `XPCharacterView` — the same page for one character, by object id. Staff only (`evennia_links.is_staff_user`, set by `EVENNIA_WEB_STAFF_LOCK`). It still opens for a deleted character with XP history; any other unknown id is a 404.
 - `GET /api/v1/xp-log/` — `XPLogViewSet` — returns only the requesting character's rows.
 
 ---

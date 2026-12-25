@@ -13,7 +13,7 @@ class SceneAdmin(TopicWriterAdmin, admin.ModelAdmin):
     list_display = ["pk", "title", "status", "room_name", "creator_name", "created_at"]  # noqa: RUF012
     list_filter = ["status", "privacy", "is_archived"]  # noqa: RUF012
     search_fields = ["title", "room_name", "creator_name"]  # noqa: RUF012
-    readonly_fields = ["created_at", "started_at", "ended_at"]  # noqa: RUF012
+    readonly_fields = ["run_revision", "created_at", "started_at", "ended_at"]  # noqa: RUF012
 
 
 @admin.register(SceneParticipant)
@@ -30,11 +30,12 @@ class LogEntryAdmin(admin.ModelAdmin):
         "scene",
         "author_name",
         "log_type",
+        "place_name",
         "created_at",
         "is_deleted",
     ]
     list_filter = ["log_type", "is_deleted"]  # noqa: RUF012
-    search_fields = ["author_name", "content"]  # noqa: RUF012
+    search_fields = ["author_name", "place_name", "content"]  # noqa: RUF012
 
 
 @admin.register(LogEntryVersion)

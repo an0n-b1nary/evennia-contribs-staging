@@ -3,12 +3,15 @@
 """
 +xp command for evennia_xp.
 
-CmdXp — balance, award log, registered sources, and staff manual grant.
+CmdXp — balance, history, registered sources, and staff views and manual grant.
 
 Usage:
     +xp                                  View your XP balance and projected XP
-    +xp/log                              View your last 20 XP awards
-    +xp/log <N>                          View your last N awards (max 100)
+    +xp/log                              View your last 20 XP awards and spends
+    +xp/log <N>                          View your last N entries (max 100)
+    +xp <character>                      View a character's balance (staff)
+    +xp/log <character>                  View a character's history (staff)
+    +xp/log <character>=<N>              View a character's last N entries (staff)
     +xp/sources                          List registered XP sources
     +xp/grant <character>=<amt> # <reason> Award XP manually (staff)
 
@@ -38,11 +41,39 @@ except ImportError:
 
 
 _PAGE_SIZE = 20
+_MAX_COUNT = 100
+_MATCHES_SHOWN = 10
+_STAFF_ONLY = (
+    "|rOnly staff can view another character's XP.|n Use +xp for your balance, "
+    "or +xp/log <number> for your history."
+)
 
 
 def _staff_lock_expr():
     lock = getattr(settings, "XP_STAFF_LOCK", "cmd:perm(Builder)")
     return lock[4:] if lock.startswith("cmd:") else lock
+
+
+def _is_staff(caller):
+    return caller.locks.check_lockstring(caller, _staff_lock_expr())
+
+
+def _count(text):
+    """Return *text* as a number of entries within limits, or None if it isn't one."""
+    try:
+        return max(1, min(int(text), _MAX_COUNT))
+    except ValueError:
+        return None
+
+
+def _own_subject(caller):
+    from evennia_xp.history import XPSubject
+
+    return XPSubject(caller.pk, caller.key)
+
+
+def _title(subject):
+    return f"{subject.name} (deleted)" if subject.deleted else subject.name
 
 
 class CmdXp(StrictSwitchMixin, MuxCommand):
@@ -51,14 +82,20 @@ class CmdXp(StrictSwitchMixin, MuxCommand):
 
     Usage:
         +xp                              View your balance
-        +xp/log                          View your last 20 XP awards
-        +xp/log <N>                      View your last N XP awards (max 100)
+        +xp/log                          View your last 20 XP awards and spends
+        +xp/log <N>                      View your last N entries (max 100)
         +xp/sources                      List active XP sources
+        +xp <character>                  View a character's balance (staff)
+        +xp/log <character>              View a character's history (staff)
+        +xp/log <character>=<N>          View a character's last N entries (staff)
         +xp/grant <character>=<amt> # <reason>  Award XP manually (staff)
 
     XP is earned automatically every Monday from activities registered in
     XP_COLLECTORS. +xp also shows what you have earned since then that has
     not been awarded yet. Use +xp/sources for a list of active sources.
+
+    Staff can give #<number> instead of a name. That also finds a deleted
+    character, or one whose name is a number.
     """
 
     key = "+xp"
@@ -73,23 +110,66 @@ class CmdXp(StrictSwitchMixin, MuxCommand):
         if "grant" in self.switches:
             self._do_grant(caller)
         elif "log" in self.switches:
-            self._do_log(caller, self.args.strip())
+            self._do_log(caller)
         elif "sources" in self.switches:
             self._do_sources(caller)
         else:
-            self._do_balance(caller)
+            text = self.args.strip()
+            subject = self._find_subject(caller, text) if text else _own_subject(caller)
+            if subject:
+                self._do_balance(caller, subject)
+
+    def _find_subject(self, caller, text):
+        """Return the character *text* names, or tell the caller why not.
+
+        The staff check comes before any lookup, so the refusal can't tell a
+        player which characters or ids exist.
+        """
+        if not _is_staff(caller):
+            caller.msg(_STAFF_ONLY)
+            return None
+
+        from evennia.objects.models import ObjectDB
+        from evennia.objects.objects import DefaultCharacter
+
+        from evennia_xp.history import XPSubject, find_subject
+
+        if text.startswith("#"):
+            # By id, which also reaches a deleted character's history.
+            dbref = ObjectDB.objects.dbref(text)
+            subject = find_subject(int(dbref)) if dbref else None
+            matches = [subject] if subject else []
+        else:
+            found = caller.search(text, global_search=True, quiet=True)
+            characters = {obj.pk: obj for obj in found if isinstance(obj, DefaultCharacter)}
+            matches = [XPSubject(pk, obj.key) for pk, obj in characters.items()]
+
+        if not matches:
+            caller.msg(f"No character found for '{text}'.")
+            return None
+        if len(matches) == 1:
+            return matches[0]
+
+        names = [f"{match.name} (#{match.character_id})" for match in matches]
+        listed = ", ".join(names[:_MATCHES_SHOWN])
+        if len(names) > _MATCHES_SHOWN:
+            listed += f", and {len(names) - _MATCHES_SHOWN} more"
+        caller.msg(f"More than one character matches '{text}': {listed}. Use the #number.")
+        return None
 
     # ------------------------------------------------------------------
-    # +xp (balance view)
+    # +xp [<character>] (balance view)
     # ------------------------------------------------------------------
 
-    def _do_balance(self, caller):
+    def _do_balance(self, caller, subject):
         from evennia_xp.models import CharacterXP, XPLog
 
         sr = uses_screenreader(caller)
+        title = _title(subject)
+        own = subject.character_id == caller.pk
 
         try:
-            xp = CharacterXP.objects.get(character_id=caller.pk)
+            xp = CharacterXP.objects.get(character_id=subject.character_id)
             balance = xp.current_balance
             total_earned = xp.total_earned
             last_week = xp.last_payout_week or "—"
@@ -118,7 +198,7 @@ class CmdXp(StrictSwitchMixin, MuxCommand):
             try:
                 from evennia_xp.projection import project_for_character, source_label
 
-                projection = project_for_character(caller.pk)
+                projection = project_for_character(subject.character_id)
                 projected_lines = [
                     (source_label(key), amount) for key, amount in projection.by_source.items()
                 ]
@@ -127,16 +207,16 @@ class CmdXp(StrictSwitchMixin, MuxCommand):
                 import logging
 
                 logging.getLogger("evennia").exception(
-                    "+xp: projection failed for character #%s", caller.pk
+                    "+xp: projection failed for character #%s", subject.character_id
                 )
                 projected_lines = []
 
         # Last payout breakdown (XPLog rows for the last payout week).
         last_payout_lines = []
         if last_week != "—":
-            payout_logs = XPLog.objects.filter(character_id=caller.pk, week=last_week).order_by(
-                "source_type"
-            )
+            payout_logs = XPLog.objects.filter(
+                character_id=subject.character_id, week=last_week
+            ).order_by("source_type")
             by_source = {}
             for row in payout_logs:
                 label = row.get_source_type_display()
@@ -145,7 +225,7 @@ class CmdXp(StrictSwitchMixin, MuxCommand):
                 last_payout_lines.append((src, f"+{amt}"))
 
         if sr:
-            lines = [f"XP Balance for {caller.key}"]
+            lines = [f"XP Balance for {title}"]
             lines.append(f"Current balance: {balance} XP")
             lines.append(f"Total earned: {total_earned} XP")
             lines.append(f"Last payout week: {last_week}")
@@ -162,10 +242,13 @@ class CmdXp(StrictSwitchMixin, MuxCommand):
                 for src, amt in last_payout_lines:
                     lines.append(f"  {src}: {amt}")
             lines.append("")
-            lines.append("Use +xp/log to see your full award history.")
+            if own:
+                lines.append("Use +xp/log to see your full history.")
+            else:
+                lines.append(f"Use +xp/log #{subject.character_id} to view their history.")
         else:
             sep = "-" * 50
-            lines = [f"|wXP — {caller.key}|n", sep]
+            lines = [f"|wXP — {title}|n", sep]
             if downtime_banner:
                 lines.append(downtime_banner)
                 lines.append(sep)
@@ -184,53 +267,80 @@ class CmdXp(StrictSwitchMixin, MuxCommand):
                 for src, amt in last_payout_lines:
                     lines.append(f"    {src:<20} {amt}")
             lines.append(sep)
-            lines.append("  Use |w+xp/log|n to view history  |  |w+xp/sources|n for rates")
+            if own:
+                lines.append("  Use |w+xp/log|n to view history  |  |w+xp/sources|n for rates")
+            else:
+                lines.append(f"  Use |w+xp/log #{subject.character_id}|n to view their history")
 
         caller.msg("\n".join(lines))
 
     # ------------------------------------------------------------------
-    # +xp/log [N]
+    # +xp/log [<N> | <character>[=<N>]]
     # ------------------------------------------------------------------
 
-    def _do_log(self, caller, args):
-        from evennia_xp.models import XPLog
+    def _do_log(self, caller):
+        from evennia_xp.history import history_keys, load_entries
 
-        try:
-            limit = max(1, min(int(args), 100)) if args else _PAGE_SIZE
-        except (ValueError, TypeError):
-            limit = _PAGE_SIZE
+        text = self.args.strip()
+        limit = _count(text) if text else _PAGE_SIZE
+        if limit is not None:
+            # A bare number is always a count, even if a character has that name.
+            subject = _own_subject(caller)
+        else:
+            name, limit = text, _PAGE_SIZE
+            if self.rhs is not None:
+                name, limit = self.lhs, _count(self.rhs)
+                # Players get _find_subject's refusal instead of this message.
+                if (not name or limit is None) and _is_staff(caller):
+                    caller.msg("Usage: +xp/log <character>=<number>")
+                    return
+            subject = self._find_subject(caller, name)
+            if not subject:
+                return
 
-        logs = XPLog.objects.filter(character_id=caller.pk).order_by("-awarded_at")[:limit]
+        title = _title(subject)
+        own = subject.character_id == caller.pk
 
-        if not logs:
-            caller.msg("|wNo XP awards found.|n")
+        entries = load_entries(history_keys(subject.character_id)[:limit])
+        if not entries:
+            whose = "" if own else f" for {title}"
+            caller.msg(f"|wNo XP awards or spends found{whose}.|n")
             return
 
-        sr = uses_screenreader(caller)
-        if sr:
-            lines = [f"XP log for {caller.key} (last {limit})"]
-            for row in logs:
-                granted = f" (by {row.granted_by_name})" if row.granted_by_name else ""
-                reason = f" — {row.reason}" if row.reason else ""
+        if uses_screenreader(caller):
+            lines = [f"XP log for {title} (last {limit})"]
+            for entry in entries:
+                granted = f" (by {entry.granted_by})" if entry.granted_by else ""
+                reason = f" — {entry.reason}" if entry.reason else ""
+                week = f" | week {entry.week}" if entry.week else ""
+                refunded = f" | refunded {entry.refunded_at:%Y-%m-%d}" if entry.refunded_at else ""
                 lines.append(
-                    f"  {row.awarded_at.strftime('%Y-%m-%d')} | "
-                    f"+{row.amount} | {row.get_source_type_display()}"
-                    f"{granted}{reason} | week {row.week}"
+                    f"  {entry.at:%Y-%m-%d} | {entry.amount} | {entry.label}"
+                    f"{granted}{reason}{week}{refunded}"
                 )
         else:
             sep = "-" * 60
-            lines = [f"|wXP Log — {caller.key}|n (last {limit})", sep]
-            for row in logs:
-                granted = f" |x(by {row.granted_by_name})|n" if row.granted_by_name else ""
-                reason = f" {row.reason}" if row.reason else ""
+            lines = [f"|wXP Log — {title}|n (last {limit})", sep]
+            for entry in entries:
+                granted = f" |x(by {entry.granted_by})|n" if entry.granted_by else ""
+                reason = f" {entry.reason}" if entry.reason else ""
+                refunded = (
+                    f" |x(refunded {entry.refunded_at:%Y-%m-%d})|n" if entry.refunded_at else ""
+                )
                 lines.append(
-                    f"  {row.awarded_at.strftime('%Y-%m-%d')}  "
-                    f"|w+{row.amount}|n  "
-                    f"{row.get_source_type_display():<20}"
-                    f"{granted}{reason}"
+                    f"  {entry.at:%Y-%m-%d}  |w{entry.amount}|n  {entry.label:<20}"
+                    f"{granted}{reason}{refunded}"
                 )
             lines.append(sep)
-            lines.append(f"  Showing {len(logs)} of your most recent awards.")
+            count = len(entries)
+            if own:
+                shown = (
+                    "your most recent entry" if count == 1 else f"your {count} most recent entries"
+                )
+            else:
+                shown = "the most recent entry" if count == 1 else f"{count} most recent entries"
+                shown += f" for {title}"
+            lines.append(f"  Showing {shown}.")
 
         caller.msg("\n".join(lines))
 
@@ -287,7 +397,7 @@ class CmdXp(StrictSwitchMixin, MuxCommand):
     # ------------------------------------------------------------------
 
     def _do_grant(self, caller):
-        if not caller.locks.check_lockstring(caller, _staff_lock_expr()):
+        if not _is_staff(caller):
             caller.msg("|rYou need staff permission to grant XP.|n")
             return
 

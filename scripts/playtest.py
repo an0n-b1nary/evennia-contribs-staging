@@ -106,6 +106,10 @@ def run_host(args, profile):
                 from playtesting.maps import run_maps
 
                 results.extend(run_maps(session, args.browser_timeout))
+            elif getattr(args, "suite", "rp") == "places":
+                from playtesting.scenarios import run_places
+
+                results.extend(run_places(session))
             else:
                 results.extend(run_rp(session, smoke=profile == "normal"))
             if args.browser and profile == "deterministic" and getattr(args, "suite", "rp") == "rp":
@@ -177,7 +181,7 @@ def main(argv=None):
         raise HostError("Playtests require assertions; do not run Python with -O.")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("run", "interactive"))
-    parser.add_argument("--suite", choices=("rp", "combat", "maps"), default="rp")
+    parser.add_argument("--suite", choices=("rp", "combat", "maps", "places"), default="rp")
     parser.add_argument("--profile", choices=("both", "deterministic", "normal"))
     parser.add_argument("--browser", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--startup-timeout", type=float, default=180)

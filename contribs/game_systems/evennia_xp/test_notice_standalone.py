@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
-"""XP and Evennia alone can stage and deliver a weekly summary."""
+"""XP works with Evennia and evennia-links alone: weekly summaries and ``+xp``."""
 
 import importlib.metadata
 import secrets
@@ -13,6 +13,7 @@ from django.conf import settings
 from django.test import TransactionTestCase, override_settings
 from evennia.objects.objects import DefaultCharacter
 from evennia.utils import create
+from evennia.utils.test_resources import EvenniaCommandTest
 
 from .awards import record_xp
 from .models import CharacterXP, XPLog, XPNoticeReceipt
@@ -62,6 +63,23 @@ class NoticeFixture:
 
     def show(self):
         return notify_xp_summary(self.character)
+
+
+class StandaloneCommandTests(EvenniaCommandTest):
+    def test_evennia_links_is_a_required_dependency(self):
+        links = [
+            requirement
+            for requirement in importlib.metadata.requires("evennia-xp")
+            if requirement.startswith("evennia-links")
+        ]
+        self.assertEqual(links, ["evennia-links>=0.8.13"])
+
+    def test_xp_command_loads_and_runs(self):
+        # Imported here so that a missing dependency fails this test alone.
+        from .commands import CmdXp
+
+        self.call(CmdXp(), "", "XP —")
+        self.call(CmdXp(), "/log", "No XP")
 
 
 @override_settings(NOTICES_ENABLED=False)

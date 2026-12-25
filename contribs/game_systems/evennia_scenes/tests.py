@@ -31,7 +31,12 @@ from django.utils import timezone
 from evennia.utils.test_resources import EvenniaTest
 from evennia.web.urls import urlpatterns as evennia_default_urlpatterns
 
-from evennia_scenes.capture import capture_room_event, capture_to_scene, register_room_entry
+from evennia_scenes.capture import (
+    capture_room_event,
+    capture_table_talk,
+    capture_to_scene,
+    register_room_entry,
+)
 from evennia_scenes.display import render_scene_ref
 from evennia_scenes.integrations import maps as maps_overlays
 from evennia_scenes.models import LogEntry, LogEntryVersion, Scene, SceneParticipant
@@ -510,6 +515,7 @@ class TestCaptureHooks(EvenniaTest):
     def setUp(self):
         super().setUp()
         self.scene = _open_scene(self.room1, self.char1)
+        self.room1.attributes.add("active_scene_id", self.scene.pk)
 
     def test_capture_to_scene_creates_entry(self):
         capture_to_scene(self.char1, "A pose.", log_type="pose")
@@ -517,6 +523,104 @@ class TestCaptureHooks(EvenniaTest):
         entry = self.scene.log_entries.first()
         self.assertEqual(entry.author, self.char1)
         self.assertEqual(entry.content, "A pose.")
+
+    def test_table_talk_uses_accepted_run_and_persists_place_label(self):
+        entry = capture_table_talk(
+            self.char1,
+            self.room1,
+            'Char says, "A quiet aside."',
+            place_name="Corner Table",
+            scene_context=(self.scene.pk, self.scene.run_revision),
+        )
+
+        self.assertEqual(entry.scene_id, self.scene.pk)
+        self.assertEqual(entry.log_type, LogEntry.LogType.TABLE_TALK)
+        self.assertEqual(entry.place_name, "Corner Table")
+        self.assertEqual(entry.get_log_type_display(), "Table talk at Corner Table")
+        self.assertEqual(entry.content, 'Char says, "A quiet aside."')
+
+    def test_table_talk_drops_a_context_from_an_earlier_scene_run(self):
+        accepted = (self.scene.pk, self.scene.run_revision)
+        self.scene.close()
+        self.scene.resume()
+        self.scene.refresh_from_db()
+
+        entry = capture_table_talk(
+            self.char1,
+            self.room1,
+            'Char says, "Do not redirect this."',
+            place_name="Corner Table",
+            scene_context=accepted,
+        )
+
+        self.assertIsNone(entry)
+        self.assertFalse(self.scene.log_entries.exists())
+
+    def test_a_full_save_that_reopens_a_scene_starts_a_new_run(self):
+        """Django admin reopens a scene with a plain save, not resume()."""
+        accepted = (self.scene.pk, self.scene.run_revision)
+        for status in (Scene.Status.CLOSED, Scene.Status.ACTIVE):
+            scene = Scene.all_objects.get(pk=self.scene.pk)
+            scene.status = status
+            scene.save()
+
+        entry = capture_table_talk(
+            self.char1,
+            self.room1,
+            'Char says, "Do not redirect this."',
+            place_name="Corner Table",
+            scene_context=accepted,
+        )
+
+        self.assertIsNone(entry)
+        self.assertFalse(self.scene.log_entries.exists())
+
+    def test_a_stale_full_save_cannot_rewind_the_scene_run(self):
+        stale = Scene.all_objects.get(pk=self.scene.pk)
+        self.scene.close()
+        self.scene.resume()
+        current = Scene.all_objects.get(pk=self.scene.pk).run_revision
+        self.assertGreater(current, stale.run_revision)
+
+        stale.title = "Renamed"
+        stale.save()
+
+        self.assertEqual(Scene.all_objects.get(pk=self.scene.pk).run_revision, current)
+
+    def test_table_talk_needs_the_same_room_scene_and_an_allowed_npc(self):
+        def capture(**kwargs):
+            return capture_table_talk(
+                self.char1,
+                self.room1,
+                "Porter nods.",
+                place_name="Corner Table",
+                scene_context=(self.scene.pk, self.scene.run_revision),
+                **kwargs,
+            )
+
+        def refuse(scene):
+            raise PermissionError("uninvited")
+
+        self.assertIsNone(capture(npc_policy=refuse))
+        self.assertIsNone(capture(npc_policy=lambda scene: False))
+        self.assertIsNotNone(capture(npc_policy=lambda scene: True))
+        other = _open_scene(self.room2, self.char1)
+        self.room1.attributes.add("active_scene_id", other.pk)
+        self.assertIsNone(capture())
+        self.assertEqual(LogEntry.objects.count(), 1)
+
+    def test_table_talk_api_row_names_the_place(self):
+        from evennia_scenes.api.serializers import LogEntrySerializer
+
+        entry = LogEntry.create_entry(
+            scene=self.scene,
+            author=self.char1,
+            content="Char nods.",
+            log_type=LogEntry.LogType.TABLE_TALK,
+            place_name="Corner Table",
+        )
+        row = LogEntrySerializer(entry).data
+        self.assertEqual((row["log_type"], row["place_name"]), ("table_talk", "Corner Table"))
 
     def test_capture_to_scene_noop_no_location(self):
         self.char1.location = None
@@ -796,6 +900,47 @@ class TestCmdLog(EvenniaTest):
         cmd.func()
         self.assertTrue(any("Original." in str(m) for m in msgs))
 
+    def test_view_log_renders_saved_table_talk_place_name(self):
+        LogEntry.create_entry(
+            scene=self.scene,
+            author=self.char1,
+            content='Char says, "A quiet aside."',
+            log_type=LogEntry.LogType.TABLE_TALK,
+            place_name="Corner Table",
+        )
+        msgs = []
+        self.char2.msg = lambda m, **kw: msgs.append(m)
+        Scene.all_objects.filter(pk=self.scene.pk).update(scene_number=9001)
+        self.scene.refresh_from_db()
+        cmd = self._make_log_cmd(args="9001", lhs="9001", caller=self.char2)
+        cmd.func()
+        rendered = "\n".join(map(str, msgs))
+        self.assertIn("table talk at Corner Table", rendered)
+        self.assertIn("A quiet aside.", rendered)
+
+    def test_log_ic_includes_table_talk_and_leaves_out_ooc(self):
+        LogEntry.create_entry(
+            scene=self.scene,
+            author=self.char1,
+            content="Char nods.",
+            log_type=LogEntry.LogType.TABLE_TALK,
+            place_name="Corner Table",
+        )
+        LogEntry.create_entry(
+            scene=self.scene, author=self.char1, content="Some OOC chatter.", log_type="ooc"
+        )
+        Scene.all_objects.filter(pk=self.scene.pk).update(scene_number=9001)
+        rendered = {}
+        for switch in ("ic", "ooc"):
+            msgs = []
+            self.char1.msg = lambda m, msgs=msgs, **kw: msgs.append(str(m))
+            self._make_log_cmd(args="9001", lhs="9001", switches=[switch]).func()
+            rendered[switch] = "\n".join(msgs)
+        self.assertIn("Char nods.", rendered["ic"])
+        self.assertIn("Original.", rendered["ic"])
+        self.assertNotIn("OOC chatter", rendered["ic"])
+        self.assertNotIn("Char nods.", rendered["ooc"])
+
     def test_view_log_nonexistent_scene(self):
         msgs = []
         self.char1.msg = lambda m, **kw: msgs.append(m)
@@ -1028,6 +1173,33 @@ class TestWebPagesRender(EvenniaTest):
         self.assertNotIn(f"Edit Log Entry #{self.entry.pk}", html)
         self.assertIn("An IC pose here.", html)
         self.assertIn('name="csrfmiddlewaretoken"', html)
+
+    def test_table_talk_is_labelled_on_every_log_page(self):
+        entry = LogEntry.create_entry(
+            scene=self.scene,
+            author=self.char1,
+            content="Char <b>whispers</b> a plan.",
+            log_type=LogEntry.LogType.TABLE_TALK,
+            place_name="Corner Table",
+        )
+        base = f"/scenes/{self.scene.pk}/"
+        pages = (
+            (SceneDetailView, base, {}),
+            (LogEntryEditView, f"{base}log/{entry.pk}/edit/", {"entry_id": entry.pk}),
+            (LogEntryHistoryView, f"{base}log/{entry.pk}/history/", {"entry_id": entry.pk}),
+        )
+        for view, url, kwargs in pages:
+            with self.subTest(view=view.__name__):
+                html = self._render(
+                    view,
+                    path_=url,
+                    user=self.account,
+                    puppet=self.char1,
+                    pk=self.scene.pk,
+                    **kwargs,
+                )
+                self.assertIn("Table talk at Corner Table", html)
+                self.assertNotIn("<b>whispers</b>", html)
 
     def test_log_history_renders_versions(self):
         self._version()

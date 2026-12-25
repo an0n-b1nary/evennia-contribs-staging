@@ -18,6 +18,12 @@ class NPCMaintenance(DefaultScript):
 
         maintain()
 
+    def at_server_start(self):
+        """Recover pending/full receipts after Evennia restores Portal sessions."""
+        from .services import reconcile_full_bindings
+
+        reconcile_full_bindings()
+
 
 def ensure_npc_script_running():
     from evennia.utils.create import create_script

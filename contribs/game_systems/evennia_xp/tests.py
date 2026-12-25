@@ -17,19 +17,27 @@ Run:
 import contextlib
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC
+from datetime import UTC, datetime
 from decimal import Decimal
 from importlib import import_module
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
 from unittest.mock import MagicMock, Mock, patch
+from urllib.parse import urlencode
 
 from django.conf import settings
-from django.db import close_old_connections, connections, transaction
+from django.contrib.auth.models import AnonymousUser
+from django.core.exceptions import PermissionDenied
+from django.db import close_old_connections, connection, connections, transaction
 from django.db.backends.sqlite3.base import DatabaseWrapper
+from django.http import Http404
 from django.test import RequestFactory, TestCase, TransactionTestCase, override_settings
-from django.urls import include, path
+from django.test.utils import CaptureQueriesContext
+from django.urls import include, path, reverse
+from evennia.objects.models import ObjectDB
+from evennia.objects.objects import DefaultCharacter
+from evennia.utils.create import create_object
 from evennia.utils.test_resources import EvenniaCommandTest, EvenniaTest
 from evennia.web.urls import urlpatterns as evennia_default_urlpatterns
 
@@ -42,10 +50,18 @@ from evennia_xp.batch import (
     _window_end_from_week_str,
     run_weekly_batch,
 )
+from evennia_xp.history import (
+    XPSubject,
+    earned_by_source,
+    find_subject,
+    history_keys,
+    load_entries,
+    search_characters,
+)
 from evennia_xp.models import CharacterXP, XPLog, XPSpend
 from evennia_xp.signals import xp_refunded, xp_spent
 from evennia_xp.spending import InsufficientXP, refund_xp, spend_xp
-from evennia_xp.views import XPSummaryView
+from evennia_xp.views import XPCharacterView, XPSummaryView
 
 # ---------------------------------------------------------------------------
 # Test URLconf (see the module docstring)
@@ -177,6 +193,11 @@ class TestRecordXp(EvenniaTest):
         self.assertIsNone(result)
         # Only one row
         self.assertEqual(XPLog.objects.filter(source_ref_id=200).count(), 1)
+
+    def test_award_for_an_id_without_an_object_has_a_blank_name(self):
+        log = record_xp(987654, 1, XPLog.SourceType.RP_SESSION, 201)
+        self.assertEqual(log.character_name, "")
+        self.assertEqual(CharacterXP.objects.get(character_id=987654).character_name, "")
 
     def test_manual_grant_always_creates(self):
         log1 = record_xp(
@@ -359,6 +380,43 @@ class TestBatchRegistry(EvenniaTest):
         run_weekly_batch(week="2026-W20")
         self.assertEqual(XPLog.objects.filter(source_ref_id=9001).count(), 1)
 
+    def pay_char2(self):
+        """Pay char2 through the batch, whose awards carry no character name."""
+        award = Award(self.char2.pk, Decimal("2.0"), "rp_session", 9003, Decimal("1.0"), "test")
+        with (
+            override_settings(
+                XP_COLLECTORS=[("rp_session", _COLLECTOR_PATH)],
+                XP_ANTIGAMING_SWEEPS=[],
+                XP_POST_BATCH_HOOKS=[],
+            ),
+            patch(_COLLECTOR_PATH, return_value=[award]),
+        ):
+            self.assertEqual(run_weekly_batch(week="2026-W20").total_awards, 1)
+
+    def test_payout_saves_the_characters_name(self):
+        self.pay_char2()
+        self.assertEqual(XPLog.objects.get().character_name, "Char2")
+        self.assertEqual(CharacterXP.objects.get().character_name, "Char2")
+
+    def test_payout_saves_the_name_before_evennia_is_initialised(self):
+        # As in `evennia run_xp_batch`, where evennia.search_object is still None.
+        with patch("evennia.search_object", None):
+            self.pay_char2()
+        self.assertEqual(XPLog.objects.get().character_name, "Char2")
+
+    def test_a_missing_id_does_not_take_another_objects_name(self):
+        character_id = self.char2.pk
+        self.obj1.aliases.add(f"#{character_id}")
+        self.char2.delete()
+        log = record_xp(character_id, "1.0", XPLog.SourceType.RP_SESSION, 9107)
+        self.assertEqual(log.character_name, "")
+
+    def test_a_paid_character_keeps_their_name_after_deletion(self):
+        self.pay_char2()
+        character_id = self.char2.pk
+        self.char2.delete()
+        self.assertEqual(find_subject(character_id), XPSubject(character_id, "Char2", deleted=True))
+
 
 # ---------------------------------------------------------------------------
 # Gating seam
@@ -401,6 +459,138 @@ class TestGatingSeam(EvenniaTest):
         from evennia_xp.gating import thread_pauses_xp
 
         self.assertFalse(thread_pauses_xp("lore_authored"))
+
+
+# ---------------------------------------------------------------------------
+# History (history.py)
+# ---------------------------------------------------------------------------
+
+
+def _at(row, day):
+    """Move an award or spend to 2026-01-<day>; both dates are auto_now_add."""
+    field = "awarded_at" if isinstance(row, XPLog) else "created_at"
+    when = datetime(2026, 1, day, 12, tzinfo=UTC)
+    type(row).objects.filter(pk=row.pk).update(**{field: when})
+    return row
+
+
+class TestHistory(EvenniaCommandTest):
+    def award(self, amount=5, *, day=1, **kwargs):
+        return _at(
+            record_xp(
+                self.char1.pk,
+                Decimal(amount),
+                XPLog.SourceType.MANUAL_GRANT,
+                0,
+                character_name=self.char1.key,
+                **kwargs,
+            ),
+            day,
+        )
+
+    def spend(self, amount, ref_key, *, day=1, **kwargs):
+        return _at(spend_xp(self.char1.pk, amount, ref_key=ref_key, **kwargs), day)
+
+    def entries(self):
+        return load_entries(history_keys(self.char1.pk))
+
+    def test_history_merges_awards_and_spends_newest_first(self):
+        self.award(5, day=1)
+        self.spend(2, "first", day=2)
+        self.award(3, day=3)
+        self.spend(1, "second", day=4, category="stat_upgrade")
+        self.assertEqual(
+            [(entry.amount, entry.label) for entry in self.entries()],
+            [
+                ("-1.00", "Spent: Stat Upgrade"),
+                ("+3.00", "Manual Grant"),
+                ("-2.00", "Spent: Ability"),
+                ("+5.00", "Manual Grant"),
+            ],
+        )
+
+    def test_history_ties_have_one_order_across_pages(self):
+        awards = [self.award() for _ in range(3)]
+        spends = [self.spend(1, f"tie-{number}") for number in range(3)]
+        keys = history_keys(self.char1.pk)
+        walked = [key[1:] for start in range(0, 6, 2) for key in keys[start : start + 2]]
+        self.assertEqual(
+            walked,
+            [(1, row.pk) for row in reversed(spends)] + [(0, row.pk) for row in reversed(awards)],
+        )
+
+    def test_a_history_page_loads_only_its_own_rows(self):
+        for number in range(15):
+            self.award(day=number + 1)
+            self.spend(1, f"page-{number}", day=number + 1)
+        with self.assertNumQueries(3) as queries:
+            self.assertEqual(len(load_entries(history_keys(self.char1.pk)[:5])), 5)
+        # The keys come from one LIMITed query, not from reading either ledger.
+        self.assertIn("LIMIT 5", queries[0]["sql"])
+
+    def test_refunded_spend_stays_one_marked_entry(self):
+        self.award(5, day=1)
+        self.spend(2, "refunded", day=2)
+        self.award(1, day=3)
+        refund_xp(self.char1.pk, ref_key="refunded")
+        entries = self.entries()
+        self.assertEqual([entry.amount for entry in entries], ["+1.00", "-2.00", "+5.00"])
+        self.assertEqual(entries[1].at.day, 2)
+        self.assertEqual(entries[1].refunded_at, XPSpend.objects.get().refunded_at)
+
+    def test_log_marks_refunds_without_naming_the_reference_or_refunder(self):
+        from evennia_xp.commands import CmdXp
+
+        self.award(5, day=1)
+        self.spend(3, "private-ref-key", day=2, reason="Expertise")
+        refund_xp(self.char1.pk, ref_key="private-ref-key", by=self.char2)
+        XPSpend.objects.update(refunded_at=datetime(2026, 1, 9, 12, tzinfo=UTC))
+        visual = self.call(CmdXp(), "/log", None, caller=self.char1)
+        self.assertIn(
+            "2026-01-02  -3.00  Spent: Ability       Expertise (refunded 2026-01-09)", visual
+        )
+        self.assertIn("Showing your 2 most recent entries.", visual)
+        with patch("evennia_xp.commands.uses_screenreader", return_value=True):
+            plain = self.call(CmdXp(), "/log", None, caller=self.char1)
+        self.assertIn(
+            "2026-01-02 | -3.00 | Spent: Ability — Expertise | refunded 2026-01-09", plain
+        )
+        for output in (visual, plain):
+            self.assertNotIn("private-ref-key", output)
+            self.assertNotIn(self.char2.key, output)
+
+    def test_log_count_covers_awards_and_spends_together(self):
+        from evennia_xp.commands import CmdXp
+
+        for number in range(3):
+            self.award(day=number + 1)
+            self.spend(1, f"count-{number}", day=number + 1)
+        output = self.call(CmdXp(), "/log 4", None, caller=self.char1)
+        self.assertEqual((output.count("+5.00"), output.count("-1.00")), (2, 2))
+
+    def test_subject_uses_live_name_then_latest_saved_name(self):
+        character_id = self.char2.pk
+        for name in ("First Name", "Second Name"):
+            record_xp(character_id, 1, XPLog.SourceType.MANUAL_GRANT, 0, character_name=name)
+        self.char2.key = "Live Name"
+        self.assertEqual(find_subject(character_id), XPSubject(character_id, "Live Name"))
+        self.char2.delete()
+        self.assertEqual(
+            find_subject(character_id), XPSubject(character_id, "Second Name", deleted=True)
+        )
+
+    def test_subject_needs_a_character_or_xp(self):
+        self.assertEqual(find_subject(self.char2.pk).name, self.char2.key)
+        self.assertIsNone(find_subject(self.room1.pk))
+        self.assertIsNone(find_subject(987654))
+        XPSpend.objects.create(character_id=987654, amount=1, category="ability", ref_key="alone")
+        self.assertEqual(find_subject(987654), XPSubject(987654, "Character #987654", deleted=True))
+
+    def test_earned_by_source_leaves_out_spends(self):
+        self.award("0.10")
+        self.award("0.20")
+        self.spend("0.30", "all")
+        self.assertEqual(earned_by_source(self.char1.pk), [("Manual Grant", Decimal("0.30"))])
 
 
 # ---------------------------------------------------------------------------
@@ -462,7 +652,7 @@ class TestCmdXpBalance(EvenniaCommandTest):
     def test_log_no_entries(self):
         from evennia_xp.commands import CmdXp
 
-        self.call(CmdXp(), "/log", "No XP awards found", caller=self.char1)
+        self.call(CmdXp(), "/log", "No XP awards or spends found", caller=self.char1)
 
     @override_settings(
         XP_COLLECTORS=[],
@@ -488,6 +678,157 @@ class TestCmdXpBalance(EvenniaCommandTest):
 
         result = self.call(CmdXp(), "", None, caller=self.char1)
         self.assertIn("XP RATES MODIFIED", result)
+
+
+@override_settings(XP_COLLECTORS=[], XP_MULTIPLIER_RESOLVER=None)
+class TestCmdXpOtherCharacter(EvenniaCommandTest):
+    """``+xp <character>`` and ``+xp/log <character>``. char1 is staff, char2 isn't."""
+
+    def setUp(self):
+        super().setUp()
+        self.award(self.char1, 40)
+
+    def award(self, char, amount):
+        return record_xp(char.pk, amount, XPLog.SourceType.MANUAL_GRANT, 0, character_name=char.key)
+
+    def character(self, key):
+        return create_object(DefaultCharacter, key=key)
+
+    def run_xp(self, args, caller=None):
+        from evennia_xp.commands import CmdXp
+
+        return self.call(CmdXp(), args, None, caller=caller or self.char1)
+
+    def test_staff_see_another_characters_balance(self):
+        self.award(self.char2, 7)
+        for screenreader in (False, True):
+            with (
+                self.subTest(screenreader=screenreader),
+                patch("evennia_xp.commands.uses_screenreader", return_value=screenreader),
+            ):
+                output = self.run_xp(" Char2")
+                self.assertIn(self.char2.key, output)
+                self.assertIn("7.00", output)
+                self.assertNotIn("40.00", output)
+                self.assertNotRegex(output.lower(), r"\byou")
+                self.assertIn(f"+xp/log #{self.char2.pk}", output)
+
+    def test_staff_view_of_a_character_without_xp(self):
+        self.assertIn("0.00", self.run_xp(" Char2"))
+        self.assertEqual(self.run_xp("/log Char2"), "No XP awards or spends found for Char2.")
+
+    def test_staff_see_another_characters_log(self):
+        self.award(self.char2, 7)
+        spend_xp(self.char2.pk, 3, ref_key="log")
+        for screenreader in (False, True):
+            with (
+                self.subTest(screenreader=screenreader),
+                patch("evennia_xp.commands.uses_screenreader", return_value=screenreader),
+            ):
+                output = self.run_xp("/log Char2")
+                self.assertIn(self.char2.key, output)
+                self.assertIn("+7.00", output)
+                self.assertIn("-3.00", output)
+                self.assertNotIn("40.00", output)
+                self.assertNotRegex(output.lower(), r"\byou")
+        self.assertIn("Showing 2 most recent entries for Char2.", self.run_xp("/log Char2"))
+        self.assertIn("Showing the most recent entry for Char2.", self.run_xp("/log Char2=1"))
+
+    def test_naming_yourself_is_your_own_view(self):
+        for name in ("me", self.char1.key, f"#{self.char1.pk}"):
+            with self.subTest(name=name):
+                self.assertIn("Showing your most recent entry.", self.run_xp(f"/log {name}"))
+                self.assertIn("+xp/sources", self.run_xp(f" {name}"))
+
+    def test_bare_number_is_a_count_even_when_a_character_has_that_name(self):
+        self.award(self.character("5"), 9)
+        for args in ("/log 5", "/log  5 ", "/log 0", "/log -3", "/log 999"):
+            with self.subTest(args=args):
+                output = self.run_xp(args)
+                self.assertIn("+40.00", output)
+                self.assertNotIn("+9.00", output)
+
+    def test_log_character_equals_count(self):
+        numeric = self.character("5")
+        for char, args in ((self.char2, " Char2 = 1 "), (numeric, "5=1")):
+            with self.subTest(args=args):
+                self.award(char, 7)
+                self.award(char, 9)
+                output = self.run_xp(f"/log {args}")
+                self.assertIn("+9.00", output)
+                self.assertNotIn("+7.00", output)
+
+    def test_malformed_log_arguments_show_usage(self):
+        for args in ("=5", "Char2=", "Char2=x", "="):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_xp(f"/log {args}"), "Usage: +xp/log <character>=<number>")
+
+    def test_non_staff_get_one_refusal_without_a_lookup(self):
+        refusal = (
+            "Only staff can view another character's XP. Use +xp for your balance, "
+            "or +xp/log <number> for your history."
+        )
+        names = ("Char", "Nobody", "Char2", "me", f"#{self.char1.pk}", "#987654", "abc", "Char=5")
+        log_only = ("=5", "Char=", "Char=x", "=")
+        with (
+            patch.object(self.char2, "search", side_effect=AssertionError("looked up a name")),
+            patch("evennia_xp.history.find_subject", side_effect=AssertionError("looked up an id")),
+        ):
+            for args in (
+                " 20",
+                *(f" {name}" for name in names),
+                *(f"/log {name}" for name in names + log_only),
+            ):
+                with self.subTest(args=args):
+                    self.assertEqual(self.run_xp(args, caller=self.char2), refusal)
+
+    @override_settings(EVENNIA_WEB_STAFF_LOCK="cmd:all()")
+    def test_the_web_staff_policy_does_not_open_the_command(self):
+        self.assertIn("Only staff", self.run_xp(" Char", caller=self.char2))
+
+    @override_settings(XP_STAFF_LOCK="cmd:all()")
+    def test_the_command_uses_the_xp_staff_lock(self):
+        self.assertIn("40.00", self.run_xp(" Char", caller=self.char2))
+
+    def test_unknown_names_and_ids(self):
+        for text in (
+            "Nobody",
+            self.obj1.key,
+            "here",
+            "Char2=5",
+            "#987654",
+            f"#{self.room1.pk}",
+            "#0",
+            "#²",
+            f"#{10**30}",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.run_xp(f" {text}"), f"No character found for '{text}'.")
+
+    def test_same_named_characters_are_listed_by_id(self):
+        twins = [self.character("Twin") for _ in range(2)]
+        output = self.run_xp(" Twin")
+        for twin in twins:
+            self.assertIn(f"Twin (#{twin.pk})", output)
+        self.assertIn("Use the #number.", output)
+        for _ in range(10):
+            self.character("Twin")
+        self.assertIn(", and 2 more.", self.run_xp(" Twin"))
+
+    def test_an_item_sharing_the_name_is_ignored(self):
+        self.obj1.key = "Char2"
+        self.award(self.char2, 7)
+        self.assertIn("7.00", self.run_xp(" Char2"))
+
+    def test_deleted_character_opens_by_dbref(self):
+        self.award(self.char2, 7)
+        dbref = f"#{self.char2.pk}"
+        self.char2.delete()
+        self.assertIn("Char2 (deleted)", self.run_xp(f" {dbref}"))
+        self.assertIn("+7.00", self.run_xp(f"/log {dbref}"))
+
+    def test_sources_still_ignores_its_argument(self):
+        self.assertIn("XP Sources", self.run_xp("/sources Char", caller=self.char2))
 
 
 # ---------------------------------------------------------------------------
@@ -653,6 +994,13 @@ class TestCmdXpProjected(_ProjectionFixture, EvenniaCommandTest):
         self.assertRegex(result, r"RP Session\s+1\.50")
         self.assertRegex(result, r"Lore Authored\s+0\.00")
         self.assertRegex(result, r"Total\s+1\.50 XP")
+
+    def test_staff_see_the_other_characters_projection(self):
+        from evennia_xp.commands import CmdXp
+
+        result = self.call(CmdXp(), "Char2", None, caller=self.char1)
+        self.assertRegex(result, r"Total\s+3\.00 XP")
+        self.assertNotIn("1.50", result)
 
     def test_screenreader_balance(self):
         from evennia_xp.commands import CmdXp
@@ -1085,7 +1433,7 @@ class TestXPSummaryRenders(EvenniaTest):
         self.assertIn("My XP", html)
         self.assertIn(self.char1.key, html)
         self.assertIn(f"{xp_row.current_balance} XP", html)
-        self.assertIn("Award History", html)
+        self.assertIn("XP History", html)
         self.assertIn("A long scene.", html)
         self.assertIn("Lifetime Breakdown by Source", html)
 
@@ -1113,11 +1461,252 @@ class TestXPSummaryRenders(EvenniaTest):
             source_type=XPLog.SourceType.RP_SESSION,
             source_ref_id=7002,
         )
+        spend_xp(self.char1.pk, 1, ref_key="sr-spend")
+        refund_xp(self.char1.pk, ref_key="sr-spend")
+        spend = XPSpend.objects.get()
         with patch("evennia_xp.views._accessibility_sr", return_value=True):
             html = self._render()
         # The linear-list branch replaces both tables with <ul aria-label=...>.
-        self.assertIn('aria-label="XP award log"', html)
-        self.assertNotIn('role="region" aria-label="XP award log"', html)
+        self.assertIn('<ul aria-label="XP history">', html)
+        self.assertNotIn('role="region" aria-label="XP history"', html)
+        for text in (
+            f"{spend.created_at:%Y-%m-%d}",
+            "+3.00 RP Session",
+            "-1.00 Spent: Ability",
+            f"Refunded {spend.refunded_at:%Y-%m-%d}",
+        ):
+            self.assertIn(text, html)
+
+    def test_player_sees_their_own_spends_without_database_ids(self):
+        _award_for_summary(self.char1, Decimal("5.00"), XPLog.SourceType.RP_SESSION, 7003)
+        spend_xp(self.char1.pk, 3, ref_key="private-ref-key", reason="Expertise")
+        refund_xp(self.char1.pk, ref_key="private-ref-key", by=self.char2)
+        html = self._render()
+        for text in ("-3.00", "Spent: Ability", "Expertise", "Refunded"):
+            self.assertIn(text, html)
+        self.assertNotIn(f"#{self.char1.pk}", html)
+        self.assertNotIn("private-ref-key", html)
+        self.assertNotIn(self.char2.key, html)
+
+
+class _WebFixture:
+    """account is staff on the web; account2 is a player whose character is char2."""
+
+    def setUp(self):
+        super().setUp()
+        self.factory = RequestFactory()
+        self.account2.characters.add(self.char2)
+
+    def respond(self, view_class, url, user, **kwargs):
+        request = self.factory.get(url)
+        request.user = user
+        request.session = import_module(settings.SESSION_ENGINE).SessionStore()
+        response = view_class.as_view()(request, **kwargs)
+        if hasattr(response, "render"):
+            response.render()
+        return response
+
+    def award(self, char, amount, **kwargs):
+        return record_xp(
+            char.pk, amount, XPLog.SourceType.MANUAL_GRANT, 0, character_name=char.key, **kwargs
+        )
+
+    def web_builder(self):
+        """Make account2 a Builder, who is staff only while the lock says so."""
+        self.account2.permissions.add("Builder")
+        return self.account2
+
+
+@override_settings(ROOT_URLCONF=__name__)
+class TestXPCharacterView(_WebFixture, EvenniaTest):
+    def open(self, character_id, user=None, query=""):
+        return self.respond(
+            XPCharacterView,
+            reverse("xp-character", args=[character_id]) + query,
+            user or self.account,
+            character_id=character_id,
+        )
+
+    def html(self, *args, **kwargs):
+        response = self.open(*args, **kwargs)
+        self.assertEqual(response.status_code, 200)
+        return response.content.decode()
+
+    def test_staff_see_the_whole_balance(self):
+        self.char2.key = "Rowan"
+        self.award(self.char2, 9, reason="A long scene.")
+        spend_xp(self.char2.pk, 2, ref_key="kept", reason="Expertise")
+        spend_xp(self.char2.pk, 4, ref_key="private-ref-key")
+        refund_xp(self.char2.pk, ref_key="private-ref-key", by=self.char1)
+        self.award(self.char1, 40)
+        html = self.html(self.char2.pk)
+        for text in (
+            f"XP — Rowan (#{self.char2.pk})</h1>",
+            "XP: Rowan",
+            "7.00 XP",
+            "A long scene.",
+            "+9.00",
+            "-2.00",
+            "Expertise",
+            "-4.00",
+            "Refunded",
+            "Lifetime Breakdown by Source",
+        ):
+            self.assertIn(text, html)
+        content = html[html.index("<h1") : html.index("<footer")]
+        self.assertNotIn("My XP", content)
+        self.assertNotIn("40.00", content)
+        self.assertNotIn("private-ref-key", content)
+        self.assertNotRegex(content.lower(), r"\byou")
+
+    def test_character_without_xp_has_an_empty_state(self):
+        html = self.html(self.char2.pk)
+        self.assertIn(f"(#{self.char2.pk})", html)
+        self.assertIn("No XP has been awarded yet.", html)
+
+    def test_unknown_ids_are_not_found(self):
+        for character_id in (0, 987654, self.room1.pk, 10**30):
+            with self.subTest(character_id=character_id), self.assertRaises(Http404):
+                self.open(character_id)
+
+    def test_deleted_character_with_history(self):
+        self.award(self.char2, 9)
+        character_id = self.char2.pk
+        self.char2.delete()
+        html = self.html(character_id)
+        self.assertIn(f"XP — Char2 (#{character_id}, deleted)", html)
+        self.assertIn("+9.00", html)
+
+    def test_second_page_of_a_mixed_history(self):
+        self.award(self.char2, 90, reason="The first award")
+        for number in range(50):
+            spend_xp(self.char2.pk, 1, ref_key=f"page-{number}")
+        self.assertNotIn("The first award", self.html(self.char2.pk))
+        self.assertIn("The first award", self.html(self.char2.pk, query="?page=2"))
+
+    @override_settings(LOGIN_URL="/sign-in/")
+    def test_anonymous_visitors_go_to_the_hosts_login_page(self):
+        response = self.open(self.char2.pk, user=AnonymousUser())
+        self.assertRedirects(
+            response,
+            f"/sign-in/?next=/xp/character/{self.char2.pk}/",
+            fetch_redirect_response=False,
+        )
+
+    def test_non_staff_get_403_before_any_lookup(self):
+        with patch("evennia_xp.views.find_subject", side_effect=AssertionError("looked up")):
+            for character_id in (self.char1.pk, self.char2.pk, 987654):
+                with self.subTest(character_id=character_id), self.assertRaises(PermissionDenied):
+                    self.open(character_id, user=self.account2)
+
+    @override_settings(XP_STAFF_LOCK="cmd:all()")
+    def test_the_in_game_lock_does_not_open_the_page(self):
+        with self.assertRaises(PermissionDenied):
+            self.open(self.char1.pk, user=self.account2)
+
+    def test_the_web_staff_lock_decides(self):
+        builder = self.web_builder()
+        self.assertEqual(self.open(self.char1.pk, user=builder).status_code, 200)
+        with (
+            override_settings(EVENNIA_WEB_STAFF_LOCK="cmd:false()"),
+            self.assertRaises(PermissionDenied),
+        ):
+            self.open(self.char1.pk, user=builder)
+
+
+class SearchTestCharacter(DefaultCharacter):
+    """A game's own character typeclass."""
+
+
+@override_settings(ROOT_URLCONF=__name__)
+class TestXPCharacterSearch(_WebFixture, EvenniaTest):
+    FORM = 'name="character"'
+
+    def html(self, query=None, user=None, **params):
+        if query is not None:
+            params["character"] = query
+        url = "/xp/" + (f"?{urlencode(params)}" if params else "")
+        return self.respond(XPSummaryView, url, user or self.account).content.decode()
+
+    def link(self, char):
+        return f'<a href="/xp/character/{char.pk}/">{char.key} (#{char.pk})</a>'
+
+    def test_partial_name_finds_only_characters(self):
+        rowan = create_object(SearchTestCharacter, key="Rowan Vale")
+        self.obj1.key = "Rowan's hat"
+        self.room1.key = "Rowan's room"
+        html = self.html("wAN")
+        self.assertIn(self.link(rowan), html)
+        self.assertNotIn("Rowan&#x27;s", html)
+
+    def test_an_object_whose_typeclass_is_gone_is_skipped(self):
+        rowan = create_object(DefaultCharacter, key="Rowan")
+        ObjectDB.objects.filter(pk=self.obj1.pk).update(
+            db_key="Rowan's relic", db_typeclass_path="gone.module.Thing"
+        )
+        self.assertEqual(search_characters("rowan"), ([(rowan.pk, "Rowan")], False))
+
+    def test_same_named_characters_are_told_apart(self):
+        twins = [create_object(DefaultCharacter, key="Twin") for _ in range(2)]
+        html = self.html("twin")
+        for twin in twins:
+            self.assertIn(self.link(twin), html)
+
+    def test_no_match_and_blank(self):
+        self.assertIn('No character\'s name contains "Nobody".', self.html("Nobody"))
+        for query in (None, "", "   "):
+            with self.subTest(query=query):
+                html = self.html(query)
+                self.assertIn(self.FORM, html)
+                self.assertNotIn("Matching characters", html)
+
+    def test_staff_without_a_character_can_search(self):
+        self.account.db._playable_characters = []
+        with patch("evennia_xp.views.get_character_id", return_value=None):
+            html = self.html("Char2")
+        self.assertIn("No playable character is linked", html)
+        self.assertIn(self.link(self.char2), html)
+
+    def test_non_staff_search_parameter_does_nothing(self):
+        # A Builder, so that only the web policy keeps them out.
+        with (
+            override_settings(EVENNIA_WEB_STAFF_LOCK="cmd:false()", XP_STAFF_LOCK="cmd:all()"),
+            patch("evennia_xp.views.search_characters", side_effect=AssertionError("searched")),
+        ):
+            html = self.html("Zebra", user=self.web_builder())
+        self.assertNotIn(self.FORM, html)
+        self.assertNotIn("Zebra", html)
+
+    def test_players_have_no_search(self):
+        html = self.html("Zebra", user=self.account2)
+        self.assertNotIn(self.FORM, html)
+        self.assertNotIn("Zebra", html)
+
+    def test_odd_queries(self):
+        for query in ("%", "_", "x" * 300, "\x00"):
+            with self.subTest(query=query):
+                self.assertNotIn(self.link(self.char2), self.html(query))
+        self.assertIn(self.link(self.char2), self.html("Cha\x00r2"))
+
+    def test_long_results_are_cut_without_extra_queries(self):
+        with CaptureQueriesContext(connection) as one:
+            search_characters("Char2")
+        for number in range(26):
+            create_object(DefaultCharacter, key=f"Crowd {number:02}")
+        with self.assertNumQueries(len(one)):
+            rows, more = search_characters("crowd")
+        self.assertEqual((len(rows), more), (25, True))
+        html = self.html("crowd")
+        self.assertIn("Showing the first 25 matches.", html)
+        self.assertNotIn("Crowd 25", html)
+
+    def test_paging_through_the_log_keeps_the_search(self):
+        self.account.characters.add(self.char1)
+        for _ in range(51):
+            self.award(self.char1, 1)
+        with patch("evennia_xp.views.get_character_id", return_value=self.char1.pk):
+            html = self.html("Char & 2")
+        self.assertIn("?character=Char+%26+2&page=2", html)
 
 
 def _award_for_summary(char, amount, source_type, ref_id, week="2026-W18"):

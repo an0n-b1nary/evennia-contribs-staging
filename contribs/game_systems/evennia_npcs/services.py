@@ -3,10 +3,14 @@
 """Authorization and atomic NPC operations; commands are thin clients."""
 
 import json
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import timedelta
+from uuid import uuid4
 
 from django.apps import apps
-from django.db import IntegrityError, transaction
+from django.db import DatabaseError, IntegrityError, connection, transaction
+from django.db.models import F
 from django.utils import timezone
 from evennia.locks.lockhandler import check_lockstring
 from evennia.objects.models import ObjectDB
@@ -24,6 +28,23 @@ from .models import (
     NPCSpawnRecord,
     PlotNPCLink,
 )
+
+_FULL_RECEIPT_KEY = "evennia_npcs.full_puppet_receipt"
+_FULL_TICKETS = {}
+_FULL_IN_FLIGHT = set()
+
+
+@dataclass(frozen=True)
+class PlaceBinding:
+    """Accepted NPC binding while its spawn reservation is held."""
+
+    npc: object
+    controller: object
+    spawn_id: int
+    epoch: int
+    mode: str
+    session: object
+    attribution: str
 
 
 class NPCError(ValueError):
@@ -84,9 +105,25 @@ def can_play(actor, blueprint):
     )
 
 
+def _reserve(rows, field):
+    """Take the writer for *rows* before this transaction reads anything.
+
+    SQLite has no row locks, and a transaction that has already read fails with
+    "database is locked" instead of waiting. A no-op write on *field* takes its
+    single writer first.
+    """
+    if connection.vendor == "sqlite":
+        rows.update(**{field: F(field)})
+    elif connection.features.has_select_for_update:
+        no_key = connection.vendor == "postgresql"
+        list(rows.select_for_update(no_key=no_key).values_list("pk", flat=True))
+
+
 def _locked(actor, blueprint, *, manage=False, cleanup=False):
+    rows = NPCBlueprint.objects.filter(pk=blueprint.pk)
+    _reserve(rows, "updated_at")
     require(actor, write=True, cleanup=cleanup)
-    blueprint = NPCBlueprint.objects.select_for_update().get(pk=blueprint.pk)
+    blueprint = rows.get()
     allowed = can_manage(actor, blueprint) if manage else can_play(actor, blueprint)
     if not allowed:
         raise NPCError(
@@ -196,7 +233,9 @@ def permit(actor, blueprint, holder, *, revoke=False):
             raise NPCError("Transfer ownership before revoking the owner.")
         if revoke:
             blueprint.permissions.filter(holder=holder, level="player").delete()
-            for spawn in blueprint.spawns.filter(controller=holder):
+            spawns = blueprint.spawns.filter(controller=holder)
+            _reserve(spawns, "control_epoch")
+            for spawn in spawns.order_by("pk"):
                 _release(spawn)
         else:
             blueprint.permissions.update_or_create(
@@ -280,11 +319,14 @@ def _resolve_request(request, *, approved, automatic=False):
 
 
 def resolve_request(actor, ref, *, approved):
+    try:
+        # With its blueprint: the transaction below must start with a write.
+        request = NPCPermissionRequest.objects.select_related("blueprint").get(
+            pk=int(str(ref).lstrip("#"))
+        )
+    except (ValueError, NPCPermissionRequest.DoesNotExist) as exc:
+        raise NPCError("No permission request matches that id.") from exc
     with transaction.atomic():
-        try:
-            request = NPCPermissionRequest.objects.get(pk=int(str(ref).lstrip("#")))
-        except (ValueError, NPCPermissionRequest.DoesNotExist) as exc:
-            raise NPCError("No permission request matches that id.") from exc
         _locked(actor, request.blueprint, manage=True)
         request.refresh_from_db()
         if request.status != "pending":
@@ -350,6 +392,115 @@ def record_for(npc):
     )
 
 
+def _receipt(session):
+    """Return the session's full-puppet receipt, if it holds one.
+
+    The live receipt stays in Server memory. The Portal overwrites
+    ``server_data`` whenever a client renegotiates, for example on a window
+    resize, so that copy is read only by a session restored after a reload.
+    """
+    live = session.ndb.npc_full_receipt
+    if live is not None:
+        return live or None  # False: cleared, so ignore any older carried copy.
+    data = getattr(session, "server_data", None)
+    return data.get(_FULL_RECEIPT_KEY) if isinstance(data, dict) else None
+
+
+def _set_receipt(session, receipt):
+    session.ndb.npc_full_receipt = dict(receipt)
+
+
+def _clear_receipt(session, ticket_id):
+    current = _receipt(session)
+    if not isinstance(current, dict) or current.get("ticket_id") != ticket_id:
+        return False
+    session.ndb.npc_full_receipt = False
+    data = dict(getattr(session, "server_data", None) or {})
+    if data.pop(_FULL_RECEIPT_KEY, None) is not None:
+        session.server_data = data
+    return True
+
+
+def carry_receipts(npc):
+    """Copy live receipts to the data Evennia hands the Portal for a restart."""
+    for session in npc.sessions.all():
+        receipt = _receipt(session)
+        if receipt:
+            data = dict(getattr(session, "server_data", None) or {})
+            data[_FULL_RECEIPT_KEY] = dict(receipt)
+            session.server_data = data
+
+
+def _receipt_matches(session, *, record=None, ticket=None, npc_id=None):
+    value = _receipt(session)
+    if not isinstance(value, dict):
+        return False
+    if ticket is not None:
+        return all(value.get(key) == ticket.get(key) for key in ticket)
+    if record is None:
+        return False
+    account = session.get_account() if callable(getattr(session, "get_account", None)) else None
+    expected = {
+        "spawn_id": record.pk,
+        "npc_id": record.spawned_object_id,
+        "controller_id": record.controller_id,
+        "epoch": record.control_epoch,
+        "mode": "full",
+        "account_id": getattr(account, "pk", None),
+        "sessid": session.sessid,
+    }
+    if npc_id is not None:
+        expected["npc_id"] = npc_id
+    if record.controller_id is None:
+        # The original character was deleted. The rest of the receipt still
+        # proves whose session this is, and its player must be able to leave;
+        # every action separately requires a controller.
+        expected.pop("controller_id")
+    return all(value.get(key) == expected.get(key) for key in expected)
+
+
+def _clear_seat_for_binding(npc_id, controller_id, epoch, mode):
+    if not apps.is_installed("evennia_posing") or not npc_id:
+        return
+    from evennia_posing.models import PlaceSeat
+
+    seats = PlaceSeat.objects.filter(character_id=npc_id, portrayal_epoch=epoch)
+    if mode in ("", "virtual"):  # Bindings from before control modes are virtual.
+        seats = seats.filter(virtual_controller_id=controller_id)
+    else:
+        seats = seats.filter(virtual_controller__isnull=True)
+    seats.delete()
+
+
+def _snapshot(record):
+    return (
+        record.pk,
+        record.spawned_object_id,
+        record.controller_id,
+        record.control_epoch,
+        record.control_mode,
+    )
+
+
+def _retire_snapshot(snapshot, *, restore=True):
+    """Retire only the persisted binding generation named by *snapshot*."""
+    spawn_id, npc_id, controller_id, epoch, mode = snapshot
+    with transaction.atomic():
+        query = NPCSpawnRecord.objects.filter(pk=spawn_id)
+        _reserve(query, "control_epoch")
+        record = NPCSpawnRecord.objects.filter(
+            pk=spawn_id,
+            spawned_object_id=npc_id,
+            controller_id=controller_id,
+            control_epoch=epoch,
+            control_mode=mode,
+        ).first()
+        if record is None:
+            return False
+        _release(record, restore=restore)
+        return True
+
+
 def find_spawn(actor, ref, *, cleanup=False):
     require(actor, cleanup=cleanup)
     value = str(ref).strip().lstrip("#")
@@ -369,39 +520,117 @@ def find_spawn(actor, ref, *, cleanup=False):
 
 def control(actor, record):
     with transaction.atomic():
+        if (
+            connection.vendor == "sqlite"
+            and NPCSpawnRecord.objects.filter(pk=record.pk).update(control_epoch=F("control_epoch"))
+            != 1
+        ):
+            raise NPCError("That NPC spawn no longer exists.")
         _locked(actor, record.blueprint)
-        ObjectDB.objects.select_for_update().get(pk=actor.pk)
-        record = (
-            NPCSpawnRecord.objects.select_for_update()
-            .select_related("spawned_object")
-            .get(pk=record.pk)
+        actor_rows = ObjectDB.objects.filter(pk=actor.pk)
+        if connection.vendor == "postgresql":
+            actor_rows = actor_rows.select_for_update(no_key=True)
+        elif connection.features.has_select_for_update:
+            actor_rows = actor_rows.select_for_update()
+        actor_rows.get()
+        # Do not join nullable spawned_object into SELECT FOR UPDATE. PostgreSQL
+        # cannot lock the nullable side of that outer join.
+        spawn_rows = NPCSpawnRecord.objects.filter(pk=record.pk)
+        if connection.vendor == "postgresql":
+            spawn_rows = spawn_rows.select_for_update(no_key=True)
+        elif connection.features.has_select_for_update:
+            spawn_rows = spawn_rows.select_for_update()
+        record = spawn_rows.get()
+        npc = ObjectDB.objects.filter(pk=record.spawned_object_id).first()
+        actor_location_id = (
+            ObjectDB.objects.filter(pk=actor.pk).values_list("db_location_id", flat=True).first()
         )
-        npc = record.spawned_object
-        if record.despawned_at or npc is None or npc.location != actor.location:
+        npc_location_id = (
+            ObjectDB.objects.filter(pk=record.spawned_object_id)
+            .values_list("db_location_id", flat=True)
+            .first()
+        )
+        if record.despawned_at or npc is None or npc_location_id != actor_location_id:
             raise NPCError("The NPC must be active in your room.")
         if record.controller_id and record.controller_id != actor.pk:
             raise NPCError("Someone is already playing this NPC.")
-        if npc.account:
+        if record.control_mode in {"entering_full", "full"} or npc.account:
             raise NPCError("This NPC is fully puppeted; its player must return first.")
-        for old in NPCSpawnRecord.objects.filter(controller=actor).exclude(pk=record.pk):
-            _release(old)
+        same_virtual = bool(
+            record.controller_id == actor.pk and record.control_mode in ("", "virtual")
+        )
+        old_ids = list(
+            NPCSpawnRecord.objects.filter(controller=actor)
+            .exclude(pk=record.pk)
+            .order_by("pk")
+            .values_list("pk", flat=True)
+        )
+        for old_id in old_ids:
+            old_rows = NPCSpawnRecord.objects.filter(pk=old_id)
+            if connection.vendor == "postgresql":
+                old_rows = old_rows.select_for_update(no_key=True)
+            elif connection.features.has_select_for_update:
+                old_rows = old_rows.select_for_update()
+            old = old_rows.first()
+            if old and old.controller_id == actor.pk:
+                _release(old)
+        if not same_virtual:
+            _clear_seat_for_binding(
+                record.spawned_object_id,
+                record.controller_id,
+                record.control_epoch,
+                record.control_mode or "virtual",
+            )
+            record.control_epoch += 1
         record.controller = actor
         record.controller_name = actor.key[:200]
+        record.control_mode = "virtual"
         record.last_active_at = timezone.now()
-        record.save(update_fields=["controller", "controller_name", "last_active_at"])
+        record.save(
+            update_fields=[
+                "controller",
+                "controller_name",
+                "control_epoch",
+                "control_mode",
+                "last_active_at",
+            ]
+        )
         record.blueprint.permissions.filter(holder=actor).update(last_played=timezone.now())
         return npc
 
 
-def controlled(actor):
+def controlled(actor, session=None):
     """Revalidate every action, including after movement, revocation or reload."""
     if actor.tags.has("npc", category="npc_system"):
         record = record_for(actor)
         if not record or not record.controller:
             raise NPCError("This NPC is no longer controlled. Use +npc/unfullpuppet.")
+        snapshot = _snapshot(record)
         player = record.controller
+        if record.control_mode == "entering_full":
+            raise NPCError("The NPC puppet handoff is still in progress.")
+        if record.control_mode == "full":
+            # Combat and other partners resolve the subject from the character
+            # alone. Without a named session, any live one holding this
+            # generation's exact receipt will do.
+            candidates = [session] if session is not None else list(actor.sessions.all())
+            if not any(
+                getattr(candidate, "puppet", None) == actor
+                and _receipt_matches(candidate, record=record, npc_id=actor.pk)
+                for candidate in candidates
+            ):
+                raise NPCError("This full NPC puppet has no matching session receipt.")
+        if (
+            record.control_epoch == 0
+            and record.control_mode == ""
+            and session is not None
+            and getattr(session, "puppet", None) == actor
+        ):
+            raise NPCError("This older full puppet can only be returned with +npc/unfullpuppet.")
+        # A freeze only refuses the action. Losing permission ends the binding.
         require(player, write=True)
         if not can_play(player, record.blueprint):
+            _retire_snapshot(snapshot)
             raise NPCError("Your permission to play this NPC has ended.")
         return actor, player
     record = (
@@ -411,10 +640,21 @@ def controlled(actor):
     )
     if record is None:
         return None, actor
+    snapshot = _snapshot(record)
+    if record.control_mode not in ("", "virtual"):
+        raise NPCError("Your NPC portrayal is changing. Please try again.")
     require(actor, write=True)
     npc = record.spawned_object
-    if npc is None or npc.location != actor.location or not can_play(actor, record.blueprint):
-        release(actor)
+    npc_location_id = (
+        ObjectDB.objects.filter(pk=record.spawned_object_id)
+        .values_list("db_location_id", flat=True)
+        .first()
+    )
+    actor_location_id = (
+        ObjectDB.objects.filter(pk=actor.pk).values_list("db_location_id", flat=True).first()
+    )
+    if npc is None or npc_location_id != actor_location_id or not can_play(actor, record.blueprint):
+        _retire_snapshot(snapshot)
         raise NPCError("NPC portrayal ended: location or permission changed.")
     return npc, actor
 
@@ -433,8 +673,222 @@ def attribution(npc):
     return f"{label(npc.key)} (NPC)"
 
 
-def portray(actor, body, *, pose_type="pose"):
-    npc, player = controlled(actor)
+def place_seat_is_current(seat, *, room_id):
+    """Validate a persisted NPC Place seat against its current generation."""
+    if not seat or not seat.character_id or seat.character_id is None:
+        return False
+    row = (
+        NPCSpawnRecord.objects.filter(
+            spawned_object_id=seat.character_id,
+            despawned_at__isnull=True,
+        )
+        .select_related("blueprint", "controller")
+        .first()
+    )
+    if row is None or row.spawned_object_id is None:
+        return False
+    facts = ObjectDB.objects.filter(pk__in=[row.spawned_object_id, row.controller_id]).values_list(
+        "pk", "db_location_id"
+    )
+    locations = dict(facts)
+    if locations.get(row.spawned_object_id) != room_id:
+        return False
+    if row.blueprint.archived or row.controller_id is None:
+        return False
+    if seat.portrayal_epoch != row.control_epoch:
+        return False
+    try:
+        # A freeze stops the NPC from acting, but it still occupies its seat.
+        require(row.controller)
+    except NPCError:
+        return False
+    if not can_play(row.controller, row.blueprint):
+        return False
+
+    if seat.virtual_controller_id is not None:
+        return bool(
+            seat.virtual_controller_id == row.controller_id
+            and row.control_mode in ("", "virtual")
+            and locations.get(row.controller_id) == room_id
+        )
+
+    if row.control_mode != "full":
+        return False
+    npc = ObjectDB.objects.filter(pk=row.spawned_object_id).first()
+    return bool(
+        npc
+        and any(
+            getattr(session, "puppet", None) == npc
+            and _receipt_matches(session, record=row, npc_id=npc.pk)
+            for session in list(npc.sessions.all())
+        )
+    )
+
+
+def place_delivery_recipient(room, seat):
+    """Return current, authorized NPC endpoints for one Place seat.
+
+    Each result is ``(receiving_character, session)``. Virtual seats resolve
+    to the live controller session; full seats resolve to the exact NPC puppet
+    session. This is a read only posture check for Places delivery.
+    """
+    if not place_seat_is_current(seat, room_id=room.pk):
+        return ()
+    row = (
+        NPCSpawnRecord.objects.filter(
+            spawned_object_id=seat.character_id, despawned_at__isnull=True
+        )
+        .select_related("controller")
+        .first()
+    )
+    if row is None:
+        return ()
+    if seat.virtual_controller_id is not None:
+        recipient = row.controller
+        sessions = list(recipient.sessions.all()) if recipient else []
+    else:
+        recipient = seat.character
+        sessions = list(recipient.sessions.all())
+    return tuple(
+        (recipient, session)
+        for session in sessions
+        if getattr(session, "puppet", None) == recipient
+        and (
+            seat.virtual_controller_id is not None
+            or _receipt_matches(session, record=row, npc_id=recipient.pk)
+        )
+    )
+
+
+@contextmanager
+def reserve_place_binding(actor, session):
+    """Reserve and validate the NPC generation before a Places room writer.
+
+    Candidate discovery is read only and occurs before the transaction. The
+    transaction first reserves the selected spawn on SQLite; PostgreSQL locks
+    the candidate blueprint, then only the intended spawn row. It yields a
+    generation snapshot and keeps the reservation until the caller exits.
+    """
+    if actor is None or not getattr(actor, "pk", None):
+        raise NPCError("A character is required for NPC Places actions.")
+    is_npc = actor.tags.has("npc", category="npc_system")
+    candidates = NPCSpawnRecord.objects.filter(despawned_at__isnull=True)
+    if is_npc:
+        candidates = candidates.filter(spawned_object_id=actor.pk)
+    else:
+        candidates = candidates.filter(controller_id=actor.pk)
+    candidate = (
+        candidates.values(
+            "pk",
+            "blueprint_id",
+            "spawned_object_id",
+            "controller_id",
+            "control_epoch",
+            "control_mode",
+        )
+        .order_by("pk")
+        .first()
+    )
+    if candidate is None:
+        if is_npc:
+            raise NPCError("This NPC no longer has an active portrayal binding.")
+        yield None
+        return
+
+    try:
+        with transaction.atomic():
+            if connection.vendor == "sqlite":
+                reserved = NPCSpawnRecord.objects.filter(pk=candidate["pk"])
+                if reserved.update(control_epoch=F("control_epoch")) != 1:
+                    raise NPCError("The NPC binding changed. Please try again.")
+            else:
+                if connection.vendor == "postgresql":
+                    blueprint_rows = NPCBlueprint.objects.filter(pk=candidate["blueprint_id"])
+                    list(blueprint_rows.select_for_update(no_key=True).values_list("pk", flat=True))
+                    lock_kwargs = {"of": ("self",), "no_key": True}
+                elif connection.features.has_select_for_update:
+                    lock_kwargs = {}
+                else:
+                    raise NPCError("NPC Places actions are unavailable on this database backend.")
+                list(
+                    NPCSpawnRecord.objects.filter(pk=candidate["pk"])
+                    .select_for_update(**lock_kwargs)
+                    .values_list("pk", flat=True)
+                )
+
+            record = (
+                NPCSpawnRecord.objects.filter(pk=candidate["pk"], despawned_at__isnull=True)
+                .select_related("blueprint", "spawned_object", "controller")
+                .first()
+            )
+            if record is None or record.spawned_object_id is None or record.controller_id is None:
+                raise NPCError("The NPC portrayal binding ended. Please try again.")
+            npc = record.spawned_object
+            controller = record.controller
+            if (
+                record.blueprint.archived
+                or record.blueprint_id != candidate["blueprint_id"]
+                or record.spawned_object_id != candidate["spawned_object_id"]
+                or record.controller_id != candidate["controller_id"]
+                or record.control_epoch != candidate["control_epoch"]
+                or record.control_mode != candidate["control_mode"]
+            ):
+                raise NPCError("The NPC portrayal binding changed. Please try again.")
+            require(controller, write=True)
+            if not can_play(controller, record.blueprint):
+                raise NPCError("Your permission to play this NPC has ended.")
+            account = (
+                session.get_account()
+                if session and callable(getattr(session, "get_account", None))
+                else None
+            )
+            if session is None or account is None:
+                raise NPCError("Use the session that is currently controlling this character.")
+            npc_location_id = (
+                ObjectDB.objects.filter(pk=npc.pk).values_list("db_location_id", flat=True).first()
+            )
+            controller_location_id = (
+                ObjectDB.objects.filter(pk=controller.pk)
+                .values_list("db_location_id", flat=True)
+                .first()
+            )
+            if npc_location_id is None or npc_location_id != controller_location_id:
+                raise NPCError("The NPC and its controller must be in the same room.")
+            if is_npc:
+                if actor.pk != npc.pk or record.control_mode != "full":
+                    raise NPCError("Only an exact full puppet can use the NPC's Places commands.")
+                if session.puppet != npc or not _receipt_matches(
+                    session, record=record, npc_id=npc.pk
+                ):
+                    raise NPCError("This full NPC session has no matching receipt.")
+            else:
+                if record.controller_id != actor.pk or record.control_mode not in ("", "virtual"):
+                    raise NPCError("Use the exact session that is portraying this NPC virtually.")
+                if session.puppet != actor:
+                    raise NPCError("This session is not currently puppeting your character.")
+            binding = PlaceBinding(
+                npc=npc,
+                controller=controller,
+                spawn_id=record.pk,
+                epoch=record.control_epoch,
+                mode=record.control_mode or "virtual",
+                session=session,
+                attribution=attribution(npc),
+            )
+            yield binding
+    except DatabaseError as exc:
+        cause = getattr(exc, "__cause__", None)
+        if any(
+            getattr(error, key, None) == "55P03"
+            for error in (exc, cause)
+            for key in ("pgcode", "sqlstate")
+        ):
+            raise NPCError("NPC portrayal is busy. Please try again.") from None
+        raise
+
+
+def portray(actor, body, *, pose_type="pose", session=None):
+    npc, player = controlled(actor, session)
     if npc is None:
         raise NPCError("Choose an NPC with +npc/puppet first.")
     from evennia_links.communication import denial
@@ -484,35 +938,101 @@ def note_activity(npc, actor):
         record.blueprint.permissions.filter(holder=actor).update(last_played=now)
 
 
-def _release(record):
-    npc, player = record.spawned_object, record.controller
-    if npc is not None and npc.account:
-        account = npc.account
+def _return_retired_session(npc, player, session, ticket_id):
+    """Return only the session whose exact retired receipt is still present."""
+    if not _clear_receipt(session, ticket_id):
+        return
+    account = session.get_account() if callable(getattr(session, "get_account", None)) else None
+    if account is None:
+        return
+    if npc is not None and getattr(session, "puppet", None) == npc:
+        account.unpuppet_object(session)
+    if getattr(session, "puppet", None) is None and player and player.access(account, "puppet"):
+        account.puppet_object(session, player)
+
+
+def _release(record, *, restore=True):
+    """Retire this binding generation and defer any full-puppet return to commit."""
+    npc = record.spawned_object
+    player = record.controller
+    old_epoch = record.control_epoch
+    old_mode = record.control_mode
+    receipt_sessions = []
+    if restore and npc is not None and old_mode in {"entering_full", "full"}:
         for session in list(npc.sessions.all()):
-            account.unpuppet_object(session)
-            if player and player.access(account, "puppet"):
-                account.puppet_object(session, player)
+            value = _receipt(session)
+            if (
+                isinstance(value, dict)
+                and value.get("spawn_id") == record.pk
+                and value.get("npc_id") == record.spawned_object_id
+                and record.controller_id in (None, value.get("controller_id"))
+                and value.get("epoch") == old_epoch
+                and value.get("mode") == "full"
+            ):
+                receipt_sessions.append((session, value.get("ticket_id")))
+    _clear_seat_for_binding(record.spawned_object_id, record.controller_id, old_epoch, old_mode)
     record.controller = None
     record.controller_name = ""
-    record.save(update_fields=["controller", "controller_name"])
+    record.control_epoch = old_epoch + 1
+    record.control_mode = ""
+    record.save(update_fields=["controller", "controller_name", "control_epoch", "control_mode"])
+    if receipt_sessions:
+        transaction.on_commit(
+            lambda npc=npc, player=player, items=tuple(receipt_sessions): [
+                _return_retired_session(npc, player, session, ticket_id)
+                for session, ticket_id in items
+            ]
+        )
 
 
 def release(actor):
     require(actor, cleanup=True)
-    for record in NPCSpawnRecord.objects.filter(controller=actor):
-        _release(record)
+    with transaction.atomic():
+        rows = NPCSpawnRecord.objects.filter(controller=actor)
+        _reserve(rows, "control_epoch")
+        for record in rows.order_by("pk"):
+            _release(record)
 
 
-def release_npc(npc):
-    # at_post_unpuppet must not recurse through _release.
-    NPCSpawnRecord.objects.filter(spawned_object=npc).update(controller=None, controller_name="")
+def release_npc(npc, session=None, *, restore=True):
+    """Retire the exact full binding whose stock unpuppet just occurred."""
+    record = NPCSpawnRecord.objects.filter(spawned_object_id=npc.pk).first()
+    if record is None:
+        return False
+    if session is not None:
+        value = _receipt(session)
+        if not isinstance(value, dict) or not _receipt_matches(
+            session, record=record, npc_id=npc.pk
+        ):
+            account = (
+                session.get_account() if callable(getattr(session, "get_account", None)) else None
+            )
+            controller = record.controller
+            if not (
+                record.control_epoch == 0
+                and record.control_mode == ""
+                and getattr(session, "puppet", None) == npc
+                and controller is not None
+                and account is not None
+                and getattr(controller, "account", None) == account
+            ):
+                return False
+            return _retire_snapshot(_snapshot(record), restore=False)
+    retired = _retire_snapshot(_snapshot(record), restore=restore)
+    if retired and session is not None and not restore:
+        value = _receipt(session)
+        if isinstance(value, dict):
+            _clear_receipt(session, value.get("ticket_id"))
+    return retired
 
 
 def despawn(actor, record):
     with transaction.atomic():
+        spawn_rows = NPCSpawnRecord.objects.filter(pk=record.pk)
+        _reserve(NPCBlueprint.objects.filter(pk=record.blueprint_id), "updated_at")
+        _reserve(spawn_rows, "control_epoch")
         require(actor, cleanup=True)
-        NPCBlueprint.objects.select_for_update().get(pk=record.blueprint_id)
-        record = NPCSpawnRecord.objects.select_for_update().get(pk=record.pk)
+        record = spawn_rows.get()
         if actor.pk not in (record.spawner_id, record.controller_id) and not can_manage(
             actor, record.blueprint
         ):
@@ -523,8 +1043,12 @@ def despawn(actor, record):
 def _despawn(record):
     if record.despawned_at:
         return
-    _release(record)
     npc = record.spawned_object
+    if npc is not None and connection.features.has_select_for_update:
+        # Deletion needs this row. A move locks it before clearing a seat, so
+        # take it before _release does the same.
+        list(ObjectDB.objects.filter(pk=npc.pk).select_for_update().values_list("pk", flat=True))
+    _release(record)
     record.despawned_at = timezone.now()
     record.unique_blueprint = None
     record.save(update_fields=["despawned_at", "unique_blueprint"])
@@ -535,7 +1059,9 @@ def _despawn(record):
 def archive(actor, blueprint, *, archived=True):
     with transaction.atomic():
         blueprint = _locked(actor, blueprint, manage=True)
-        for record in blueprint.spawns.filter(despawned_at=None):
+        spawns = blueprint.spawns.filter(despawned_at=None)
+        _reserve(spawns, "control_epoch")
+        for record in spawns.order_by("pk"):
             _despawn(record)
         blueprint.archived = archived
         blueprint.save(update_fields=["archived", "updated_at"])
@@ -550,8 +1076,10 @@ def maintain():
         "spawner", "spawned_object"
     ):
         with transaction.atomic():
-            NPCBlueprint.objects.select_for_update().get(pk=candidate.blueprint_id)
-            record = NPCSpawnRecord.objects.select_for_update().get(pk=candidate.pk)
+            spawn_rows = NPCSpawnRecord.objects.filter(pk=candidate.pk)
+            _reserve(NPCBlueprint.objects.filter(pk=candidate.blueprint_id), "updated_at")
+            _reserve(spawn_rows, "control_epoch")
+            record = spawn_rows.get()
             if record.despawned_at:
                 continue
             sessions = []
@@ -578,7 +1106,10 @@ def full_puppet(actor, record, session):
         raise NPCError("Full puppeting requires your active character session.")
     npc = control(actor, record)
     original_room = actor.location
-    npc.ndb.npc_puppet_token = (account.pk, session.sessid, actor.pk)
+    record, ticket = _begin_full_handoff(actor, npc, account, session)
+    _FULL_IN_FLIGHT.add(record.pk)
+    npc.ndb.npc_puppet_token = dict(ticket)
+    succeeded = False
     try:
         account.puppet_object(session, npc)
         if session.puppet != npc:
@@ -586,33 +1117,193 @@ def full_puppet(actor, record, session):
         # The player's dormant character remains visible. Ordinary Evennia
         # unpuppeting stashes PCs off-grid; this is an intentional cameo switch.
         actor.location = original_room
+        _finalize_full_handoff(ticket, npc, session)
+        succeeded = True
     except Exception:
-        release(actor)
+        _retire_snapshot(
+            (
+                ticket["spawn_id"],
+                ticket["npc_id"],
+                ticket["controller_id"],
+                ticket["epoch"],
+                "entering_full",
+            )
+        )
         if session.puppet != actor and actor.access(account, "puppet"):
             account.puppet_object(session, actor)
+        _clear_receipt(session, ticket["ticket_id"])
         raise
     finally:
-        npc.ndb.npc_puppet_token = None
+        token = npc.ndb.npc_puppet_token
+        if isinstance(token, dict) and token.get("ticket_id") == ticket["ticket_id"]:
+            npc.ndb.npc_puppet_token = None
+        _FULL_TICKETS.pop(ticket["ticket_id"], None)
+        _FULL_IN_FLIGHT.discard(record.pk)
+        if not succeeded:
+            _clear_receipt(session, ticket["ticket_id"])
     return npc
+
+
+def _begin_full_handoff(actor, npc, account, session):
+    """Persist the new generation and its exact stock-sync receipt."""
+    with transaction.atomic():
+        query = NPCSpawnRecord.objects.filter(spawned_object_id=npc.pk, despawned_at=None)
+        _reserve(query, "control_epoch")
+        record = query.first()
+        if (
+            record is None
+            or record.controller_id != actor.pk
+            or record.control_mode != "virtual"
+            or record.spawned_object_id != npc.pk
+        ):
+            raise NPCError("The virtual NPC binding changed before full puppeting.")
+        old_epoch = record.control_epoch
+        _clear_seat_for_binding(npc.pk, actor.pk, old_epoch, "virtual")
+        record.control_epoch = old_epoch + 1
+        record.control_mode = "entering_full"
+        record.save(update_fields=["control_epoch", "control_mode"])
+        ticket = {
+            "spawn_id": record.pk,
+            "npc_id": npc.pk,
+            "controller_id": actor.pk,
+            "epoch": record.control_epoch,
+            "mode": "full",
+            "account_id": account.pk,
+            "sessid": session.sessid,
+            "ticket_id": uuid4().hex,
+        }
+        _set_receipt(session, ticket)
+        _FULL_TICKETS[ticket["ticket_id"]] = {"ticket": dict(ticket), "consumed": False}
+        return record, ticket
+
+
+def _finalize_full_handoff(ticket, npc, session):
+    """Finalize only the persisted pending generation and matching session."""
+    if getattr(session, "puppet", None) != npc or not _receipt_matches(session, ticket=ticket):
+        raise NPCError("The full puppet session receipt no longer matches.")
+    with transaction.atomic():
+        query = NPCSpawnRecord.objects.filter(pk=ticket["spawn_id"])
+        _reserve(query, "control_epoch")
+        record = query.filter(
+            spawned_object_id=ticket["npc_id"],
+            controller_id=ticket["controller_id"],
+            control_epoch=ticket["epoch"],
+            control_mode="entering_full",
+            despawned_at__isnull=True,
+        ).first()
+        if record is None or not _receipt_matches(session, ticket=ticket):
+            raise NPCError("The NPC binding changed before full puppeting completed.")
+        record.control_mode = "full"
+        record.save(update_fields=["control_mode"])
 
 
 def consume_full_puppet_token(npc, account, session):
     token = npc.ndb.npc_puppet_token
-    npc.ndb.npc_puppet_token = None
-    if not token or session is None or token[:2] != (account.pk, session.sessid):
+    if not isinstance(token, dict) or session is None:
         return False
-    record = record_for(npc)
-    if not record or record.controller_id != token[2]:
+    ticket_id = token.get("ticket_id")
+    pending = _FULL_TICKETS.get(ticket_id)
+    if (
+        not ticket_id
+        or pending is None
+        or pending["consumed"]
+        or not _receipt_matches(session, ticket=token)
+        or token.get("account_id") != account.pk
+        or token.get("sessid") != session.sessid
+    ):
         return False
-    require(record.controller, write=True)
-    return can_play(record.controller, record.blueprint)
+    record = (
+        NPCSpawnRecord.objects.filter(
+            pk=token.get("spawn_id"),
+            spawned_object_id=npc.pk,
+            controller_id=token.get("controller_id"),
+            control_epoch=token.get("epoch"),
+            control_mode="entering_full",
+            despawned_at__isnull=True,
+        )
+        .select_related("blueprint", "controller")
+        .first()
+    )
+    if record is None or record.controller_id is None:
+        return False
+    try:
+        require(record.controller, write=True)
+    except NPCError:
+        return False
+    if not can_play(record.controller, record.blueprint):
+        return False
+    pending["consumed"] = True
+    current = npc.ndb.npc_puppet_token
+    if isinstance(current, dict) and current.get("ticket_id") == ticket_id:
+        npc.ndb.npc_puppet_token = None
+    return True
 
 
 def return_from_full(npc, session):
     record = record_for(npc)
     if not record or not npc.account or session not in npc.sessions.all():
         raise NPCError("You are not fully puppeting this NPC.")
-    _release(record)
+    if record.control_mode == "" and record.control_epoch == 0:
+        controller = record.controller
+        account = session.get_account() if callable(getattr(session, "get_account", None)) else None
+        if (
+            getattr(session, "puppet", None) != npc
+            or controller is None
+            or account is None
+            or getattr(controller, "account", None) != account
+            or not controller.access(account, "puppet")
+        ):
+            raise NPCError("This older full puppet cannot be safely returned to its controller.")
+        account.unpuppet_object(session)
+        if session.puppet is None:
+            account.puppet_object(session, controller)
+        if session.puppet != controller:
+            raise NPCError("The account could not return to the original character.")
+        return
+    if record.control_mode != "full" or not _receipt_matches(session, record=record, npc_id=npc.pk):
+        raise NPCError("You are not fully puppeting this NPC.")
+    if not release_npc(npc, session=session):
+        raise NPCError("The full NPC binding changed. Please try again.")
+
+
+def reconcile_full_bindings():
+    """Reconcile both pending and committed full bindings after Portal sync."""
+    from evennia import SESSION_HANDLER
+
+    sessions = list(SESSION_HANDLER.get_sessions())
+    count = 0
+    for candidate in NPCSpawnRecord.objects.filter(control_mode__in=("entering_full", "full")):
+        if candidate.pk in _FULL_IN_FLIGHT:
+            continue
+        record = NPCSpawnRecord.objects.filter(pk=candidate.pk).first()
+        if record is None or record.control_mode not in {"entering_full", "full"}:
+            continue
+        exact = [
+            session
+            for session in sessions
+            if getattr(getattr(session, "puppet", None), "pk", None) == record.spawned_object_id
+            and _receipt_matches(session, record=record, npc_id=record.spawned_object_id)
+        ]
+        if exact:
+            if record.control_mode == "entering_full":
+                with transaction.atomic():
+                    locked = (
+                        NPCSpawnRecord.objects.select_for_update()
+                        .filter(
+                            pk=record.pk,
+                            control_mode="entering_full",
+                            control_epoch=record.control_epoch,
+                            controller_id=record.controller_id,
+                        )
+                        .first()
+                    )
+                    if locked:
+                        locked.control_mode = "full"
+                        locked.save(update_fields=["control_mode"])
+            continue
+        if _retire_snapshot(_snapshot(record)):
+            count += 1
+    return count
 
 
 def edit_profile(actor, blueprint, data):

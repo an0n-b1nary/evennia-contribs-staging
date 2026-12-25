@@ -119,6 +119,10 @@ tracker's `ICChannel` already does. IC lines use the character's post level.
 Ordinary OOC channel lines use the player-level boundary even for exceptions.
 Ignored lines use a placeholder by default; `+ignore/channels hide` suppresses
 them entirely. No channel contrib or channel typeclass change is required.
+Private Places table talk combines ignore decisions from both the effective
+NPC and its responsible player before Posing formats the line. Builder+ staff
+override applies to the responsible player once. Murmur cues use the same
+recipient policy and never reveal the private text.
 
 ### 2. Add the commands to your CharacterCmdSet
 
