@@ -42,7 +42,14 @@ from evennia_posing.commands import (
 )
 from evennia_posing.highlighting import format_pose_time, highlight_names
 from evennia_posing.models import Place, PlaceSeat
-from evennia_posing.places import PlaceError, create_place, join_place, leave_place, table_talk
+from evennia_posing.places import (
+    PlaceError,
+    create_place,
+    format_places,
+    join_place,
+    leave_place,
+    table_talk,
+)
 from evennia_posing.signals import pose_recorded, table_talk_recorded
 from evennia_posing.typeclasses import PosingCharacterMixin, PosingRoomMixin
 
@@ -731,6 +738,10 @@ class PlacesTest(PosingCommandTestCase):
         self.call(CmdPlace(), "/join Corner Table", "You join", caller=self.char2)
         self.assertTrue(PlaceSeat.objects.filter(character=self.char2).exists())
         self.call(CmdTableTalk(), "", "Usage", caller=self.char2)
+
+    def test_a_description_color_ends_with_the_description(self):
+        self.make_place(description="|rA red booth.")
+        self.assertIn("|rA red booth.|n", format_places(self.room1, self.char2))
 
     def test_table_talk_poses_read_like_ordinary_poses(self):
         self.make_place()

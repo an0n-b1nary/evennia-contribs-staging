@@ -248,7 +248,8 @@ def format_places(room, viewer, *, detail=False):
         place = roster.place
         line = f"  {place.name}"
         if place.description:
-            line += f" — {place.description}"
+            # Reset, so an unclosed color code can't tint the rest of the look.
+            line += f" — {place.description}|n"
         names = [character.get_display_name(viewer) for character in roster.occupants]
         if names:
             line += f" ({', '.join(names)})"
