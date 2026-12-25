@@ -1207,6 +1207,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: >-
           python scripts/ci_profile.py
+          --package contribs/base_systems/evennia_links
           --package contribs/game_systems/evennia_xp --
           python scripts/ci_run_notices_tests.py {game} --minimal-xp
       - name: Resources Inbox with Plots physically absent

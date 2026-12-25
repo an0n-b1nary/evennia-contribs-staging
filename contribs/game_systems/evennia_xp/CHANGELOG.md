@@ -10,6 +10,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.
+- **Changed:** evennia-links 0.8.13 or later is required, not only by the `[web]` extra. `+xp` already failed to load without it. It needn't be in `INSTALLED_APPS`.
 
 ## [0.6.1] - 2026-11-18
 

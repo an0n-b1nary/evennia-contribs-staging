@@ -20,8 +20,8 @@ All current contribs, in dependency order — `evennia_links` first, then
 `evennia_economy` and `evennia_rp_resources`, followed by `evennia_rp_crafting`.
 Other apps that depend on links include `evennia_rptracker`, `evennia_scenes`,
 `evennia_boards`, `evennia_lore`, `evennia_plots`, `evennia_regions`,
-`evennia_maps`; then come the standalone apps (`evennia_calendar`,
-`evennia_jobs`, `evennia_xp`, `evennia_accessibility`, `evennia_guides`), then
+`evennia_maps`, `evennia_xp`; then come the standalone apps (`evennia_calendar`,
+`evennia_jobs`, `evennia_accessibility`, `evennia_guides`), then
 the pose/social layer (`evennia_posing` before `evennia_social` — social hard-depends on
 posing), and the RP cluster (`evennia_rp_rules` before `evennia_rp_chargen`,
 `evennia_rp_equipment` and `evennia_rp_contest`; equipment requires chargen). See `server/conf/settings.py` for the full `INSTALLED_APPS` list and

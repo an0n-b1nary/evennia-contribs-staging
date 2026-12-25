@@ -175,9 +175,7 @@ def main(argv=None):
     if args.plot_backlink_render and "evennia_plots" not in args.absent:
         parser.error("--plot-backlink-render requires a physically absent Plots profile")
     if args.minimal_xp:
-        args.absent = sorted(
-            set(args.absent) | {"evennia_links", "evennia_notices", "evennia_accessibility"}
-        )
+        args.absent = sorted(set(args.absent) | {"evennia_notices", "evennia_accessibility"})
     require_absent(parser, args.absent)
     if args.topics_profile:
         providers, test = TOPICS_PROFILES[args.topics_profile]

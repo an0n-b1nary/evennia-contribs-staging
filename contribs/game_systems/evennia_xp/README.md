@@ -12,7 +12,7 @@ aggregation, scheduling, and the web/API surface.
 ## Features
 
 - **`XPLog` / `CharacterXP`** — integer-keyed ledger + aggregate models (no
-  `ObjectDB` FK; install without any other Evennia model dependency).
+  `ObjectDB` FK).
 - **`record_xp()`** — idempotent single write path with F()-expression
   `CharacterXP` aggregation and `xp_awarded` signal.
 - **Registry-driven batch** — `XP_COLLECTORS`, `XP_ANTIGAMING_SWEEPS`,
@@ -41,6 +41,9 @@ aggregation, scheduling, and the web/API surface.
 pip install evennia-xp              # core only
 pip install "evennia-xp[web]"       # + web/API surface
 ```
+
+Install `evennia-links>=0.8.13` first, then `evennia-xp`. XP doesn't need
+`evennia_links` in `INSTALLED_APPS`.
 
 ### 2. Add to `INSTALLED_APPS`
 
@@ -243,7 +246,7 @@ With Inbox absent, disabled, or deliberately unconfigured for XP, the hook
 shows the latest eligible payout to that character on its next eligible
 puppet. A quiet week has no summary. With `evennia-accessibility` installed
 and `screenreader_mode` on, the standalone message uses plain text. XP needs
-only Evennia for standalone use. The existing `[web]` extra enables the
+Evennia and evennia-links; Inbox is optional. The `[web]` extra enables the
 separate XP balance and history page and API.
 
 ---

@@ -20,13 +20,13 @@ classifiers = [
     "Topic :: Games/Entertainment :: Multi-User Dungeons (MUD)",
 ]
 # Core: models + awards + batch engine + Script + commands. No web/API deps.
-# No evennia-links dependency (no bridge models, no soft-ref cleanup).
-dependencies = ["evennia>=6.0"]
+# evennia-links supplies +xp's strict switches, the web staff policy and the
+# character a web account acts as. It needn't be in INSTALLED_APPS.
+dependencies = ["evennia>=6.0", "evennia-links>=0.8.13"]
 
 [project.optional-dependencies]
 # [web] enables website views, DRF API, and accessible templates.
 web = [
-    "evennia-links>=0.8.13",
     "evennia-accessibility>=0.1",
     "djangorestframework>=3.14",
     "django-filter>=23",
