@@ -25,17 +25,19 @@ from evennia.objects.models import ObjectDB
 from evennia.objects.objects import DefaultRoom
 
 from evennia_links.visibility import request_viewer
+from evennia_links.web_paging import SITE_PAGE_SIZE, PagedListMixin
 from evennia_regions.models import Region, RegionMembership
 from evennia_regions.permissions import is_room_web_visible, is_staff_user
 
 
-class RegionListView(ListView):
+class RegionListView(PagedListMixin, ListView):
     """Paginated list of all regions."""
 
     model = Region
     template_name = "evennia_regions/region_list.html"
     context_object_name = "regions"
-    paginate_by = 25
+    paginate_by = SITE_PAGE_SIZE
+    page_noun = "regions"
 
     def get_queryset(self):
         return Region.objects.all().order_by("name")

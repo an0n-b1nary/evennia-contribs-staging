@@ -737,6 +737,21 @@ class TestWebPagesRender(EvenniaTest):
         Region.objects.all().delete()
         self.assertIn("No regions have been defined yet.", self._render(RegionListView))
 
+    def test_region_list_pages_at_the_shared_size_and_keeps_the_query(self):
+        for number in range(20):
+            _make_region(f"Fen {number:02}")
+        html = self._render(RegionListView, path_="/regions/?ref=a+%26+b")
+        self.assertIn("Fen 19", html)
+        self.assertNotIn("Guarded Vale", html)
+        self.assertIn('href="?ref=a+%26+b&page=2"', html)
+        self.assertIn("Page 1 of 2 · 21 regions", html)
+        for query in ("?page=2", "?page=99"):
+            with self.subTest(query=query):
+                html = self._render(RegionListView, path_=f"/regions/{query}")
+                self.assertIn("Guarded Vale", html)
+                self.assertNotIn("Fen 19", html)
+                self.assertIn("Page 2 of 2 · 21 regions", html)
+
     def test_member_counts_are_withheld_from_non_staff(self):
         # A raw count includes rooms the detail page hides, so publishing it
         # tells a visitor exactly how many rooms they are not being shown.
