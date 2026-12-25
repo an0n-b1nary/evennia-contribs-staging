@@ -9,6 +9,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Fix (#422): `+bb` matches accented names in any case on SQLite, so `+bb élan`
+  finds "Élan".
+
 ## [0.7.0] - 2026-12-24
 
 - Staff can create and change boards in game: `+bb/create <name>=<description>`,

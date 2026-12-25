@@ -557,6 +557,16 @@ class TestBoardCommands(BoardFixture, EvenniaCommandTest):
                 self.bb(f"General/{digits}", "Post number must be an integer.")
                 self.bb(f"/order General={digits}", "Choose a position from 1 to 1.")
 
+    def test_accented_names_match_in_any_case(self):
+        self.board("General", 1)
+        board = self.board("Élan", 2)
+        self.post(board)
+        for name in ("Élan", "élan", "ÉLAN"):
+            with self.subTest(name=name):
+                self.assertIn("Board: Élan", self.bb(name))
+                self.assertIn("Post #1", self.bb(f"{name}/1"))
+        self.bb("élans", "No board named 'élans'.")
+
     def test_names_differing_only_by_case_point_to_the_number(self):
         self.board("News", 1)
         self.board("news", 2)

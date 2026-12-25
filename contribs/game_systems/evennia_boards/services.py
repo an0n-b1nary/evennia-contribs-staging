@@ -65,6 +65,14 @@ class BoardChange:
     changed: tuple[str, ...]
 
 
+def boards_named(name, boards):
+    """Return the *boards* called *name*, without regard to case.
+
+    In Python, because SQLite only ignores the case of ASCII letters.
+    """
+    return [board for board in boards if board.name.casefold() == name.casefold()]
+
+
 def board_position(board):
     """Return the number *board* has in ``+bb``."""
     return list(Board.objects.values_list("pk", flat=True)).index(board.pk) + 1
@@ -301,10 +309,9 @@ def _check_name(name, others):
             "couldn't match it as it looks.",
             field="name",
         )
-    # In Python: SQLite only folds the case of ASCII letters.
-    taken = next((row for row in others if row.name.casefold() == name.casefold()), None)
+    taken = boards_named(name, others)
     if taken:
-        raise _duplicate(taken.name)
+        raise _duplicate(taken[0].name)
 
 
 def _refuse_taken(name, board_id, using):

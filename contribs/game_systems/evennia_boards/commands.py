@@ -74,21 +74,22 @@ def _lookup_board(arg):
         (None, error_str) on failure.
     """
     from evennia_boards.models import Board
+    from evennia_boards.services import boards_named
 
     arg = arg.strip()
+    boards = list(Board.objects.all())
     position = _whole_number(arg)
     if position is not None:
         idx = position - 1
-        boards = list(Board.objects.all())
         if 0 <= idx < len(boards):
             return boards[idx], None
         return None, f"No board at position {arg}. Use |w+bb|n to list boards."
-    try:
-        return Board.objects.get(name__iexact=arg), None
-    except Board.DoesNotExist:
+    matches = boards_named(arg, boards)
+    if not matches:
         return None, f"No board named '{arg}'. Use |w+bb|n to list boards."
-    except Board.MultipleObjectsReturned:
+    if len(matches) > 1:
         return None, f"Multiple boards match '{arg}'. Use the board's number instead."
+    return matches[0], None
 
 
 def _lookup_post(board, arg):
