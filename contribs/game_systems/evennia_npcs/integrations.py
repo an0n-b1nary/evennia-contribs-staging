@@ -4,6 +4,7 @@
 
 from importlib import import_module
 
+from django.db import transaction
 from django.db.models.signals import post_delete
 from django.utils import timezone
 
@@ -17,9 +18,35 @@ def object_deleting(sender, instance, **kwargs):
 
     if not isinstance(instance, ObjectDB):
         return
-    NPCSpawnRecord.objects.filter(spawned_object_id=instance.pk, despawned_at=None).update(
-        despawned_at=timezone.now(), unique_blueprint=None, controller=None, controller_name=""
+    record = (
+        NPCSpawnRecord.objects.select_related("controller")
+        .filter(spawned_object_id=instance.pk, despawned_at=None)
+        .first()
     )
+    if record is None:
+        return
+    retired_sessions = []
+    if record.control_mode in {"entering_full", "full"}:
+        for session in list(instance.sessions.all()):
+            receipt = services._receipt(session)
+            if services._receipt_matches(session, record=record, npc_id=instance.pk):
+                retired_sessions.append((session, receipt.get("ticket_id")))
+    controller = record.controller
+    services._release(record, restore=False)
+    NPCSpawnRecord.objects.filter(pk=record.pk, spawned_object_id=instance.pk).update(
+        despawned_at=timezone.now(),
+        unique_blueprint=None,
+        controller=None,
+        controller_name="",
+        control_mode="",
+    )
+    if retired_sessions:
+        transaction.on_commit(
+            lambda items=tuple(retired_sessions), npc=instance, player=controller: [
+                services._return_retired_session(npc, player, session, ticket_id)
+                for session, ticket_id in items
+            ]
+        )
 
 
 def connect_scenes(cfg):
@@ -71,15 +98,24 @@ def visible_scene(actor, ref):
     return None
 
 
-def require_scene_access(npc, actor):
+def require_scene_access(npc, actor, *, scene=None, scene_id=None):
     model = services.partner_model("NPCS_SCENES_APP_LABEL", "Scene")
-    ref = getattr(npc.location, "active_scene_id", None) if npc.location else None
-    if model is None or not ref:
-        return
-    scene = model.objects.filter(pk=ref, status__in=("open", "active")).first()
+    if model is None:
+        return True
+    if scene is None:
+        if scene_id is None:
+            from evennia_links.rooms import active_scene_reference
+
+            scene_id = active_scene_reference(npc.location) if npc.location else None
+        if not scene_id:
+            return True
+        scene = model.objects.filter(
+            pk=scene_id, status__in=("open", "active"), is_archived=False
+        ).first()
+    if scene is None:
+        return True
     if (
-        scene
-        and scene.privacy != "public"
+        scene.privacy != "public"
         and not services.is_staff(actor)
         and scene.creator_id != actor.pk
         and not scene.participants.filter(character=actor, is_invited=True).exists()
@@ -87,6 +123,7 @@ def require_scene_access(npc, actor):
         raise services.NPCError(
             "Ask the scene creator to invite your character before portraying an NPC here."
         )
+    return True
 
 
 def connect_plots(cfg):

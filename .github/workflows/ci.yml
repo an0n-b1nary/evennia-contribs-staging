@@ -71,6 +71,7 @@ jobs:
           python scripts/test_ci_profile.py
           python scripts/test_ci_run_partner_tests.py
           python -m unittest discover -s scripts -p test_ci_run_notices_tests.py
+          python scripts/test_ci_run_places_tests.py
           python scripts/test_ci_scope.py
 
   scope:
@@ -1121,11 +1122,13 @@ jobs:
     needs: scope
     if: contains(fromJSON(needs.scope.outputs.jobs), 'notices-sources')
     runs-on: ubuntu-latest
-    # The minimal Inbox install, seven minimal independent sources and
-    # Resources with Plots absent, about three minutes together, then the
-    # populated upgrades ci_scope.py selects for the change, about a minute
-    # each and nine on a full run (#307).
+    # Two measured groups keep the existing logical selector within its
+    # 20-minute budget after additive Posing schema work (#196, #307).
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [a, b]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -1138,7 +1141,7 @@ jobs:
         with:
           version: "0.13.5"
       - name: Minimal independent inbox
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.group == 'a' }}
         run: >-
           python scripts/ci_profile.py
           --package contribs/base_systems/evennia_links
@@ -1149,7 +1152,7 @@ jobs:
           --absent evennia_plots --absent evennia_regions
           --absent evennia_accessibility
       - name: Minimal independent Boards source
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.group == 'a' }}
         run: >-
           python scripts/ci_profile.py
           --package contribs/base_systems/evennia_links
@@ -1158,7 +1161,7 @@ jobs:
           --absent evennia_notices --absent evennia_social
           --absent evennia_accessibility
       - name: Minimal independent Calendar source
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.group == 'a' }}
         run: >-
           python scripts/ci_profile.py
           --package contribs/base_systems/evennia_links
@@ -1166,7 +1169,7 @@ jobs:
           python scripts/ci_run_notices_tests.py {game} --minimal-calendar
           --absent evennia_notices --absent evennia_social
       - name: Minimal independent Lore source
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.group == 'a' }}
         run: >-
           python scripts/ci_profile.py
           --package contribs/base_systems/evennia_links
@@ -1175,7 +1178,7 @@ jobs:
           --absent evennia_notices --absent evennia_social
           --absent evennia_accessibility
       - name: Minimal independent Moderation source
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.group == 'a' }}
         run: >-
           python scripts/ci_profile.py
           --package contribs/base_systems/evennia_links
@@ -1185,7 +1188,7 @@ jobs:
           --absent evennia_notices --absent evennia_social
           --absent evennia_accessibility
       - name: Minimal independent Social source
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.group == 'a' }}
         run: >-
           python scripts/ci_profile.py
           --package contribs/base_systems/evennia_links
@@ -1194,7 +1197,7 @@ jobs:
           python scripts/ci_run_notices_tests.py {game} --minimal-social
           --absent evennia_notices --absent evennia_accessibility
       - name: Minimal independent Plots source
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.group == 'a' }}
         run: >-
           python scripts/ci_profile.py
           --package contribs/base_systems/evennia_links
@@ -1204,13 +1207,13 @@ jobs:
           --absent evennia_accessibility --absent evennia_boards
           --absent evennia_calendar --absent evennia_scenes --absent evennia_maps
       - name: Minimal independent XP source
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.group == 'a' }}
         run: >-
           python scripts/ci_profile.py
           --package contribs/game_systems/evennia_xp --
           python scripts/ci_run_notices_tests.py {game} --minimal-xp
       - name: Resources Inbox with Plots physically absent
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.group == 'a' }}
         run: >-
           python scripts/ci_profile.py
           --package contribs/base_systems/evennia_links
@@ -1218,56 +1221,147 @@ jobs:
           --package contribs/game_systems/evennia_rp_resources --
           python scripts/ci_run_resources_tests.py {game} --absent evennia_plots
       - name: Populated Resources source upgrade and Inbox removal
-        if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.notice_upgrades), 'resources') }}
+        if: ${{ !cancelled() && matrix.group == 'a' && contains(fromJSON(needs.scope.outputs.notice_upgrades), 'resources') }}
         run: >-
           python scripts/ci_profile.py --
           python scripts/ci_run_resources_notices_upgrade.py {game}
           --base 12ee0c2c6fa9e81ca487f4670f2ae15180dfea4a
       - name: Populated XP source upgrade and Inbox removal
-        if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.notice_upgrades), 'xp') }}
+        if: ${{ !cancelled() && matrix.group == 'a' && contains(fromJSON(needs.scope.outputs.notice_upgrades), 'xp') }}
         run: >-
           python scripts/ci_profile.py --
           python scripts/ci_run_xp_notices_upgrade.py {game}
           --base 2c5286e8223e47c43d25a5a7946180af8c90fe08
       - name: Populated Plots source upgrade and Inbox removal
-        if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.notice_upgrades), 'plots') }}
+        if: ${{ !cancelled() && matrix.group == 'a' && contains(fromJSON(needs.scope.outputs.notice_upgrades), 'plots') }}
         run: >-
           python scripts/ci_profile.py --
           python scripts/ci_run_plots_notices_upgrade.py {game}
           --base 9173aa4a395b4cbeec7858e5c89d37f444d927c3
       - name: Populated Social source upgrade and Inbox removal
-        if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.notice_upgrades), 'social') }}
+        if: ${{ !cancelled() && matrix.group == 'b' && contains(fromJSON(needs.scope.outputs.notice_upgrades), 'social') }}
         run: >-
           python scripts/ci_profile.py --
           python scripts/ci_run_social_notices_upgrade.py {game}
           --base 053915f2535d8c026ef55c5ed32fc38d5027198c
       - name: Populated Boards source upgrade and Inbox removal
-        if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.notice_upgrades), 'boards') }}
+        if: ${{ !cancelled() && matrix.group == 'b' && contains(fromJSON(needs.scope.outputs.notice_upgrades), 'boards') }}
         run: >-
           python scripts/ci_profile.py --
           python scripts/ci_run_boards_notices_upgrade.py {game}
           --base df6e4a8b7b3e27d79bdcbaf0ea0c2368763e4f72
       - name: Populated Moderation source upgrade and inbox removal
-        if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.notice_upgrades), 'moderation') }}
+        if: ${{ !cancelled() && matrix.group == 'b' && contains(fromJSON(needs.scope.outputs.notice_upgrades), 'moderation') }}
         run: >-
           python scripts/ci_profile.py --
           python scripts/ci_run_moderation_notices_upgrade.py {game}
           --base 6fb125fa3bbbd4666355744f5ce1ba6ffed66c74
       - name: Populated Lore source upgrade and inbox removal
-        if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.notice_upgrades), 'lore') }}
+        if: ${{ !cancelled() && matrix.group == 'b' && contains(fromJSON(needs.scope.outputs.notice_upgrades), 'lore') }}
         run: >-
           python scripts/ci_profile.py --
           python scripts/ci_run_lore_notices_upgrade.py {game}
           --base 6ee4f3454fcb8238cb88ddefc5bb317fe86b6137
       - name: Populated Calendar source upgrade and inbox removal
-        if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.notice_upgrades), 'calendar') }}
+        if: ${{ !cancelled() && matrix.group == 'b' && contains(fromJSON(needs.scope.outputs.notice_upgrades), 'calendar') }}
         run: >-
           python scripts/ci_profile.py --
           python scripts/ci_run_calendar_notices_upgrade.py {game}
           --base 65bcd5f6ba0568097f5058bc36b41d5ccbed66d0
       - name: Populated pre-foundation upgrade
-        if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.notice_upgrades), 'pre-foundation') }}
+        if: ${{ !cancelled() && matrix.group == 'b' && contains(fromJSON(needs.scope.outputs.notice_upgrades), 'pre-foundation') }}
         run: >-
           python scripts/ci_profile.py --
           python scripts/ci_run_notices_upgrade.py {game}
           --base 1c6f18a04971d59bc2b8859d167e0f74804de7f7
+
+  places-partners:
+    needs: scope
+    if: contains(fromJSON(needs.scope.outputs.jobs), 'places-partners')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: places_ci
+          POSTGRES_USER: places_ci
+          POSTGRES_PASSWORD: places_ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v10.3.2
+        with:
+          version: "0.13.5"
+      - name: Posing standalone
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py
+          --package contribs/base_systems/evennia_links
+          --package contribs/game_systems/evennia_posing --
+          python scripts/ci_run_places_tests.py {game} --standalone
+      - name: Places without Scenes
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py --exclude evennia-scenes --
+          python scripts/ci_run_places_tests.py {game} --absent evennia_scenes
+      - name: Places without RP Tracker
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py --exclude evennia-rptracker --
+          python scripts/ci_run_places_tests.py {game} --absent evennia_rptracker
+      - name: Places without Building
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py --exclude evennia-building --
+          python scripts/ci_run_places_tests.py {game} --absent evennia_building
+      - name: NPC Places without Social and Crafting
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py
+          --exclude evennia-social --exclude evennia-rp-crafting --
+          python scripts/ci_run_places_tests.py {game}
+          --absent evennia_social --absent evennia_rp_crafting
+      - name: Places present, file-backed races and populated migration
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py --
+          python scripts/ci_run_places_tests.py {game} --serial-races --upgrade
+      - name: PostgreSQL Places and capture reservation
+        if: ${{ !cancelled() }}
+        env:
+          PLACES_POSTGRES_PORT: ${{ job.services.postgres.ports[5432] }}
+          PLACES_POSTGRES_PASSWORD: places_ci
+        run: >-
+          python scripts/ci_profile.py --
+          python scripts/ci_run_places_tests.py {game} --postgres-contention
+      # The profiles above use their own environments, so the live game needs one.
+      - name: Install runtime and live driver
+        if: ${{ !cancelled() }}
+        run: uv pip install --system "$EVENNIA_REQUIREMENT" psutil==7.1.0 playwright==1.62.0
+      - name: Install all contribs in dependency order
+        if: ${{ !cancelled() }}
+        run: |
+          evennia --init ci_game < /dev/null
+          python scripts/ci_install_contribs.py ci_game
+      - name: IC Places live playtest
+        if: ${{ !cancelled() }}
+        run: python scripts/playtest.py run --suite places --profile deterministic --no-browser < /dev/null
+      - name: Sanitized live evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: places-playtest-evidence
+          path: .playtest-runs/*/evidence/
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7

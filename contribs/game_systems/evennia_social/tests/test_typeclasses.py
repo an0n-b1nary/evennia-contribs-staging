@@ -9,7 +9,9 @@ either mixin's slice interfering with the other's.
 """
 
 from evennia.objects.objects import DefaultCharacter
+from evennia.utils.create import create_object
 
+from evennia_social.ignore import HIDDEN, POSTS, set_entry
 from evennia_social.tests.base import SocialTestCase
 
 
@@ -135,6 +137,46 @@ class TestCooperativeMsg(SocialTestCase):
         self.assertEqual(len(received), 1)
         text, _opts = received[0]
         self.assertNotIn("ignored player", text)
+
+    def test_table_talk_combines_npc_and_responsible_player_ignore(self):
+        source = create_object(type(self.char2), key="Quiet NPC", location=self.room1)
+        rendered = ("Quiet NPC waves.", {"type": "pose"})
+
+        set_entry(self.char1, self.char2, HIDDEN)
+        received, restore = self._capture_delivered()
+        try:
+            self.char1.receive_table_talk(
+                rendered,
+                source=source,
+                responsible=self.char2,
+                source_name="a quiet figure",
+            )
+        finally:
+            restore()
+
+        self.assertEqual(len(received), 1)
+        hidden_text, hidden_options = received[0]
+        self.assertIn("ignored player posed", hidden_text)
+        self.assertNotIn("Quiet NPC", hidden_text)
+        self.assertNotIn("waves", hidden_text)
+        self.assertEqual(hidden_options["type"], "system")
+
+        set_entry(self.char1, self.char2, POSTS)
+        received, restore = self._capture_delivered()
+        try:
+            self.char1.receive_table_talk(
+                rendered,
+                source=source,
+                responsible=self.char2,
+                source_name="a quiet figure",
+            )
+        finally:
+            restore()
+
+        self.assertEqual(len(received), 1)
+        self.assertIn("Quiet NPC|n waves.", received[0][0])
+        self.assertIn("a quiet figure", received[0][0])
+        self.assertEqual(received[0][1]["type"], "pose")
 
 
 class TestVisitTracking(SocialTestCase):

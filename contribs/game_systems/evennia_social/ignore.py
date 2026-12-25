@@ -155,6 +155,33 @@ def ignore_level(viewer, character):
     return NONE if _staff(ids) else level
 
 
+def _raw_ignore_level(viewer, character):
+    """Evaluate one named/account ignore without applying sender staff policy."""
+    account = account_for(viewer)
+    if not account or not character or viewer == character:
+        return NONE
+    named, old = entries(account), earlier(account)
+    if not named and not old:
+        return NONE
+    ids = owners(character)
+    if not isinstance(character, AccountDB) and (entry := named.get(character.pk)):
+        return POSTS if entry["level"] == POSTS else HIDDEN
+    if ids & old or any(
+        entry["level"] == FULL and ids.intersection(entry["accounts"]) for entry in named.values()
+    ):
+        return HIDDEN
+    return NONE
+
+
+def responsible_ignore_level(viewer, sender, responsible):
+    """Combine NPC and responsible-player ignores with one staff bypass."""
+    levels = {_raw_ignore_level(viewer, sender), _raw_ignore_level(viewer, responsible)}
+    # Every delivery asks; owners() sweeps all accounts, so check staff last.
+    if levels == {NONE} or (responsible and _staff(owners(responsible))):
+        return NONE
+    return HIDDEN if HIDDEN in levels else POSTS
+
+
 def blocks_channel(viewer, sender):
     """OOC lines stay filtered even for characters whose posts are excepted.
 

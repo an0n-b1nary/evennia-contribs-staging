@@ -512,6 +512,13 @@ class TestInteriors(EvenniaCommandTestMixin, EvenniaTest):
             self.assertFalse(room_permission(guest, upper.room, action))
         services.set_resident(self.char2, property, guest, can_install=True)
         self.assertTrue(room_permission(guest, upper.room, "install"))
+        self.assertFalse(room_permission(guest, upper.room, "manage_places"))
+        services.set_resident_place_permission(self.char2, property, guest, allowed=True)
+        self.assertTrue(room_permission(guest, upper.room, "manage_places"))
+        self.assertTrue(room_permission(guest, upper.room, "install"))
+        services.set_resident_place_permission(self.char2, property, guest, allowed=False)
+        self.assertFalse(room_permission(guest, upper.room, "manage_places"))
+        self.assertTrue(room_permission(guest, upper.room, "install"))
         services.set_override(self.char2, upper.room, [])
         self.assertFalse(can_enter(guest, upper.room))
         self.assertFalse(room_visibility(upper.room, guest))
@@ -806,11 +813,33 @@ class TestInteriors(EvenniaCommandTestMixin, EvenniaTest):
         self.assertTrue(invitation.entry)
         self.assertFalse(invitation.maps)
 
+        services.set_resident(self.char2, property, guest, can_install=True)
+        request.POST = request.POST.copy()
+        request.POST.update(
+            {"action": "resident_places", "target": guest.pk, "can_manage_places": "on"}
+        )
+        with patch("evennia_building.views.web_character", return_value=self.char2):
+            response = views.property_detail(request, property.pk)
+        self.assertEqual(response.status_code, 302)
+        resident = property.residents.get(character=guest)
+        self.assertTrue(resident.can_manage_places)
+        self.assertTrue(resident.can_install)
+
     def test_commands_edit_live_rooms_through_audited_service(self):
         from .commands import CmdProperty
 
         property = self.approve()
         self.char2.location = self.entry.room
+        resident = create_object(
+            "evennia.objects.objects.DefaultCharacter",
+            key="Place resident",
+            location=self.entry.room,
+        )
+        services.set_resident(self.char2, property, resident)
+        self.call(CmdProperty(), f"/placegrant #{resident.pk}", caller=self.char2)
+        self.assertTrue(property.residents.get(character=resident).can_manage_places)
+        self.call(CmdProperty(), f"/placerevoke #{resident.pk}", caller=self.char2)
+        self.assertFalse(property.residents.get(character=resident).can_manage_places)
         self.call(
             CmdProperty(),
             "/desc New live description",

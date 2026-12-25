@@ -4,8 +4,8 @@
 evennia_posing — the pose pipeline for Evennia games: pose/emit/say/semipose
 capture, the pose order tracker, pose headers, and name highlighting.
 
-No Django models — all state lives on Character/Room AttributeProperty
-fields, so there is nothing to migrate.
+Places are durable Django models and require migrations. The existing pose
+clock and preference state remains on Character/Room AttributeProperty fields.
 
 Public API:
 
@@ -13,12 +13,13 @@ Public API:
     highlight_names(text, looker, characters)
     format_pose_time(timestamp)
     pose_recorded  — Signal fired by PosingCharacterMixin.record_pose()
+    table_talk_recorded  — Signal fired once for each accepted ``tt`` line
 
 Commands (import explicitly when needed):
 
     from evennia_posing.commands import (
         CmdPose, CmdEmit, CmdSemipose, CmdPot, CmdLastPose,
-        CmdPoseHeader, CmdHighlight,
+        CmdPoseHeader, CmdHighlight, CmdPlaces, CmdPlace, CmdTableTalk,
     )
 
 Screen-reader support (requires the [accessibility] extra):
@@ -40,9 +41,9 @@ is discovered during that phase). ``highlight_names``/``format_pose_time``/
 """
 
 from evennia_posing.highlighting import format_pose_time, highlight_names
-from evennia_posing.signals import pose_recorded
+from evennia_posing.signals import pose_recorded, table_talk_recorded
 
-__version__ = "0.1.3"
+__version__ = "0.1.4"
 
 _LAZY = {
     "PosingCharacterMixin": "typeclasses",
@@ -55,6 +56,7 @@ __all__ = [
     "format_pose_time",
     "highlight_names",
     "pose_recorded",
+    "table_talk_recorded",
 ]
 
 

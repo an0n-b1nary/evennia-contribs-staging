@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.8.11] - 2026-12-24
+
+- Log private Place table talk with a durable Place-name label. Guard capture with the accepted scene run revision so delayed lines cannot append to a resumed run.
+
 ## [0.8.10] - 2026-12-23
 
 - Added `+scene/uninvite <character>`. The scene's creator or staff can withdraw an invite in the room's running pose-private or view-private scene, even from someone who has left the room, and can also remove a participant who was never invited. The creator and staff can't be uninvited, and a public scene refuses it. An unknown name, or someone already uninvited, is told "isn't invited"; repeating it is harmless. An online target is told. Nothing is written to the scene log.

@@ -57,8 +57,11 @@ REGIONS_ROOM_VISIBILITY = MAPS_ROOM_VISIBILITY
 Let callback errors propagate to the consumers' fail-closed boundary. Never use
 unlocked physical entry as permission to publish a floor plan. Room overrides
 restrict residents and guests; ownership remains authoritative. Residents get
-no editing rights and install only with explicit permission. Invitations require
-acceptance and specify entry and map scopes. Account alts inherit no grants.
+no editing rights and install only with explicit permission. Property owners
+can separately grant `manage_places` with `+property/placegrant <character>`
+or the property form; `+property/placerevoke <character>` removes only that
+grant. Installation rights and Places management are independent. Invitations
+require acceptance and specify entry and map scopes. Account alts inherit no grants.
 Revocation never ejects occupants; each generated inner room retains an outward
 door to its parent and the departure retains `out`, `o` and `outside` as aliases.
 

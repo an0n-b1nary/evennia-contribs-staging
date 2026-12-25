@@ -13,6 +13,19 @@ A pose is how your character acts in a scene. Everything you pose, emit or say i
 - `+pot` shows the pose order.
 - `+lastpose` shows everyone's latest pose, and `+lastpose <character>` shows one in full.
 
+## Places and table talk
+
+`+places` lists the named spots in this room and the occupants you can see.
+Use `+place/join <place>` to sit down and `+place/leave` to leave. Then use
+`tt <message>` for a quiet line to the people at that place, or `tt :<pose>`
+to pose to them. By default, people elsewhere in the room do not receive the
+line. A room manager can enable a fixed exterior cue with
+`+place/murmur <place>=on`; the cue never includes the table talk itself.
+
+Place names are local to the room. Builders, the room's owner and anyone the
+owner lets manage places can create and manage them with `+place/create`,
+`+place/desc`, `+place/capacity`, `+place/murmur`, and `+place/remove`.
+
 ## Whose turn it is
 
 `+pot` lists the characters in the room by how long it's been since each posed, longest first. The person at the top has waited the longest, so it's usually their turn. Posing moves you to the bottom.

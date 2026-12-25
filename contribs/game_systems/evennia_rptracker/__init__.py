@@ -35,7 +35,7 @@ from evennia_rptracker.tracker import (
     recover_orphaned_sessions,
 )
 
-__version__ = "0.4.1"
+__version__ = "0.4.2"
 
 _LAZY = {
     "RPSession": "models",

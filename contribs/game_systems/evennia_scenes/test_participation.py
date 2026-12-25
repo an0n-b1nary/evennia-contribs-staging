@@ -238,7 +238,10 @@ class TestOocNeverSeats(SeatTestBase):
         scene = self.open_scene()
         for log_type in LogEntry.IC_LOG_TYPES:
             with self.subTest(log_type=log_type):
-                entry = LogEntry.create_entry(scene, None, "The bell tolls.", log_type=log_type)
+                # Only table talk keeps the place name; it can't be logged without one.
+                entry = LogEntry.create_entry(
+                    scene, None, "The bell tolls.", log_type=log_type, place_name="Corner Table"
+                )
                 self.assertFalse(entry.seat_refused)
                 scene.refresh_from_db()
                 self.assertEqual(scene.status, Scene.Status.OPEN)
