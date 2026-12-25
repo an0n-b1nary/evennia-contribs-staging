@@ -20,6 +20,7 @@ from evennia_links.visibility import request_viewer
 from evennia_maps.api.filters import PlaneFilter
 from evennia_maps.api.pagination import MapsCursorPagination, TilePagination
 from evennia_maps.api.serializers import PlaneSerializer, RoomTileSerializer
+from evennia_maps.blending import blend_tiles
 from evennia_maps.detail import build_detail
 from evennia_maps.inside import empty_inside, interior_rooms, roll_up
 from evennia_maps.models import MapPlane, RoomTile
@@ -239,6 +240,9 @@ class PlaneViewSet(ReadOnlyModelViewSet):
         # Recent activity layer by recent_scene_count instead.
         rp_seconds = overlays.get("recent_rp_seconds")
         styles = {terrain: terrain_style(terrain) for terrain in {tile.terrain for tile in tiles}}
+        # Over every visible tile, before pagination: a page boundary must not
+        # change the drawing.
+        blends = blend_tiles(tiles)
 
         data = [
             {
@@ -250,6 +254,7 @@ class PlaneViewSet(ReadOnlyModelViewSet):
                 "terrain_label": styles[tile.terrain]["label"],
                 "terrain_color": styles[tile.terrain]["color"],
                 "sprite_url": styles[tile.terrain]["sprite"],
+                "blend": blend,
                 "portals": portals.get(tile.room_id, []),
                 "hangout_type": tile_hangout_type(tile.room),
                 "primary_region_id": (primary_region.get(tile.room_id) or {}).get("id"),
@@ -267,7 +272,7 @@ class PlaneViewSet(ReadOnlyModelViewSet):
                 ),
                 "inside": inside.get(tile.room_id) or empty_inside(),
             }
-            for tile in tiles
+            for tile, blend in zip(tiles, blends, strict=True)
         ]
 
         paginator = TilePagination()

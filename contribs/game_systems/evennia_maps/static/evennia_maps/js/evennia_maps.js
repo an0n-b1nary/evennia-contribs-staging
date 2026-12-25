@@ -38,7 +38,7 @@
  * evennia_rptracker) is going on, in the room or inside a place its door
  * leads into (tile.inside); it is stronger when more people are in the
  * active rooms. Presence alone, here or inside, never lights a cell. The glow sits in a
- * pane of its own above the tiles, so sprite <img> cells never cover it.
+ * pane of its own above the cells, so no cell ever covers it.
  * Recent activity (off by default) is a circle per cell sized by hours of
  * roleplay in the last 90 days (recent_rp_seconds), or by scenes logged
  * (recent_scene_count) when the feed sends no RP weight. A key in the corner
@@ -64,6 +64,10 @@
  *
  * Terrain display (label, colour, sprite) comes from MAPS_TERRAINS on the
  * server (terrain.terrain_style), so this file never needs the vocabulary.
+ * With MAPS_TERRAIN_BLEND set, the terrain of a whole floor is one layer
+ * beneath the cells (makeArtLayer), drawn from the edge shapes in
+ * data-blend-shapes and each tile's blend field, and a cell is a transparent
+ * outline above it. Otherwise each cell draws its own sprite or colour.
  * Tiles brighten on hover and carry a tooltip; a terrain legend sits in the
  * corner, and a room list beneath the map gives keyboard and screen-reader
  * users every tile, each with a button that opens the same panel.
@@ -109,6 +113,12 @@
   var GLOW_PX = [0, 3, 5, 7, 9];
   var CASING_PX = 1;
   var NOW_PANE = "evennia-maps-now";
+
+  // Blended terrain: its pane, beneath the cells, and the edge shapes from
+  // blending.edge_shapes(), read once by init(). Null when blending is off.
+  var ART_PANE = "evennia-maps-art";
+  var SVG_NS = "http://www.w3.org/2000/svg";
+  var blendShapes = null;
 
   // Colours for the cells Leaflet draws as SVG paths. A path takes its colours
   // from Leaflet's inline attributes rather than from CSS, so init() reads the
@@ -162,6 +172,18 @@
 
   function isPortal(tile) {
     return !!(tile.portals && tile.portals.length);
+  }
+
+  function cellKind(tile) {
+    // What draws a cell: a portal cell; an outline over the terrain layer when
+    // blending is on; otherwise its own sprite or colour swatch.
+    if (isPortal(tile)) {
+      return "portal";
+    }
+    if (blendShapes && tile.blend) {
+      return "outline";
+    }
+    return tile.sprite_url ? "sprite" : "swatch";
   }
 
   var EMPTY_INSIDE = {
@@ -272,7 +294,22 @@
 
   function tileLayer(tile) {
     var bounds = cellBounds(tile);
-    if (tile.sprite_url) {
+    var kind = cellKind(tile);
+    if (kind === "outline") {
+      // The terrain is drawn beneath (makeArtLayer). noClip keeps the path at
+      // the cell's true box when it is partly out of view, so it can be
+      // measured.
+      return L.rectangle(bounds, {
+        className:
+          "evennia-maps-outline" + (tile.has_active_scene ? " evennia-maps-tile-active" : ""),
+        color: cellStroke(tile),
+        weight: 1,
+        fillColor: palette.hover,
+        fillOpacity: 0,
+        noClip: true,
+      });
+    }
+    if (kind === "sprite") {
       // sprite_url comes from MAPS_TERRAIN_TILESET, which is operator-
       // controlled; Leaflet sets it as the src of an <img> it owns, so there is
       // no markup interpolation to escape here. The cell's border and its
@@ -322,11 +359,22 @@
   }
 
   function addHover(layer, record) {
-    // Sprite tiles are <img> elements and brighten through CSS (:hover); a
-    // swatch or a portal cell is an SVG path whose fill is an inline Leaflet
-    // attribute, so it is restyled here instead. The colours are read from
-    // the cell's record, not captured, because a refresh can change them.
-    if (record.tile.sprite_url && !isPortal(record.tile)) {
+    // Sprite tiles are <img> elements and brighten through CSS (:hover); the
+    // others are SVG paths whose fill is an inline Leaflet attribute, so they
+    // are restyled here instead. The colours are read from the cell's record,
+    // not captured, because a refresh can change them.
+    var kind = cellKind(record.tile);
+    if (kind === "sprite") {
+      return;
+    }
+    if (kind === "outline") {
+      // A light wash over the terrain beneath, as lighten() gives a swatch.
+      layer.on("mouseover", function () {
+        layer.setStyle({ fillOpacity: 0.25, color: palette.hover, weight: 2 });
+      });
+      layer.on("mouseout", function () {
+        layer.setStyle({ fillOpacity: 0, color: record.stroke, weight: 1 });
+      });
       return;
     }
     layer.on("mouseover", function () {
@@ -1005,13 +1053,223 @@
     return isPortal(tile) ? palette.portal : palette.edge;
   }
 
-  function buildCells(group, tiles, onSelect) {
+  function svgNode(name, attributes, parent) {
+    var node = document.createElementNS(SVG_NS, name);
+    Object.keys(attributes).forEach(function (key) {
+      node.setAttribute(key, attributes[key]);
+    });
+    if (parent) {
+      parent.appendChild(node);
+    }
+    return node;
+  }
+
+  function makeArtLayer(tiles, renderer) {
+    // One floor's terrain: a path per blending terrain, lowest first, then a
+    // path of squares per crisp one, each filled with its sprite or colour.
+    // Only the pieces in the renderer's view are drawn, because a whole large
+    // plane is slow to paint when zoomed in. Works in zoom-0 pixels: the cell
+    // at (x, y) has its top left at (x * TILE_PX, -(y + 1) * TILE_PX), so a
+    // sprite pattern of one cell lines up with every cell.
+    //
+    // Uses Leaflet's private renderer._container, _bounds, _zoom and _update;
+    // the page pins Leaflet 1.9.4 with an integrity hash.
+    var layer = new L.Layer();
+    var idPrefix = "evennia-maps-art-" + L.stamp(layer) + "-";
+    var group = svgNode("g", { class: "evennia-maps-art" });
+    var defs = svgNode("defs", {}, group);
+    var patterns = 0;
+
+    function terrainPath(tile) {
+      // No tile has this rank only if the floor changed between two pages of
+      // the feed; the default swatch stands in until the next refresh.
+      var fill = (tile && tile.terrain_color) || palette.tile;
+      if (tile && tile.sprite_url) {
+        var id = idPrefix + patterns++;
+        var pattern = svgNode(
+          "pattern",
+          { id: id, width: TILE_PX, height: TILE_PX, patternUnits: "userSpaceOnUse" },
+          defs
+        );
+        // What shows through a see-through sprite, as on a sprite cell.
+        svgNode("rect", { width: TILE_PX, height: TILE_PX, fill: palette.tile }, pattern);
+        svgNode(
+          "image",
+          {
+            href: tile.sprite_url,
+            width: TILE_PX,
+            height: TILE_PX,
+            preserveAspectRatio: "xMidYMid slice",
+          },
+          pattern
+        );
+        fill = "url(#" + id + ")";
+      }
+      return svgNode("path", { class: "evennia-maps-art-fill", fill: fill }, group);
+    }
+
+    var tileByRank = {};
+    var pointsByKey = {};
+    // No prototype: a terrain may be named "constructor".
+    var crispByTerrain = Object.create(null);
+    var portalCells = [];
+    tiles.forEach(function (tile) {
+      var blend = tile.blend;
+      // A portal may be the only cell with a terrain its neighbours draw.
+      if (blend && blend.rank !== null && !tileByRank[blend.rank]) {
+        tileByRank[blend.rank] = tile;
+      }
+      if (isPortal(tile)) {
+        portalCells.push(tile);
+      } else if (!blend) {
+        // The setting changed between two pages of the feed. This cell draws
+        // its own terrain.
+        return;
+      } else if (blend.rank === null) {
+        (crispByTerrain[tile.terrain] = crispByTerrain[tile.terrain] || []).push(tile);
+      } else {
+        // Corners clockwise from the north-west. Cells share their corner
+        // points; each is drawn once.
+        [[0, 1], [1, 1], [1, 0], [0, 0]].forEach(function (offset, corner) {
+          var x = tile.x + offset[0];
+          var y = tile.y + offset[1];
+          pointsByKey[x + "," + y] = {
+            left: (x - 0.5) * TILE_PX,
+            top: -(y + 0.5) * TILE_PX,
+            pieces: blend.corners[corner],
+          };
+        });
+      }
+    });
+    var points = Object.keys(pointsByKey).map(function (key) {
+      return pointsByKey[key];
+    });
+    var rankPaths = {};
+    points.forEach(function (point) {
+      point.pieces.forEach(function (piece) {
+        rankPaths[piece[0]] = null;
+      });
+    });
+    var ranks = Object.keys(rankPaths).sort(function (a, b) {
+      return a - b;
+    });
+    ranks.forEach(function (rank) {
+      rankPaths[rank] = terrainPath(tileByRank[rank]);
+    });
+    var squares = Object.keys(crispByTerrain).map(function (terrain) {
+      var cells = crispByTerrain[terrain];
+      return { cells: cells, path: terrainPath(cells[0]) };
+    });
+    // Portal cells are opaque, but Leaflet redraws cells only when a drag
+    // ends; this keeps the terrain beneath one from showing until then.
+    squares.push({
+      cells: portalCells,
+      path: svgNode(
+        "path",
+        { class: "evennia-maps-art-fill", fill: palette["portal-fill"] },
+        group
+      ),
+    });
+
+    function redraw() {
+      var map = layer._map;
+      var scale = map.getZoomScale(map.getZoom(), 0);
+      var origin = map.latLngToLayerPoint([0, 0]);
+      var min = renderer._bounds.min.subtract(origin).divideBy(scale);
+      var max = renderer._bounds.max.subtract(origin).divideBy(scale);
+
+      function inView(left, top) {
+        return (
+          left + TILE_PX > min.x && left < max.x && top + TILE_PX > min.y && top < max.y
+        );
+      }
+
+      group.setAttribute(
+        "transform",
+        "translate(" + origin.x + " " + origin.y + ") scale(" + scale + ")"
+      );
+      var parts = {};
+      ranks.forEach(function (rank) {
+        parts[rank] = [];
+      });
+      points.forEach(function (point) {
+        if (inView(point.left, point.top)) {
+          point.pieces.forEach(function (piece) {
+            parts[piece[0]].push("M" + point.left + "," + point.top + blendShapes[piece[1]]);
+          });
+        }
+      });
+      ranks.forEach(function (rank) {
+        rankPaths[rank].setAttribute("d", parts[rank].join(""));
+      });
+      squares.forEach(function (square) {
+        var d = "";
+        square.cells.forEach(function (tile) {
+          var left = tile.x * TILE_PX;
+          var top = -(tile.y + 1) * TILE_PX;
+          if (inView(left, top)) {
+            d += "M" + left + "," + top + blendShapes[15];
+          }
+        });
+        square.path.setAttribute("d", d);
+      });
+    }
+
+    function follow() {
+      // Leaflet updates a renderer when a drag ends. Terrain covers the whole
+      // map, so update as soon as the view leaves what is drawn. While zooming,
+      // Leaflet scales the drawing itself.
+      var map = layer._map;
+      if (map.getZoom() !== renderer._zoom) {
+        return;
+      }
+      var view = L.bounds(
+        map.containerPointToLayerPoint([0, 0]),
+        map.containerPointToLayerPoint(map.getSize())
+      );
+      if (!renderer._bounds.contains(view)) {
+        renderer._update();
+      }
+    }
+
+    layer.onAdd = function (map) {
+      if (!map.hasLayer(renderer)) {
+        renderer.addTo(map);
+      }
+      renderer._container.appendChild(group);
+      renderer.on("update", redraw);
+      map.on("move", follow);
+      redraw();
+    };
+    layer.onRemove = function (map) {
+      map.off("move", follow);
+      renderer.off("update", redraw);
+      group.remove();
+    };
+    return layer;
+  }
+
+  function buildCells(group, tiles, onSelect, artRenderer) {
     // Returns {room_id: record}. A record holds the cell's current tile and
     // colours; click and hover read it, so a refresh can update a cell in
     // place without rebinding anything.
     group.clearLayers();
     var records = {};
-    tiles.forEach(function (tile) {
+    var ordered = tiles;
+    var blended = tiles.some(function (tile) {
+      return cellKind(tile) === "outline";
+    });
+    if (blended) {
+      group.addLayer(makeArtLayer(tiles, artRenderer()));
+      // Neighbouring cells share a border line. Portals go first, so theirs
+      // never covers a neighbour's live-scene border.
+      ordered = tiles.filter(isPortal).concat(
+        tiles.filter(function (tile) {
+          return !isPortal(tile);
+        })
+      );
+    }
+    ordered.forEach(function (tile) {
       // A portal cell is a room like any other: same tooltip, same panel. Its
       // panel carries the "Go to" links.
       var cellLayers = isPortal(tile) ? portalLayers(tile) : [tileLayer(tile)];
@@ -1032,6 +1290,15 @@
         onSelect(record.tile, null);
       });
       addHover(cell, record);
+      if (cellKind(tile) === "outline") {
+        // Leaflet's tooltip listens for focus, which makes an SVG path a Tab
+        // stop in Chromium and lets a mouse press take focus from the map, so
+        // the arrow keys stop. Hover alone opens the tooltip, as on a sprite.
+        // The room list is the keyboard route to every room.
+        cell.on("add", function () {
+          L.DomEvent.off(cell.getElement(), "focus blur");
+        });
+      }
       cellLayers.forEach(function (layer) {
         group.addLayer(layer);
       });
@@ -1045,7 +1312,8 @@
     record.tile = tile;
     record.cell.setTooltipContent(tooltipContent(tile));
     var element = record.cell.getElement ? record.cell.getElement() : null;
-    if (tile.sprite_url && !isPortal(tile)) {
+    var kind = cellKind(tile);
+    if (kind === "sprite") {
       var className =
         "evennia-maps-tile" + (tile.has_active_scene ? " evennia-maps-tile-active" : "");
       record.cell.options.className = className;
@@ -1056,7 +1324,7 @@
     }
     record.stroke = cellStroke(tile);
     record.cell.setStyle({ color: record.stroke });
-    if (isPortal(tile) && element) {
+    if (kind !== "swatch" && element) {
       element.classList.toggle("evennia-maps-tile-active", !!tile.has_active_scene);
     }
   }
@@ -1106,6 +1374,8 @@
       tile.sprite_url,
       tile.terrain_color,
       tile.portals,
+      // A neighbour's change alters the edges drawn on this cell.
+      tile.blend,
     ]);
   }
 
@@ -1361,6 +1631,7 @@
       return;
     }
     readPalette(container);
+    blendShapes = JSON.parse(container.dataset.blendShapes || "null");
 
     var tilesUrlTemplate = container.dataset.tilesUrlTemplate;
     var layers = JSON.parse(container.dataset.layers || "[]");
@@ -1370,14 +1641,28 @@
     map.setView([0, 0], 0);
 
     // The Active now glow gets a pane above the tiles (overlayPane is 400)
-    // and below markers and tooltips. Sprite cells are <img> elements that
-    // would otherwise cover a glow drawn in the tiles' own SVG. The pane
-    // never takes the pointer, so the cell beneath keeps its tooltip, hover
-    // and click.
+    // and below markers and tooltips. In the cells' own pane, sprite cells
+    // (<img> elements) or cells drawn later would cover it. The pane never
+    // takes the pointer, so the cell beneath keeps its tooltip, hover and
+    // click.
     var nowPane = map.createPane(NOW_PANE);
     nowPane.style.zIndex = 450;
     nowPane.style.pointerEvents = "none";
     var nowRenderer = L.svg({ pane: NOW_PANE });
+
+    // Blended terrain gets a pane and a renderer beneath the cells, made the
+    // first time a floor needs them and shared by every floor.
+    var sharedArtRenderer = null;
+
+    function artRenderer() {
+      if (!sharedArtRenderer) {
+        var artPane = map.createPane(ART_PANE);
+        artPane.style.zIndex = 350;
+        artPane.style.pointerEvents = "none";
+        sharedArtRenderer = L.svg({ pane: ART_PANE });
+      }
+      return sharedArtRenderer;
+    }
 
     // One group per sibling elevation, created eagerly and empty so the
     // layer control holds a stable object; contents arrive lazily.
@@ -1539,7 +1824,12 @@
     function draw(planeId, tiles, fit) {
       // Everything for one floor, from scratch: the first load, a floor
       // switch, or a refresh that changed the floor's rooms or their shape.
-      cellsByPlane[planeId] = buildCells(groupsById[planeId], tiles, selectFor(planeId));
+      cellsByPlane[planeId] = buildCells(
+        groupsById[planeId],
+        tiles,
+        selectFor(planeId),
+        artRenderer
+      );
       shapeByPlane[planeId] = planeShape(tiles);
       rpMode = buildOverlays(overlayGroups, tiles, nowRenderer, map.getZoom());
       renderTerrain(tiles, true);
