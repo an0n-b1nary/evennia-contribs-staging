@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.8.22] - 2026-12-25
+
+- Add shared page links for web lists: `web_paging.PagedListMixin`, `paging_context`
+  and the `evennia_links/_pagination.html` partial. Links keep every other query
+  parameter, a page number that is wrong or out of range shows the first or last page,
+  and the count reads "Page 2 of 5 · 93 posts". `LINKS_WEB_PAGE_SIZE` sets the default
+  page size (20). A game that uses the partial needs `evennia_links` in `INSTALLED_APPS`.
+
 ## [0.8.21] - 2026-12-24
 
 - Add the `manage_places` room action and scalar `active_scene_reference` / `scene_run_revision` helpers for room-local Places and captured scene context.

@@ -23,6 +23,7 @@ downstream domain contribs like `evennia-scenes`, `evennia-plots`, etc.).
 | `AbstractArchived` + `ArchivedManager` | `archiving.py` | Soft-archive with default-manager filtering |
 | `EditingMixin` | `editing.py` | EvEditor + difflib mixin for version-tracked text editing; pairs with `AbstractVersion` |
 | `Page`, `split_pages`, `page_at`, `contents` | `pagination.py` | Authored IC pages with stable numbering and plain-text contents |
+| `PagedListMixin`, `paging_context`, `_pagination.html` | `web_paging.py` | Numbered pages and accessible page links for web lists |
 | `connect_on_ready` | `listeners.py` | Import-order-safe signal-registration helper |
 | `connect_soft_ref_cleanup` | `softref.py` | Cascade compensation for integer soft-reference fields |
 | `ignore_mode`, `ignore_mode_requested` | `ignoring.py` | Optional fail-open presentation filtering for comfort preferences |
@@ -371,6 +372,44 @@ one-based integer page and raises `ValueError` outside the range.
 These helpers do not store progress, check access, apply content limits or wrap
 text to a client's terminal width. Consumers own those policies, so staff tomes
 and crafted books can share the same numbering.
+
+## Paging lists
+
+Every web list in these contribs gets its pages and page links from here. (For
+the pages of an in-game book, see "Authored pages" above.)
+
+```python
+from django.views.generic import ListView
+from evennia_links.web_paging import SITE_PAGE_SIZE, PagedListMixin
+
+class TicketList(PagedListMixin, ListView):
+    paginate_by = SITE_PAGE_SIZE   # or a fixed number
+    page_noun = "tickets"
+```
+
+```django
+{% include "evennia_links/_pagination.html" %}
+```
+
+- Page links keep every other query parameter, encoded, including repeated ones.
+- A malformed page number shows the first page. One that is out of range shows
+  the last. Neither is a 404.
+- The count reads "Page 2 of 5 · 93 tickets". A list that fits on one page shows
+  no links and no count.
+
+A view with its own `Paginator` adds
+`paging_context(request, page_obj, "entries")` to its context instead. Pass
+`drop=("poll",)` for parameters that must not end up in a page link.
+
+The partial needs `evennia_links` in `INSTALLED_APPS`, so that Django finds the
+template.
+
+| Setting | Default | Changes |
+|---|---|---|
+| `LINKS_WEB_PAGE_SIZE` | `20` | Rows on a page of a web list |
+
+It changes only the default. Lists with a size of their own keep it: scene logs
+show 25 entries on a page and XP history 50.
 
 ## Bridge-ownership convention
 

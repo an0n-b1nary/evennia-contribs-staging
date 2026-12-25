@@ -1,0 +1,88 @@
+{% comment %}
+  Accessible page links, shared by every list page.
+
+  Context, all supplied by evennia_links.web_paging (PagedListMixin, or
+  paging_context for a view with its own paginator):
+    page_obj    the page being shown
+    page_query  the request's other query parameters, already urlencoded, with
+                no leading "?" and no trailing "&"
+    page_noun   what the list holds, in the plural ("tickets")
+
+  Usage:
+    {% include "evennia_links/_pagination.html" %}
+
+  Accessibility:
+    - <nav aria-label="Pagination"> landmark
+    - aria-current="page" on the active page number
+    - Previous/Next use aria-label for screen readers
+    - Disabled state uses aria-disabled="true"
+{% endcomment %}
+{% if page_obj and page_obj.paginator.num_pages > 1 %}
+<nav aria-label="Pagination" class="mt-4">
+  <ul class="pagination justify-content-center">
+
+    {# Previous #}
+    {% if page_obj.has_previous %}
+    <li class="page-item">
+      <a class="page-link"
+         href="?{% if page_query %}{{ page_query }}&{% endif %}page={{ page_obj.previous_page_number }}"
+         aria-label="Go to previous page">
+        <span aria-hidden="true">&laquo;</span>
+        <span class="sr-only">Previous</span>
+      </a>
+    </li>
+    {% else %}
+    <li class="page-item disabled">
+      <span class="page-link" aria-disabled="true" aria-label="Previous page, unavailable">
+        <span aria-hidden="true">&laquo;</span>
+        <span class="sr-only">Previous</span>
+      </span>
+    </li>
+    {% endif %}
+
+    {# Page numbers (window of ±4 around current) #}
+    {% for page_num in page_obj.paginator.page_range %}
+    {% if page_num >= page_obj.number|add:"-4" and page_num <= page_obj.number|add:"4" %}
+    {% if page_num == page_obj.number %}
+    <li class="page-item active">
+      <span class="page-link" aria-current="page" aria-label="Page {{ page_num }}, current">
+        {{ page_num }}
+      </span>
+    </li>
+    {% else %}
+    <li class="page-item">
+      <a class="page-link"
+         href="?{% if page_query %}{{ page_query }}&{% endif %}page={{ page_num }}"
+         aria-label="Go to page {{ page_num }}">
+        {{ page_num }}
+      </a>
+    </li>
+    {% endif %}
+    {% endif %}
+    {% endfor %}
+
+    {# Next #}
+    {% if page_obj.has_next %}
+    <li class="page-item">
+      <a class="page-link"
+         href="?{% if page_query %}{{ page_query }}&{% endif %}page={{ page_obj.next_page_number }}"
+         aria-label="Go to next page">
+        <span aria-hidden="true">&raquo;</span>
+        <span class="sr-only">Next</span>
+      </a>
+    </li>
+    {% else %}
+    <li class="page-item disabled">
+      <span class="page-link" aria-disabled="true" aria-label="Next page, unavailable">
+        <span aria-hidden="true">&raquo;</span>
+        <span class="sr-only">Next</span>
+      </span>
+    </li>
+    {% endif %}
+
+  </ul>
+  <p class="text-center text-muted small mt-1">
+    Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }} · {{ page_obj.paginator.count }}{% if page_noun %} {{ page_noun }}{% endif %}
+  </p>
+</nav>
+{% endif %}
