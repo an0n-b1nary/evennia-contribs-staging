@@ -24,6 +24,7 @@ downstream domain contribs like `evennia-scenes`, `evennia-plots`, etc.).
 | `EditingMixin` | `editing.py` | EvEditor + difflib mixin for version-tracked text editing; pairs with `AbstractVersion` |
 | `Page`, `split_pages`, `page_at`, `contents` | `pagination.py` | Authored IC pages with stable numbering and plain-text contents |
 | `PagedListMixin`, `paging_context`, `_pagination.html` | `web_paging.py` | Numbered pages and accessible page links for web lists |
+| `page_list` | `game_paging.py` | Numbered pages for long lists in the game |
 | `connect_on_ready` | `listeners.py` | Import-order-safe signal-registration helper |
 | `connect_soft_ref_cleanup` | `softref.py` | Cascade compensation for integer soft-reference fields |
 | `ignore_mode`, `ignore_mode_requested` | `ignoring.py` | Optional fail-open presentation filtering for comfort preferences |
@@ -404,11 +405,40 @@ A view with its own `Paginator` adds
 The partial needs `evennia_links` in `INSTALLED_APPS`, so that Django finds the
 template.
 
+### In the game
+
+```python
+from evennia_links.game_paging import page_list
+
+page_list(
+    caller,
+    entries.order_by("-created_at", "-pk"),
+    render,                       # render(rows, plain) -> text for one page
+    title="Lore Compendium",
+    noun=("entry", "entries"),
+    empty="The lore compendium is empty.",
+    session=self.session,
+)
+```
+
+- Pages have a fixed number of rows, whatever the reader's screen height. Each
+  is loaded when it is asked for, so give a queryset an ordering that never ties.
+- While the list is open, `n`, `p`, `t`, `e` and `q` go to the next, previous,
+  first and last page and quit. Enter also shows the next page. Any other command
+  closes the list and runs.
+- The list closes by itself on the last page. A list that fits on one page never
+  opens the pager.
+- With `evennia-accessibility` installed and screen-reader mode on, `plain` is
+  True and each page ends with a line such as "Page 2 of 5." and the commands.
+
+### Page sizes
+
 | Setting | Default | Changes |
 |---|---|---|
 | `LINKS_WEB_PAGE_SIZE` | `20` | Rows on a page of a web list |
+| `LINKS_GAME_PAGE_SIZE` | `10` | Rows on a page of an in-game list |
 
-It changes only the default. Lists with a size of their own keep it: scene logs
+They change only the defaults. Lists with a size of their own keep it: scene logs
 show 25 entries on a page and XP history 50.
 
 ## Bridge-ownership convention
