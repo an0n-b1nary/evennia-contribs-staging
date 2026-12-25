@@ -6,7 +6,7 @@ Web views for the evennia_plots contrib.
 Players call a PlotThread a "plot" and a StoryThread a "thread".
 
 Read-only views:
-    PlotListView            — /plots/           plot list with tag filter
+    PlotListView            — /plots/           plot list with tag and quiet filters
     PlotDetailView          — /plots/<pk>/      plot detail with threads and IC updates
     PlotArcListView         — /plots/arcs/      staff-only arc list with filters
     PlotArcDetailView       — /plots/arc/<pk>/  arc with IC updates + member plots
@@ -43,7 +43,7 @@ from django.db.models import Count, Exists, OuterRef, Q
 from django.http import Http404, HttpResponseBadRequest, HttpResponseRedirect
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
-from django.utils import timezone
+from django.utils.http import urlencode
 from django.views import View
 from django.views.generic import DetailView, FormView, ListView, TemplateView
 from evennia.objects.models import ObjectDB
@@ -74,6 +74,7 @@ from evennia_plots.models import (
     StoryThread,
 )
 from evennia_plots.permissions import can_manage_arc, get_character_id, is_staff_user
+from evennia_plots.quiet import exclude_quiet, mark_quiet, only_quiet, quiet_after_days
 from evennia_plots.signals import arc_currency_changed, arc_type_changed
 
 
@@ -115,11 +116,16 @@ def _projection_character(account):
 class _PlotTableView:
     """Apply viewer-specific display counts after the table's plot selection."""
 
+    @property
+    def _quiet_only(self):
+        """True when the page was asked for quiet plots, with the API's parameter name."""
+        return self.request.GET.get("quiet", "").strip().lower() in ("1", "true", "on")
+
     def _with_visible_scene_counts(self, threads, *, staff):
         from evennia_plots.linked_subjects import Kind, project_links
 
         viewer = _projection_character(self.request.user)
-        threads = list(threads)
+        threads = mark_quiet(threads)
         for thread in threads:
             thread.visible_scene_count = len(project_links(thread, Kind.SCENE, viewer, staff=staff))
         return threads
@@ -136,12 +142,19 @@ class _PlotTableView:
 
 
 class PlotListView(_PlotTableView, ListView):
-    """Paginated list of active public plot threads, with optional tag filter."""
+    """Paginated list of active public plots, with optional tag and quiet filters.
+
+    Quiet plots are left out unless a tag or the quiet filter asks for them.
+    """
 
     model = PlotThread
     template_name = "evennia_plots/plot_list.html"
     context_object_name = "threads"
     paginate_by = 20
+
+    @property
+    def _tag(self):
+        return self.request.GET.get("tag", "").strip()
 
     def get_queryset(self):
         qs = (
@@ -152,7 +165,11 @@ class PlotListView(_PlotTableView, ListView):
             .prefetch_related("tags", "owners")
             .order_by("-created_at")
         )
-        tag = self.request.GET.get("tag", "").strip()
+        tag = self._tag
+        if self._quiet_only:
+            qs = only_quiet(qs)
+        elif not tag:
+            qs = exclude_quiet(qs)
         if tag:
             qs = qs.filter(tags__name__icontains=tag).distinct()
         return _with_open_thread_counts(qs)
@@ -160,7 +177,11 @@ class PlotListView(_PlotTableView, ListView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["page_title"] = "Plots"
-        context["tag_filter"] = self.request.GET.get("tag", "")
+        context["tag_filter"] = self._tag
+        context["quiet_only"] = self._quiet_only
+        context["quiet_enabled"] = quiet_after_days() is not None
+        filters = {"tag": self._tag, "quiet": "1" if self._quiet_only else ""}
+        context["filter_query"] = urlencode({key: value for key, value in filters.items() if value})
         context["all_major_tags"] = PlotTag.objects.filter(is_major=True).order_by("name")
         context["threads"] = self._with_visible_scene_counts(
             context["threads"], staff=is_staff_user(self.request)
@@ -198,6 +219,7 @@ class PlotDetailView(DetailView):
         context = super().get_context_data(**kwargs)
         thread = self.object
         context["page_title"] = f"Plot: {thread.name}"
+        mark_quiet([thread])
 
         context["updates"] = thread.updates.filter(update_type="ic").order_by("created_at")
 
@@ -316,7 +338,10 @@ class PlotDetailView(DetailView):
 
 
 class PlotArcDetailView(_PlotTableView, DetailView):
-    """Detail view for a plot arc showing IC updates and member threads."""
+    """Detail view for a plot arc showing IC updates and member plots.
+
+    Quiet plots are left out and counted; ``?quiet=1`` lists only those.
+    """
 
     model = PlotArc
     template_name = "evennia_plots/plot_arc_detail.html"
@@ -339,7 +364,13 @@ class PlotArcDetailView(_PlotTableView, DetailView):
             threads_qs = threads_qs.filter(
                 privacy__in=[PlotThread.Privacy.PUBLIC, PlotThread.Privacy.INVITE_ONLY],
             )
-        context["threads"] = self._with_visible_scene_counts(threads_qs, staff=staff)
+        # Count after the privacy filter, so a hidden plot never shows in the number.
+        quiet_qs = only_quiet(threads_qs)
+        context["quiet_only"] = self._quiet_only
+        context["quiet_count"] = quiet_qs.count()
+        context["threads"] = self._with_visible_scene_counts(
+            quiet_qs if self._quiet_only else exclude_quiet(threads_qs), staff=staff
+        )
 
         context["is_staff"] = staff
         context["pauses_xp"] = arc.pauses_xp
@@ -674,14 +705,12 @@ class PlotUpdateEditView(AuthoringMixin, FormView):
     def form_valid(self, form):
         character_id = self.get_character()
         character = get_object_or_404(ObjectDB, pk=character_id)
-        update = self._get_update()
-        # Re-fetch old content from DB before ModelForm mutates the instance.
-        old_content = PlotUpdate.objects.values_list("content", flat=True).get(pk=update.pk)
-        PlotUpdateVersion.create_version(parent=update, content=old_content, editor=character)
-        update.content = form.cleaned_data["content"]
-        update.update_type = form.cleaned_data.get("update_type", update.update_type)
-        update.edited_at = timezone.now()
-        update.save(update_fields=["content", "update_type", "edited_at"])
+        # The form has already changed this instance; edit() compares with the stored row.
+        self._get_update().edit(
+            form.cleaned_data["content"],
+            update_type=form.cleaned_data.get("update_type"),
+            snapshot_editor=character,
+        )
         return HttpResponseRedirect(
             reverse("evennia_plots:plot-detail", kwargs={"pk": self._get_thread().pk})
         )

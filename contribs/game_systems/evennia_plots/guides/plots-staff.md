@@ -16,6 +16,7 @@ Staff connect stories, invite people into them, and help owners bring them to a 
 - **Hooks:** `+hook <plot>=<character>` privately suggests a public or invite-only plot to a player. It refuses private plots and keeps a staff-visible record. A hook does not make someone a participant.
 - **Major tags:** `+plot/major <plot>=<tag>` creates a major theme or promotes an existing tag. Ordinary owners can add tags, but only staff choose which are major.
 - **Concluding or archiving:** `+plot/conclude <plot>` intentionally wraps up a plot and computes its bonus from advance calendar notice, linked scenes and an IC board post. With the XP integration registered, participants receive it through the weekly batch, subject to arc pacing. Ownership alone earns nothing, and the smaller story threads never add XP. `+plot/archive <plot>` retires a stale plot without a conclusion bonus.
+- **Quiet plots:** `+plot` shows active plots that have moved recently, for staff as for players. `+plot/list quiet` lists the ones that haven't, and `/list proposed`, `/list concluded` and `/list archived` show the rest. Nobody is told when a plot goes quiet, so look through the list when you want to tidy up. Leaving a plot quiet is fine. `+arc <arc>` marks an arc's quiet plots, and concluding an arc lists its plots that are still active.
 - **Loose ends:** inspect threads before concluding. Resolution and dropping leave sealed answers sealed unless explicitly revealed; use `+thread/answer <plot.thread>` to inspect one and `+thread/reveal` only when it should be shared.
 
 ## What's safe to change
@@ -28,4 +29,4 @@ Staff can inspect private plots, participant OOC notes, sealed answers and hook 
 
 ## Review jobs
 
-With Jobs installed, `+plot/request-conclude <plot>` files a request ticket. Review the plot, conclude or archive it through the plot command, and answer the ticket. Changing the ticket's status alone does not conclude the plot. Without Jobs the command reports that ticket submission is unavailable.
+With Jobs installed, `+plot/request-conclude <plot>` files a request ticket. Review the plot, conclude or archive it through the plot command, and answer the ticket. Changing the ticket's status alone does not conclude the plot. Without Jobs the command asks the player to contact staff.

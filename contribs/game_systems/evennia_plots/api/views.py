@@ -13,6 +13,9 @@ Routes:
 Filtering:
     tag=<partial name>
     status=active|proposed|concluded|archived
+    quiet=true|false
+
+Quiet plots are left out of the list unless tag or quiet=true asks for them.
 """
 
 from django_filters.rest_framework import DjangoFilterBackend
@@ -26,16 +29,19 @@ from evennia_plots.api.pagination import PlotsCursorPagination
 from evennia_plots.api.serializers import PlotThreadSerializer
 from evennia_plots.models import PlotThread
 from evennia_plots.permissions import is_staff_user
+from evennia_plots.quiet import mark_quiet
 
 
 class PlotThreadViewSet(ReadOnlyModelViewSet):
     """Active public and invite-only plots, with their owners and threads.
 
-    Staff see all threads regardless of status or privacy.
+    Staff see plots of every status and privacy. Quiet plots are left out of
+    the list by default, for everyone; their detail pages always work.
 
     Filtering:
-        tag=<partial name>
-        status=active|proposed|concluded|archived
+        tag=<partial name>  (includes quiet plots)
+        status=active|proposed|concluded|archived  (active means not quiet)
+        quiet=true|false
     """
 
     serializer_class = PlotThreadSerializer
@@ -59,3 +65,15 @@ class PlotThreadViewSet(ReadOnlyModelViewSet):
             .prefetch_related(*related)
             .order_by("-created_at")
         )
+
+    def filter_queryset(self, queryset):
+        """Filter lists only, so a quiet plot can still be opened directly."""
+        return super().filter_queryset(queryset) if self.action == "list" else queryset
+
+    def paginate_queryset(self, queryset):
+        page = super().paginate_queryset(queryset)
+        return page if page is None else mark_quiet(page)
+
+    def get_object(self):
+        [plot] = mark_quiet([super().get_object()])
+        return plot

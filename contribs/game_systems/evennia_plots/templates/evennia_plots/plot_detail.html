@@ -37,6 +37,10 @@
   <dt class="col-sm-2">Privacy</dt>
   <dd class="col-sm-10">{{ thread.get_privacy_display }}</dd>
   {% endif %}
+  {% if thread.quiet_since %}
+  <dt class="col-sm-2">Quiet</dt>
+  <dd class="col-sm-10">No activity since {{ thread.quiet_since|date:"Y-m-d" }}</dd>
+  {% endif %}
   <dt class="col-sm-2">Creator</dt>
   <dd class="col-sm-10">{% if not thread.creator_id and thread.creator_name == "Unknown" %}Unattributed{% else %}{{ thread.creator_name|default:"Unattributed" }}{% endif %}</dd>
   <dt class="col-sm-2">Owners</dt>

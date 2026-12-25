@@ -36,8 +36,9 @@ def _form_values(form):
     return data
 
 
-@override_settings(ROOT_URLCONF=__name__)
-class FollowAdminTests(EvenniaTest):
+class AdminFormMixin:
+    """Submit an admin change form with every current value plus some changes."""
+
     def setUp(self):
         super().setUp()
         self.account.is_staff = self.account.is_superuser = True
@@ -75,6 +76,9 @@ class FollowAdminTests(EvenniaTest):
         with patch.object(view, "message_user"):
             return view.changeform_view(request, str(obj.pk))
 
+
+@override_settings(ROOT_URLCONF=__name__)
+class FollowAdminTests(AdminFormMixin, EvenniaTest):
     def test_admin_story_visibility_round_trip_prunes_lost_follows(self):
         plot = PlotThread.create_thread("Story administration", self.char1)
         plot.activate()

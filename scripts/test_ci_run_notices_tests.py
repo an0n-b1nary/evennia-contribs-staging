@@ -524,6 +524,9 @@ class NoticeRunnerTests(unittest.TestCase):
             self.assertIn(
                 "evennia_plots.test_notice_adapter.StandalonePlotNoticeTests", run.call_args.args[0]
             )
+            self.assertIn(
+                "evennia_plots.test_quiet.QuietWithoutPartnersTests", run.call_args.args[0]
+            )
             self.assertNotIn("evennia_plots.test_notice_concurrency", run.call_args.args[0])
 
 

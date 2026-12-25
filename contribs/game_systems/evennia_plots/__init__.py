@@ -11,6 +11,7 @@ Public API (model classes loaded lazily to avoid AppRegistryNotReady):
     PlotTag          — tag applied to plots and arcs
     PlotThread       — a plot: named narrative container (active / concluded / archived)
     PlotArc          — staff-only storyline grouping one or more plots
+    ArcCurrencyPeriod — when each arc was the current arc
     PlotOwner        — a character who runs a plot (never affects XP)
     PlotParticipant  — per-character membership row on a plot (conclusion bonus)
     PlotUpdate       — append-only journal block (plot or arc), version-tracked
@@ -41,7 +42,7 @@ Web/API surface (requires [web] extra):
     from evennia_plots.api.views import PlotThreadViewSet
 """
 
-__version__ = "0.8.7"
+__version__ = "0.8.8"
 
 from evennia_plots.signals import (
     arc_currency_changed,
@@ -62,6 +63,7 @@ _LAZY = {
     "PlotTag": "models",
     "PlotThread": "models",
     "PlotArc": "models",
+    "ArcCurrencyPeriod": "models",
     "PlotParticipant": "models",
     "PlotUpdate": "models",
     "ThreadLink": "models",
@@ -80,6 +82,7 @@ __all__ = [  # noqa: RUF022
     "PlotTag",
     "PlotThread",
     "PlotArc",
+    "ArcCurrencyPeriod",
     "PlotParticipant",
     "PlotUpdate",
     "ThreadLink",

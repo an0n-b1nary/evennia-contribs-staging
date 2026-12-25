@@ -140,13 +140,26 @@ summing the yielded `Award` objects filtered to a single `character_id`.
 Override these if your game uses different app labels for scenes, calendar
 events, or board posts.
 
+## 0.8.8 — quiet plots
+
+Apply the Plots migrations before starting 0.8.8. The new code can't read plots
+until `0010` is applied.
+
+`0010_plotthread_last_activity_at_arccurrencyperiod` adds an indexed
+`PlotThread.last_activity_at` column and the `ArcCurrencyPeriod` table.
+`0011_backfill_plot_activity` sets each plot's date to the latest of its creation,
+updates, thread openings and resolutions, scene, post, event and lore links, and
+recorded activity. Lore links are read when Lore's tables exist in the same
+database. It also opens a period for the current arc, from the arc's creation for a
+downtime arc and from the upgrade for a story arc. Reversing `0011` does nothing;
+reversing `0010` drops the column and the table.
+
 ## 0.8.6 — private story-thread mutes
 
 Migration `0009_storythreadmute` adds an empty table for per-character mutes on
 visible story threads. Existing follows and activity history remain unchanged.
-On an alias that has not applied `0009`, native audience selection keeps its
-previous behavior and the mute controls report that the feature is unavailable.
-Apply the Plots migrations before using mute or unmute commands.
+Where a database router leaves that table out, the mute controls report that the
+feature is unavailable.
 
 ## Plot follows and story links
 

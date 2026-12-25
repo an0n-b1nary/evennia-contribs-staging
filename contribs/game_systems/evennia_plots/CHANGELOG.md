@@ -9,6 +9,52 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.8] - 2026-12-24
+
+**Apply the Plots migrations before starting this version.** It can't read plots
+without them.
+
+### Added
+
+- Active plots with no activity for `PLOTS_QUIET_AFTER_DAYS` days (60 by default)
+  go quiet and leave `+plot`, `+plot/list active`, the web plot list and the
+  API's default list. `None` turns this off. Nobody is notified, and anything
+  that moves the plot brings it back.
+- See quiet plots with `+plot/list quiet`, "Quiet plots only" on the web list, or
+  `quiet=true` in the API. Tag filters still include them, marked as quiet, and
+  `+plot #N` and the plot page say when the plot last moved.
+- The web arc page counts an arc's quiet plots and links to them. `+arc #N` lists
+  every plot and marks the quiet ones.
+- `PlotThread.last_activity_at` records when a plot last moved.
+  `ArcCurrencyPeriod` records when each arc was current, so time in a downtime
+  arc doesn't count towards the quiet period.
+- The API returns `quiet_since`, a date, or null when the plot isn't quiet.
+- Closing a plot's last open thread with `+thread/resolve` or `/drop` points
+  anyone who can conclude the plot to `+plot/conclude`.
+- `+arc/conclude` lists the arc's plots that are still active.
+
+### Changed
+
+- Staff's `+plot` and `+plot/list` show active plots, as players' do. Use
+  `+plot/list proposed`, `concluded`, `archived` or `quiet` for the rest.
+- `status=active` in the API means active and not quiet.
+- Without evennia-jobs, `+plot/request-conclude` tells the caller to contact staff.
+- `PlotThread.activate()` runs under the plot's writer lock.
+
+### Fixed
+
+- Saving an update on the web without changing it no longer marks it as edited or
+  stores a version.
+- The arc page heading shows its number of plots.
+
+### Upgrading
+
+- Migration `0010` adds the column and table. `0011` dates each plot from its
+  updates, threads and links.
+- Active plots with nothing recorded, and no linked event, in the last 60 days
+  leave the default lists at once. Set `PLOTS_QUIET_AFTER_DAYS = None` to keep
+  them listed.
+
 ## [0.8.7] - 2026-12-23
 
 - Linking a scene to a plot adds only the scene's seated participants, not observers.

@@ -40,7 +40,21 @@ def domain_snapshot(ids):
     )
 
 
+def assert_history_preserved(before, after, recorded_at):
+    """Check that recorded columns are unchanged and each plot's activity was backfilled."""
+    from django.utils.dateparse import parse_datetime
+
+    for name, rows in before.items():
+        kept = [{key: new[key] for key in old} for old, new in zip(rows, after[name], strict=True)]
+        assert kept == rows, name
+    for plot in after["plots"]:
+        # A date after the fixture was written would be the migration's own time.
+        activity = parse_datetime(plot["last_activity_at"])
+        assert parse_datetime(plot["created_at"]) <= activity <= parse_datetime(recorded_at)
+
+
 def prior_history():
+    from django.utils import timezone
     from evennia.utils.create import create_account, create_object
 
     from evennia_plots import threads
@@ -82,6 +96,7 @@ def prior_history():
         "characters": [character.pk for character in characters],
         "plots": ids,
         "history": domain_snapshot(ids),
+        "recorded_at": timezone.now().isoformat(),
     }
 
 
@@ -124,7 +139,9 @@ def upgrade_phase(state, phase):
         from evennia_notices.models import DeliveryReceipt
         from evennia_notices.services import mutate, project, set_preference
 
-        assert state["history"] == domain_snapshot(state["plots"])
+        assert_history_preserved(
+            state["history"], domain_snapshot(state["plots"]), state["recorded_at"]
+        )
         assert not PlotNoticeReceipt.objects.exists()
         session = _session(account, owner)
         with patch(SESSIONS, return_value=[session]):

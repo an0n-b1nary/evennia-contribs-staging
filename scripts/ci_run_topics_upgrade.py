@@ -444,6 +444,10 @@ def worker(game, phase):
 
     if phase in {"before", "after"}:
         call_command("migrate", interactive=False, verbosity=0)
+    elif phase == "pre-schema":
+        # Current Plots code can't read plots until its own migrations run.
+        # Notices, Lore and the other packages keep their old schema.
+        call_command("migrate", "evennia_plots", interactive=False, verbosity=0)
     elif phase == "notices-only":
         call_command("migrate", "evennia_notices", interactive=False, verbosity=0)
     state_path = game / "topic-upgrade-state.json"
@@ -502,7 +506,7 @@ def worker(game, phase):
             DeliveryReceipt.objects.order_by("pk").values_list("pk", flat=True)
         )
         state_path.write_text(json.dumps(state))
-        print(f"Native writers and projection survived {phase}")
+        print(f"Native writers and projection survived {phase} with Plots migrated")
         return
     if phase in {"old-notices", "old-plots", "managed-restored"}:
         from evennia_notices.models import DeliveryReceipt

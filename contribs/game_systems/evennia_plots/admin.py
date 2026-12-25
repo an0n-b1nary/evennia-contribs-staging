@@ -7,6 +7,7 @@ from django.db import router
 from evennia_links.topic_writers import TopicWriterAdmin
 from evennia_plots.follows import reconcile, reconcile_mutes
 from evennia_plots.models import (
+    ArcCurrencyPeriod,
     PlotArc,
     PlotBoardLink,
     PlotBonusCredit,
@@ -23,6 +24,45 @@ from evennia_plots.models import (
     ThreadLink,
     with_plot_writer,
 )
+
+
+def _record_activity(obj, changed=None):
+    """Record activity on the plot an admin write moved, by the same rules as play.
+
+    Args:
+        obj: The saved row.
+        changed: Names of the changed fields, or None for a new row.
+    """
+    new = changed is None
+    changed = set(changed or ())
+    if isinstance(obj, PlotThread):
+        plot, moved = obj, "status" in changed and obj.status == PlotThread.Status.ACTIVE
+    elif isinstance(obj, StoryThread):
+        live = (StoryThread.Status.OPEN, StoryThread.Status.RESOLVED, StoryThread.Status.DROPPED)
+        plot, moved = obj.plot, new or ("status" in changed and obj.status in live)
+    elif isinstance(obj, PlotUpdate):
+        plot, moved = obj.thread, new or changed & {"content", "update_type", "thread"}
+    elif isinstance(obj, (ScenePlotLink, PlotCalendarLink, PlotBoardLink)):
+        plot, moved = obj.thread, new or changed & set(obj.link_fields)
+    else:
+        return
+    if moved and plot is not None:
+        plot.record_activity()
+
+
+class PlotActivityAdmin:
+    """Record plot activity for rows saved in a form or its inlines."""
+
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        _record_activity(obj, form.changed_data if change else None)
+
+    def save_formset(self, request, form, formset, change):
+        super().save_formset(request, form, formset, change)
+        for obj in formset.new_objects:
+            _record_activity(obj)
+        for obj, changed in formset.changed_objects:
+            _record_activity(obj, changed)
 
 
 class PlotOwnerInline(admin.TabularInline):
@@ -133,7 +173,7 @@ class PlotWriterAdmin(admin.ModelAdmin):
 
 
 @admin.register(PlotThread)
-class PlotThreadAdmin(TopicWriterAdmin, PlotWriterAdmin):
+class PlotThreadAdmin(PlotActivityAdmin, TopicWriterAdmin, PlotWriterAdmin):
     list_display = [  # noqa: RUF012
         "plot_number",
         "name",
@@ -147,7 +187,13 @@ class PlotThreadAdmin(TopicWriterAdmin, PlotWriterAdmin):
     ]
     list_filter = ["status", "privacy", "thread_policy", "bonus_xp_awarded"]  # noqa: RUF012
     search_fields = ["name", "creator_name"]  # noqa: RUF012
-    readonly_fields = ["plot_number", "created_at", "concluded_at", "archived_at"]  # noqa: RUF012
+    readonly_fields = [  # noqa: RUF012
+        "plot_number",
+        "created_at",
+        "last_activity_at",
+        "concluded_at",
+        "archived_at",
+    ]
     filter_horizontal = ["tags", "invited_characters"]  # noqa: RUF012
     inlines = [  # noqa: RUF012
         PlotOwnerInline,
@@ -173,6 +219,23 @@ class PlotArcAdmin(admin.ModelAdmin):
     ordering = ["-created_at"]  # noqa: RUF012
 
 
+@admin.register(ArcCurrencyPeriod)
+class ArcCurrencyPeriodAdmin(admin.ModelAdmin):
+    """A record of which arc was current when. Written by PlotArc, never by hand."""
+
+    list_display = ["arc", "arc_type", "started_at", "ended_at"]  # noqa: RUF012
+    list_filter = ["arc_type"]  # noqa: RUF012
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
 @admin.register(PlotParticipant)
 class PlotParticipantAdmin(admin.ModelAdmin):
     list_display = ["character_name", "thread", "is_active", "joined_at"]  # noqa: RUF012
@@ -182,7 +245,7 @@ class PlotParticipantAdmin(admin.ModelAdmin):
 
 
 @admin.register(PlotUpdate)
-class PlotUpdateAdmin(admin.ModelAdmin):
+class PlotUpdateAdmin(PlotActivityAdmin, admin.ModelAdmin):
     list_display = ["block_number", "update_type", "author_name", "thread", "arc", "created_at"]  # noqa: RUF012
     list_filter = ["update_type"]  # noqa: RUF012
     search_fields = ["author_name", "content"]  # noqa: RUF012
@@ -204,20 +267,20 @@ class ThreadLinkAdmin(admin.ModelAdmin):
 
 
 @admin.register(ScenePlotLink)
-class ScenePlotLinkAdmin(TopicWriterAdmin, admin.ModelAdmin):
+class ScenePlotLinkAdmin(PlotActivityAdmin, TopicWriterAdmin, admin.ModelAdmin):
     list_display = ["scene_id", "thread", "created_by_name", "created_at"]  # noqa: RUF012
     readonly_fields = ["created_at"]  # noqa: RUF012
 
 
 @admin.register(PlotCalendarLink)
-class PlotCalendarLinkAdmin(admin.ModelAdmin):
+class PlotCalendarLinkAdmin(PlotActivityAdmin, admin.ModelAdmin):
     list_display = ["thread", "event_id", "advance_notice_met", "created_at"]  # noqa: RUF012
     list_filter = ["advance_notice_met"]  # noqa: RUF012
     readonly_fields = ["created_at"]  # noqa: RUF012
 
 
 @admin.register(PlotBoardLink)
-class PlotBoardLinkAdmin(TopicWriterAdmin, admin.ModelAdmin):
+class PlotBoardLinkAdmin(PlotActivityAdmin, TopicWriterAdmin, admin.ModelAdmin):
     list_display = ["thread", "post_id", "is_ic_post", "created_by_name", "created_at"]  # noqa: RUF012
     list_filter = ["is_ic_post"]  # noqa: RUF012
     readonly_fields = ["created_at"]  # noqa: RUF012
@@ -239,7 +302,7 @@ class StoryThreadInterestInline(admin.TabularInline):
 
 
 @admin.register(StoryThread)
-class StoryThreadAdmin(PlotWriterAdmin):
+class StoryThreadAdmin(PlotActivityAdmin, PlotWriterAdmin):
     """Threads. Staff may read sealed answers here, as in game and on the web."""
 
     list_display = ["__str__", "plot", "status", "is_held", "created_by_name", "updated_at"]  # noqa: RUF012
