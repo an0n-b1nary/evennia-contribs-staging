@@ -29,7 +29,8 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - With blending on, the live map draws terrain as one layer beneath the cells, and each
   cell is a transparent outline that keeps the border, hover, tooltip, live-scene border
   and click. A host that overrides `plane_live_map.html` needs its new
-  `data-blend-shapes` attribute to get blended edges.
+  `data-blend-shapes` attribute to get blended edges. A host that themes
+  `--evennia-maps-portal-fill` should use an opaque colour, or terrain shows through.
 
 ## [0.15.0] - 2026-12-12
 

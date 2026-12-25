@@ -26,7 +26,7 @@ stay put; allowed moves apply together in one transaction.
 | Component | Purpose |
 |---|---|
 | `MapPlane`, `RoomTile` | Core models |
-| `direction`, `terrain`, `placement`, `layout` | Geometry: canonical direction vocabulary and exit tags, terrain resolution, the single tile-write path, and a read-only BFS reflow engine |
+| `direction`, `terrain`, `blending`, `placement`, `layout` | Geometry: canonical direction vocabulary and exit tags, terrain resolution, blended terrain edges, the single tile-write path, and a read-only BFS reflow engine |
 | `CmdMap` | `+map` command (view for all players; place/move/unplace/pin/unpin/reflow/exits/check for staff) |
 | Exit-creation listener | Auto-places a newly-dug exit's destination when its source room is already mapped |
 | `MapsRoomMixin` | Optional Room mixin providing `terrain_tags`/`set_terrain()`/`has_terrain()`, keeping a placed tile's terrain snapshot in sync, and listing `MapsExitMixin` exits with their tags in compass order |
@@ -768,7 +768,7 @@ script rather than CSS, so the script reads `tile`, `edge`, `hover`, `active`,
 | `--evennia-maps-active` | `#ffce54` | the edge of a cell with a scene running, portal cells included |
 | `--evennia-maps-now` | `#00e5ff` | the Active now glow around a cell; keep its hue apart from `--evennia-maps-active` so a live scene's border still shows inside the glow (the Hangouts pin is a near-cyan too, but a lettered circle in the corner) |
 | `--evennia-maps-portal` | `#b39ddb` | a portal cell's edge and arrow |
-| `--evennia-maps-portal-fill` | `#2b2536` | a portal cell's fill (script only) |
+| `--evennia-maps-portal-fill` | `#2b2536` | a portal cell's fill (script only); use an opaque colour |
 | `--evennia-maps-swatch-edge` | `rgba(255, 255, 255, 0.35)` | legend swatch borders |
 | `--evennia-maps-badge-bg` | `#2d2d2d` | tooltip badges |
 | `--evennia-maps-panel-bg` | `rgba(27, 27, 27, 0.9)` | the terrain and activity key panels |

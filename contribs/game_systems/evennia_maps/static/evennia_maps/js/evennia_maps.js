@@ -1091,6 +1091,8 @@
           { id: id, width: TILE_PX, height: TILE_PX, patternUnits: "userSpaceOnUse" },
           defs
         );
+        // What shows through a see-through sprite, as on a sprite cell.
+        svgNode("rect", { width: TILE_PX, height: TILE_PX, fill: palette.tile }, pattern);
         svgNode(
           "image",
           {
@@ -1108,7 +1110,8 @@
 
     var tileByRank = {};
     var pointsByKey = {};
-    var crispByTerrain = {};
+    // No prototype: a terrain may be named "constructor".
+    var crispByTerrain = Object.create(null);
     var portalCells = [];
     tiles.forEach(function (tile) {
       var blend = tile.blend;
@@ -1118,6 +1121,10 @@
       }
       if (isPortal(tile)) {
         portalCells.push(tile);
+      } else if (!blend) {
+        // The setting changed between two pages of the feed. This cell draws
+        // its own terrain.
+        return;
       } else if (blend.rank === null) {
         (crispByTerrain[tile.terrain] = crispByTerrain[tile.terrain] || []).push(tile);
       } else {
@@ -1289,6 +1296,10 @@
         // route to every room.
         cell.on("add", function () {
           cell.getElement().setAttribute("tabindex", "-1");
+          // A mouse press still focuses the path, and Leaflet opens a tooltip
+          // on focus: it would jump to the cell's middle, and come back when
+          // the window regains focus. Hover alone opens it, as on a sprite.
+          L.DomEvent.off(cell.getElement(), "focus blur");
         });
       }
       cellLayers.forEach(function (layer) {
