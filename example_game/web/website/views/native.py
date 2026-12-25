@@ -13,6 +13,7 @@ from evennia.web.website.views.characters import (
 )
 from evennia.web.website.views.help import HelpDetailView, HelpListView
 
+from evennia_links.web_paging import PagedListMixin
 from web.website.permissions import is_staff_user
 
 
@@ -148,10 +149,11 @@ class _SandboxHelpMixin:
         return context
 
 
-class SandboxHelpListView(_SandboxHelpMixin, HelpListView):
+class SandboxHelpListView(_SandboxHelpMixin, PagedListMixin, HelpListView):
     """Native help index with a search field and audience-aware categories."""
 
     search_enabled = True
+    page_noun = "topics"
     template_name = "website/help_list.html"
 
 
@@ -165,11 +167,12 @@ class SandboxHelpDetailView(_SandboxHelpMixin, HelpDetailView):
         return obj
 
 
-class SandboxChannelListView(ChannelMixin, ListView):
+class SandboxChannelListView(PagedListMixin, ChannelMixin, ListView):
     """Native channel list without the internal channel or duplicate sidebar."""
 
     page_title = "Channels"
     paginate_by = 100
+    page_noun = "channels"
     template_name = "website/channel_list.html"
 
     def get_queryset(self):
@@ -184,10 +187,11 @@ class SandboxChannelListView(ChannelMixin, ListView):
         return context
 
 
-class SandboxCharacterListView(CharacterListView):
+class SandboxCharacterListView(PagedListMixin, CharacterListView):
     """Native public character list using the game's open-canvas template."""
 
     template_name = "website/character_list.html"
+    page_noun = "characters"
 
     def get_queryset(self):
         from evennia_links.guests import is_guest
@@ -212,10 +216,11 @@ class SandboxCharacterListView(CharacterListView):
         return context
 
 
-class SandboxCharacterManageView(CharacterManageView):
+class SandboxCharacterManageView(PagedListMixin, CharacterManageView):
     """Native account character-management list with explicit pagination."""
 
     template_name = "website/character_manage_list.html"
+    page_noun = "characters"
 
 
 class SandboxCharacterDetailView(CharacterDetailView):

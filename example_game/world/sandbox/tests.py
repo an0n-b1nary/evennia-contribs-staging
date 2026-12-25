@@ -2337,6 +2337,44 @@ class TestPhaseOneWebUi(SeededSandboxMixin, EvenniaTest):
                 html = self._render(view_class, reverse(route_name), user=self.account)
                 self.assertIn(expected_text, html)
 
+    def test_native_lists_page_and_keep_the_query(self):
+        from django.urls import reverse
+        from evennia.utils.create import create_channel, create_object
+        from web.website.views.native import (
+            SandboxChannelListView,
+            SandboxCharacterListView,
+            SandboxCharacterManageView,
+            SandboxHelpListView,
+        )
+
+        for number in range(3):
+            create_channel(f"Paged {number}", locks="listen:all()")
+            char = create_object(Character, key=f"Paged {number}")
+            self.account.characters.add(char)
+        topics = {f"rule {n}": self.HelpTopic(f"rule {n}", "General", "a & b") for n in range(3)}
+        for route, view, noun in (
+            ("channels", SandboxChannelListView, "channels"),
+            ("characters", SandboxCharacterListView, "characters"),
+            ("character-manage", SandboxCharacterManageView, "characters"),
+            ("help", SandboxHelpListView, "topics"),
+        ):
+            with (
+                self.subTest(route=route),
+                mock.patch.object(view, "paginate_by", 2),
+                mock.patch(
+                    "evennia.web.website.views.help.collect_topics",
+                    return_value=(topics, {}, {}),
+                ),
+            ):
+                html = self._render(view, f"{reverse(route)}?q=a+%26+b", user=self.account)
+                self.assertIn('href="?q=a+%26+b&page=2"', html)
+                self.assertRegex(html, rf"Page 1 of \d+ · \d+ {noun}")
+                html = self._render(view, f"{reverse(route)}?q=a+%26+b&page=99", user=self.account)
+                self.assertRegex(html, rf"Page (\d+) of \1 · \d+ {noun}")
+                if route == "help":
+                    self.assertIn("Page 2 of 2 · 3 topics", html)
+                    self.assertIn("rule 2", html)
+
     def test_help_search_aliases_comms_and_hides_restricted_categories(self):
         from django.http import Http404
         from django.urls import reverse
