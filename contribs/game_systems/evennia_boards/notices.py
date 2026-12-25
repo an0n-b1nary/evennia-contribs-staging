@@ -57,6 +57,11 @@ def _account_lock(account_id, using=None):
 
 
 def _subscriptions(account_id, using=None):
+    """The account's subscriptions, leaving out archived boards."""
+    return _all_subscriptions(account_id, using).filter(board__is_archived=False)
+
+
+def _all_subscriptions(account_id, using=None):
     return (
         Subscription.objects.using(using)
         .filter(account_id=account_id)
@@ -581,12 +586,17 @@ def _prepare_locked(account, *, board_id=None, fresh_post=None, nowait=False):
     pending = list(
         StandaloneNoticeClaim.objects.using(using).filter(account=account, status=Status.PENDING)
     )
-    subscriptions = _subscriptions(account.pk, using)
+    subscriptions = _all_subscriptions(account.pk, using).select_related("board")
     if board_id is not None:
         subscriptions = subscriptions.filter(board_id=board_id)
+    # One read, so a board archived meanwhile is either routed or held.
+    subscriptions = list(subscriptions)
+    held = {str(row.pk) for row in subscriptions if row.board.is_archived}
     handled = set()
     unresolved_keys = set()
-    for subscription in subscriptions.iterator(chunk_size=BATCH):
+    for subscription in subscriptions:
+        if subscription.board.is_archived:
+            continue
         current = _scope(subscription, ceiling=fresh_post, inbox=True)
         key = str(subscription.pk)
         older = [claim.ranges[key] for claim in pending if key in claim.ranges]
@@ -619,7 +629,8 @@ def _prepare_locked(account, *, board_id=None, fresh_post=None, nowait=False):
         handled.add(key)
 
     # A live post can cover its own board's pending scopes. A full preparation
-    # also seals scopes whose subscription generation has since disappeared.
+    # also seals scopes whose subscription generation has since disappeared, but
+    # keeps those of archived boards for a restore.
     for claim in pending:
         remaining = {
             key: scope
@@ -627,7 +638,9 @@ def _prepare_locked(account, *, board_id=None, fresh_post=None, nowait=False):
             if key not in handled or key in unresolved_keys
         }
         if board_id is None:
-            remaining = {key: scope for key, scope in remaining.items() if key in unresolved_keys}
+            remaining = {
+                key: scope for key, scope in remaining.items() if key in unresolved_keys | held
+            }
         if not remaining:
             _set_status(claim, Status.TRANSFERRED)
         elif len(remaining) != len(claim.ranges):
@@ -747,11 +760,12 @@ def _any_session(sessions, account):
     return False
 
 
-def _legacy_activity(account, ranges, *, recipients_locked=False):
+def _legacy_activity(account, ranges, *, subscriptions=None, recipients_locked=False):
     from evennia_boards.presentation import PolicyContext
 
     policy = PolicyContext(account)
-    subscriptions = _subscriptions(account.pk).filter(pk__in=ranges).select_related("board")
+    if subscriptions is None:
+        subscriptions = _subscriptions(account.pk).filter(pk__in=ranges).select_related("board")
     activity = []
     for subscription in subscriptions:
         count = _legacy_count(
@@ -839,9 +853,29 @@ def _standalone_delivery(claim_id, account_id, session):
 
         recipients_locked = _lock_notice_recipients(account)
         claim = StandaloneNoticeClaim.objects.get(pk=claim_id, account=account)
-        activity = _legacy_activity(account, claim.ranges, recipients_locked=recipients_locked)
+        # One read, so a board archived meanwhile is either announced or held.
+        subscriptions = list(
+            _all_subscriptions(account.pk).filter(pk__in=claim.ranges).select_related("board")
+        )
+        activity = _legacy_activity(
+            account,
+            claim.ranges,
+            subscriptions=[row for row in subscriptions if not row.board.is_archived],
+            recipients_locked=recipients_locked,
+        )
         if activity:
+            _hold_archived(claim, subscriptions)
             return account, activity, _legacy_text(activity)
+
+
+def _hold_archived(claim, subscriptions):
+    """Move archived boards' ranges to a claim of their own, to announce after a restore."""
+    archived = {str(row.pk) for row in subscriptions if row.board.is_archived}
+    held = {key: scope for key, scope in claim.ranges.items() if key in archived}
+    if held:
+        StandaloneNoticeClaim.objects.create(account=claim.account, ranges=held)
+        claim.ranges = {key: scope for key, scope in claim.ranges.items() if key not in held}
+        claim.save(update_fields=["ranges", "updated_at"])
 
 
 def _attempt_standalone(claim_id, account_id, sessions):
@@ -899,7 +933,8 @@ def _finish_standalone(claim_id, account_id, state):
             return
         _set_status(claim, state)
         if state != Status.PENDING:
-            _subscriptions(account_id).filter(pk__in=claim.ranges).update(
+            # Every board announced, even one archived since.
+            _all_subscriptions(account_id).filter(pk__in=claim.ranges).update(
                 last_notified_at=timezone.now()
             )
 

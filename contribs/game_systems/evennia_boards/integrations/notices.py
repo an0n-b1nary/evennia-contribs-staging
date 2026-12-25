@@ -109,6 +109,11 @@ class BoardNoticeSource:
             .values_list("pk", "board_id", "post_number", "author_id")
         }
 
+        archived_boards = set(
+            Board.all_objects.using(context.account._state.db)
+            .filter(pk__in=_ids(events, "board"), is_archived=True)
+            .values_list("pk", flat=True)
+        )
         own = own_character_ids(context.account)
         outcomes = {}
         for event in events:
@@ -170,7 +175,12 @@ class BoardNoticeSource:
                         persist_hidden=False,
                     )
                 )
-            outcomes[event.event_id] = Evaluation("visible" if valid else "invalid")
+            if valid and payload["board"] in archived_boards:
+                # Hidden, not invalid: maintenance would delete an invalid alert,
+                # and this one comes back when the board is restored.
+                outcomes[event.event_id] = Evaluation("defer", reason="context")
+            else:
+                outcomes[event.event_id] = Evaluation("visible" if valid else "invalid")
         return outcomes
 
     def render(self, events, context):
@@ -182,7 +192,7 @@ class BoardNoticeSource:
             return RenderedNotice("New activity on your subscribed boards.", (_board_action(),))
         board_id = next(iter(board_ids))
         name = (
-            Board.objects.using(context.account._state.db)
+            Board.all_objects.using(context.account._state.db)
             .values_list("name", flat=True)
             .filter(pk=board_id)
             .first()

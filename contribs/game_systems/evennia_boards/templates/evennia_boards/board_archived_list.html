@@ -1,0 +1,48 @@
+{% extends "website/base.html" %}
+
+{% block header_ext %}
+  {{ block.super }}
+  {% include "evennia_boards/_styles.html" %}
+{% endblock %}
+
+{% block titleblock %}{{ page_title }}{% endblock %}
+
+{% block content %}
+<nav aria-label="Breadcrumb" class="evennia-boards-breadcrumb">
+  <ol class="breadcrumb bg-transparent px-0">
+    <li class="breadcrumb-item"><a href="{% url 'evennia_boards:board-list' %}">Bulletin Boards</a></li>
+    <li class="breadcrumb-item active" aria-current="page">Archived boards</li>
+  </ol>
+</nav>
+
+<h1 class="evennia-boards-heading">Archived boards</h1>
+
+{% if boards %}
+<div class="evennia-boards-table-scroll" role="region" aria-label="Archived boards" tabindex="0">
+<table role="table" class="evennia-boards-table-stack table table-striped">
+  <thead role="rowgroup">
+    <tr role="row">
+      <th role="columnheader" scope="col">Board</th>
+      <th role="columnheader" scope="col">Archived</th>
+      <th role="columnheader" scope="col">By</th>
+      <th role="columnheader" scope="col">Restore</th>
+    </tr>
+  </thead>
+  <tbody role="rowgroup">
+    {% for board in boards %}
+    <tr role="row">
+      <td role="cell"><span class="evennia-boards-cell-label" aria-hidden="true">Board</span><a href="{% url 'evennia_boards:board-detail' board.pk %}">{{ board.name }}</a></td>
+      <td role="cell"><span class="evennia-boards-cell-label" aria-hidden="true">Archived</span>{{ board.archived_at|date:"Y-m-d"|default:"Not recorded" }}</td>
+      <td role="cell"><span class="evennia-boards-cell-label" aria-hidden="true">By</span>{{ board.archived_by_name|default:"Unattributed" }}</td>
+      <td role="cell"><span class="evennia-boards-cell-label" aria-hidden="true">Restore</span><form method="post" action="{% url 'evennia_boards:board-restore' board.pk %}" class="d-inline">
+        {% csrf_token %}<button type="submit" class="btn btn-sm btn-outline-warning" aria-label="Restore {{ board.name }}">Restore</button>
+      </form></td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="text-muted">No archived boards. Archive one from its page, or with <code>+bb/archive &lt;board&gt;</code> in game.</p>
+{% endif %}
+{% endblock %}

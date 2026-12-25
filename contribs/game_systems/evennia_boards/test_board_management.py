@@ -413,7 +413,9 @@ class TestTypeChange(BoardFixture, EvenniaTest):
             self.assertIn("If this game awards XP for IC posts", str(self.preview()))
 
 
-class TestBoardCommands(BoardFixture, EvenniaCommandTest):
+class CommandFixture(BoardFixture):
+    """Run ``+bb`` and follow what a preview says to type."""
+
     def bb(self, args, expected=None, caller=None):
         return self.call(CmdBoard(), args, expected, caller=caller or self.char1)
 
@@ -426,8 +428,10 @@ class TestBoardCommands(BoardFixture, EvenniaCommandTest):
 
     def confirm_line(self, output):
         """The ``+bb`` arguments a preview says to repeat."""
-        return re.search(r"To confirm: \+bb(/type \S+)", output).group(1)
+        return re.search(r"To confirm: \+bb(/\w+ .+)", output).group(1)
 
+
+class TestBoardCommands(CommandFixture, EvenniaCommandTest):
     def test_staff_create_and_edit_a_board(self):
         self.bb("/create News=What's new", "Created News as board 1. It's an OOC board")
         self.bb("/create Rumours=", "Created Rumours as board 2.")
@@ -593,19 +597,8 @@ class TestBoardCommands(BoardFixture, EvenniaCommandTest):
                 self.assertFalse(self.char1.attributes.has("boards_editor_context"))
 
 
-@override_settings(ROOT_URLCONF=__name__)
-class TestBoardManagePages(BoardFixture, EvenniaTest):
-    """The website's New board and Edit board, used by staff with no character."""
-
-    def setUp(self):
-        super().setUp()
-        self.char1.delete()
-        self.new_url = reverse("evennia_boards:board-create")
-        self.player = self.account2
-        self.player.permissions.clear()
-
-    def edit_url(self, board):
-        return reverse("evennia_boards:board-edit", args=[board.pk])
+class PageFixture(BoardFixture):
+    """Open pages through the URLconf and send their forms as a browser would."""
 
     def visit(self, path, user=None, data=None):
         """Request a page through the URLconf and render it."""
@@ -631,6 +624,21 @@ class TestBoardManagePages(BoardFixture, EvenniaTest):
 
     def submit(self, path, html=None, user=None, **changes):
         return self.visit(path, user, self.fill(html or self.page(path), **changes))
+
+
+@override_settings(ROOT_URLCONF=__name__)
+class TestBoardManagePages(PageFixture, EvenniaTest):
+    """The website's New board and Edit board, used by staff with no character."""
+
+    def setUp(self):
+        super().setUp()
+        self.char1.delete()
+        self.new_url = reverse("evennia_boards:board-create")
+        self.player = self.account2
+        self.player.permissions.clear()
+
+    def edit_url(self, board):
+        return reverse("evennia_boards:board-edit", args=[board.pk])
 
     def test_actions_show_only_for_staff_with_and_without_boards(self):
         list_url = reverse("evennia_boards:board-list")

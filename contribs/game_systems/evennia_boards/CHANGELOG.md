@@ -9,8 +9,36 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-25
+
+- Staff can archive a board with `+bb/archive <board>`, which asks for a
+  confirmation token, or with Archive board on its web page. It leaves `+bb`,
+  the website's board list, the numbering, unread counts, login messages, Inbox
+  alerts, `+following` and the API's lists. Nobody can post, reply or edit there,
+  staff included.
+- `+bb/restore` lists the archived boards and `+bb/restore <board>` brings one
+  back, last in the list. The website has a staff list, Archived boards
+  (`evennia_boards:board-archived`, `board-archive` and `board-restore`).
+- Links to an archived board and its posts still open, marked archived, as do
+  `+bb <name>` and `+bb <name>/<post>`. Its posts, subscriptions and read state
+  are kept, and posts that were unread are unread again after a restore.
+- An archived board's name stays taken. Posts already on an archived IC board
+  still earn XP.
+- Deleting a board, and its posts with it, is still done in the Django admin. An
+  archived board opens read-only there.
+- Migration `0008_board_archive` adds the archive columns. Existing boards stay
+  in use.
+- For integrators: `Board.objects` now leaves out archived boards. Use
+  `Board.all_objects` for every board. New `archive_board` and `restore_board`
+  in `evennia_boards.services`, and `Post.edit`. `Post.create_post`,
+  `Post.edit` and new subscriptions raise `BoardArchived`, a
+  `PermissionDenied`, on an archived board. The API has new fields `is_archived`
+  on boards and `board_is_archived` on posts.
+- With `evennia-notices`, use 0.1.8 or later. Earlier versions lose a topic alert
+  that was still waiting when its board was archived.
 - Fix (#422): `+bb` matches accented names in any case on SQLite, so `+bb élan`
   finds "Élan".
+- Fix: `+bb/archive <board>/<post>` works without a character.
 
 ## [0.7.0] - 2026-12-24
 

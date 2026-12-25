@@ -16,7 +16,8 @@ Write operations (+bb/post, /reply, /edit) are guarded to require a
 puppeted Character. Bare reads (+bb, +bb <board>, +bb <board>/<post>),
 +bb/new, +bb/catchup and subscriptions work from Account-level sessions too,
 and share one account-wide read state with the website. So do the staff
-switches that create and change boards, which go through evennia_boards.services.
+switches that create, change, archive and restore boards, which go through
+evennia_boards.services.
 """
 
 from django.conf import settings
@@ -69,6 +70,9 @@ def _whole_number(text):
 def _lookup_board(arg):
     """Resolve a board by 1-indexed position or case-insensitive name.
 
+    A name also finds an archived board, unless a board in use matches. A
+    number never does.
+
     Returns:
         (Board, None) on success.
         (None, error_str) on failure.
@@ -77,19 +81,33 @@ def _lookup_board(arg):
     from evennia_boards.services import boards_named
 
     arg = arg.strip()
-    boards = list(Board.objects.all())
     position = _whole_number(arg)
     if position is not None:
         idx = position - 1
+        boards = list(Board.objects.all())
         if 0 <= idx < len(boards):
             return boards[idx], None
         return None, f"No board at position {arg}. Use |w+bb|n to list boards."
-    matches = boards_named(arg, boards)
-    if not matches:
-        return None, f"No board named '{arg}'. Use |w+bb|n to list boards."
+    named = boards_named(arg, Board.all_objects.all())
+    matches = [board for board in named if not board.is_archived]
     if len(matches) > 1:
         return None, f"Multiple boards match '{arg}'. Use the board's number instead."
+    matches = matches or named
+    if len(matches) > 1:
+        return None, _many_archived(arg)
+    if not matches:
+        return None, f"No board named '{arg}'. Use |w+bb|n to list boards."
     return matches[0], None
+
+
+def _many_archived(arg):
+    return f"Multiple archived boards match '{arg}'. Use the website's archived boards list."
+
+
+def _archived_text(caller, board):
+    """Say a board is archived, and tell staff how to bring it back."""
+    text = f"{board.name} is archived."
+    return f"{text} Use |w+bb/restore {board.name}|n first." if is_staff(caller) else text
 
 
 def _lookup_post(board, arg):
@@ -157,14 +175,32 @@ def _refuse_closed(caller, board, buffer):
     """
     if not _closed_to(caller, board):
         return False
-    text = buffer.replace("|", "||")  # show markup as typed, so it can be pasted back
     caller.msg(
-        f"{board.name} is read-only. Only staff can post on it. Your text was not posted:\n{text}"
+        f"{board.name} is read-only. Only staff can post on it. "
+        f"Your text was not posted:\n{_as_typed(buffer)}"
     )
     return True
 
 
+def _as_typed(buffer):
+    """Show markup as typed, so the text can be pasted back."""
+    return buffer.replace("|", "||")
+
+
 def _bb_save(caller, buffer):
+    """Save the EvEditor buffer, or send the text back if the board is archived."""
+    from evennia_boards.models import BoardArchived
+
+    try:
+        return _save_buffer(caller, buffer)
+    except BoardArchived as refusal:
+        caller.msg(
+            f"{refusal.board.name} is archived. Your text was not saved:\n{_as_typed(buffer)}"
+        )
+        return False
+
+
+def _save_buffer(caller, buffer):
     """Save the EvEditor buffer according to the current context mode."""
     from evennia_links.communication import denial
 
@@ -188,7 +224,7 @@ def _bb_save(caller, buffer):
         from evennia_boards.models import Board, Post
 
         try:
-            board = Board.objects.get(pk=ctx["board_pk"])
+            board = Board.all_objects.get(pk=ctx["board_pk"])
         except Board.DoesNotExist:
             caller.msg("|rError: the board no longer exists.|n")
             return False
@@ -203,7 +239,7 @@ def _bb_save(caller, buffer):
         from evennia_boards.presentation import PolicyContext
 
         try:
-            board = Board.objects.get(pk=ctx["board_pk"])
+            board = Board.all_objects.get(pk=ctx["board_pk"])
             parent = Post.all_objects.get(pk=ctx["parent_post_pk"])
         except (Board.DoesNotExist, Post.DoesNotExist):
             caller.msg("|rError: the board or parent post no longer exists.|n")
@@ -228,20 +264,17 @@ def _bb_save(caller, buffer):
         return True
 
     elif mode == "edit":
-        from evennia_boards.models import Post, PostVersion
+        from evennia_boards.models import Post
 
         try:
             post = Post.all_objects.get(pk=ctx["post_pk"])
         except Post.DoesNotExist:
             caller.msg("|rError: the post no longer exists.|n")
             return False
-        old_content = post.content
-        if content == old_content.strip():
+        if content == post.content.strip():
             caller.msg("No changes to save.")
             return True
-        PostVersion.create_version(parent=post, content=old_content, editor=caller)
-        post.content = content
-        post.save(update_fields=["content", "updated_at"])
+        post.edit(caller, content)
         caller.msg("|gPost updated.|n")
         return True
 
@@ -284,6 +317,8 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
         +bb/type <board>=<ic or ooc>     - Change a board's type
         +bb/order <board>=<position>     - Move a board to that number in +bb
         +bb/readonly <board>=<on or off> - Choose whether only staff can post
+        +bb/archive <board>              - Hide a board and close it to posts
+        +bb/restore [<board>]            - List archived boards, or bring one back
 
     Boards can be referenced by number (1, 2, 3…) or by name.
     Post numbers are per-board (e.g. +bb General/1).
@@ -300,6 +335,9 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
 
     Changing a board's type also affects its posts from the past 7 days. If it
     has any, +bb/type shows how many and gives you a token to confirm with.
+
+    Archiving a board also asks you to confirm with a token. The board and its
+    posts leave the lists and notices, but still open by name and by link.
     """
 
     switch_options = (
@@ -317,6 +355,7 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
         "type",
         "order",
         "readonly",
+        "restore",
     )
 
     key = "+bb"
@@ -373,6 +412,7 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
             "type": self._type,
             "order": self._order,
             "readonly": self._readonly,
+            "restore": self._restore,
         }
         handler = dispatch.get(switch)
         if handler:
@@ -459,6 +499,12 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
         lines.append("Use |w+bb/new|n to read your next unread post on your subscribed boards.")
         caller.msg("\n".join(lines))
 
+    def _archived_tag(self, board):
+        """Mark an archived board beside its name."""
+        if not board.is_archived:
+            return ""
+        return " (archived)" if uses_screenreader(self.caller) else " |y[archived]|n"
+
     def _read_board(self, board):
         from evennia_boards.models import Post
         from evennia_boards.presentation import PolicyContext
@@ -473,10 +519,11 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
         projected = policy.project_many(rows)
         posts = [projected[row.pk] for row in rows if projected[row.pk] is not None]
         type_tag = " |c[IC]|n" if board.board_type == board.BoardType.IC else ""
+        archived_tag = self._archived_tag(board)
 
         if uses_screenreader(caller):
             sr_type = " (IC)" if board.board_type == board.BoardType.IC else ""
-            lines = [f"Board: {board.name}{sr_type}"]
+            lines = [f"Board: {board.name}{sr_type}{archived_tag}"]
             if board.description:
                 lines.append(f"  {board.description}")
             if not posts:
@@ -498,7 +545,7 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
             policy.commit_placeholders(post.pk for post in posts if post.is_placeholder)
             return
 
-        lines = [f"|wBoard: {board.name}|n{type_tag}"]
+        lines = [f"|wBoard: {board.name}|n{type_tag}{archived_tag}"]
         if board.description:
             lines.append(f"  {board.description}")
         lines.append("-" * 60)
@@ -561,7 +608,7 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
 
         lines = [
             f"|wPost #{root_view.post_number} — {root_view.title}|n",
-            f"  |wBoard:|n  {board.name}",
+            f"  |wBoard:|n  {board.name}{self._archived_tag(board)}",
             f"  |wDate:|n   {root_view.created_at.strftime('%Y-%m-%d %H:%M')} UTC",
         ]
         if not root_view.is_placeholder:
@@ -652,9 +699,8 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
         if account is None:
             return
         if self.args.strip():
-            board, err = _lookup_board(self.args)
-            if err:
-                caller.msg(err)
+            board = self._open_board(self.args)
+            if not board:
                 return
             catch_up(account, [board.pk])
             caller.msg(f"Marked {board.name} read.")
@@ -670,6 +716,15 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
         count = len(boards)
         caller.msg(f"Marked {count} subscribed board{'s' if count != 1 else ''} read.")
 
+    def _open_board(self, arg):
+        """Return the board to act on, or None after saying it's unknown or archived."""
+        board, err = _lookup_board(arg)
+        if board and board.is_archived:
+            board, err = None, _archived_text(self.caller, board)
+        if err:
+            self.caller.msg(err)
+        return board
+
     # -----------------------------------------------------------------------
     # Write operations (require Character puppet)
     # -----------------------------------------------------------------------
@@ -682,9 +737,8 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
         if not self.lhs or not self.rhs:
             caller.msg("Usage: |w+bb/post <board>=<title>|n")
             return
-        board, err = _lookup_board(self.lhs)
-        if err:
-            caller.msg(err)
+        board = self._open_board(self.lhs)
+        if not board:
             return
         if _closed_to(caller, board):
             caller.msg(f"|r{board.name} is read-only.|n Staff only.")
@@ -720,9 +774,8 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
             caller.msg("Usage: |w+bb/reply <board>/<post#>|n")
             return
         board_arg, post_arg = self.args.split("/", 1)
-        board, err = _lookup_board(board_arg.strip())
-        if err:
-            caller.msg(err)
+        board = self._open_board(board_arg)
+        if not board:
             return
         if _closed_to(caller, board):
             caller.msg(f"|r{board.name} is read-only.|n Staff only.")
@@ -763,9 +816,8 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
             caller.msg("Usage: |w+bb/edit <board>/<post#>|n")
             return
         board_arg, post_arg = self.args.split("/", 1)
-        board, err = _lookup_board(board_arg.strip())
-        if err:
-            caller.msg(err)
+        board = self._open_board(board_arg)
+        if not board:
             return
         post, err = _lookup_post(board, post_arg.strip())
         if err:
@@ -799,14 +851,17 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
         if not self.args:
             caller.msg("Usage: |w+bb/subscribe <board>|n")
             return
-        board, err = _lookup_board(self.args)
-        if err:
-            caller.msg(err)
+        board = self._open_board(self.args)
+        if not board:
             return
-        from evennia_boards.models import Subscription
+        from evennia_boards.models import BoardArchived, Subscription
 
         account = _resolve_account(caller)
-        _, created = Subscription.objects.get_or_create(account=account, board=board)
+        try:
+            _, created = Subscription.objects.get_or_create(account=account, board=board)
+        except BoardArchived:
+            caller.msg(_archived_text(caller, board))
+            return
         if created:
             caller.msg(f"|gSubscribed to {board.name}.|n Boards will alert you to new activity.")
         else:
@@ -837,11 +892,17 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
     def _archive(self):
         caller = self.caller
         if not is_staff(caller):
-            caller.msg("|rOnly staff can archive posts.|n")
+            caller.msg("|rOnly staff can archive posts or boards.|n")
             return
-        if not self.args or "/" not in self.args:
-            caller.msg("Usage: |w+bb/archive <board>/<post#>|n")
-            return
+        if not self.lhs:
+            caller.msg("Usage: |w+bb/archive <board>|n or |w+bb/archive <board>/<post#>|n")
+        elif "/" in self.lhs:
+            self._archive_post()
+        else:
+            self._archive_board()
+
+    def _archive_post(self):
+        caller = self.caller
         board_arg, post_arg = self.args.split("/", 1)
         board, err = _lookup_board(board_arg.strip())
         if err:
@@ -853,6 +914,88 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
             return
         post.archive(editor=caller)
         caller.msg(f"|yPost #{post.post_number} on {board.name} archived.|n")
+
+    def _archive_board(self):
+        """Preview archiving a board, or do it when the token confirms it."""
+        from evennia_boards.services import (
+            BoardError,
+            archive_board,
+            archive_text,
+            archive_token,
+            check_archive_token,
+        )
+
+        caller = self.caller
+        board, err = _lookup_board(self.lhs)
+        if err:
+            caller.msg(err)
+            return
+        account_id = getattr(_resolve_account(caller), "pk", None)
+        if self.rhs:
+            try:
+                # First, because a number may name another board by now.
+                check_archive_token(board, account_id, self.rhs)
+                archive_board(board, caller)
+            except BoardError as error:
+                caller.msg(str(error))
+                return
+            caller.msg(f"Archived {board.name}. Bring it back with |w+bb/restore {board.name}|n.")
+        elif board.is_archived:
+            caller.msg(f"{board.name} is already archived.")
+        else:
+            token = archive_token(board, account_id)
+            caller.msg(
+                f"{archive_text(board)}\n"
+                f"To archive one post instead: |w+bb/archive {board.name}/<post#>|n\n"
+                f"Nothing has changed yet. To confirm: |w+bb/archive {self.lhs}={token}|n\n"
+                "The token lasts 15 minutes."
+            )
+
+    def _restore(self):
+        """List archived boards, or restore the one named by everything typed.
+
+        A name from before the current checks may contain ``/`` or ``=`` or be
+        only digits, so the argument is never split or read as a number.
+        """
+        from evennia_boards.models import Board
+        from evennia_boards.services import BoardError, boards_named, restore_board
+
+        caller = self.caller
+        if not is_staff(caller):
+            caller.msg("|rOnly staff can manage boards.|n")
+            return
+        arg = self.args.strip()
+        archived = Board.all_objects.filter(is_archived=True).order_by("name")
+        if not arg:
+            if not archived:
+                caller.msg("No archived boards.")
+                return
+            lines = ["Archived boards:"]
+            lines += [
+                f"  {board.name}, archived {board.archived_at:%Y-%m-%d} by {board.archived_by_name}"
+                for board in archived
+            ]
+            lines.append("Bring one back with |w+bb/restore <board>|n.")
+            caller.msg("\n".join(lines))
+            return
+        matches = boards_named(arg, archived)
+        if len(matches) > 1:
+            caller.msg(_many_archived(arg))
+            return
+        if not matches:
+            in_use = boards_named(arg, Board.objects.all())
+            caller.msg(
+                f"{in_use[0].name} isn't archived."
+                if in_use
+                else f"No archived board named '{arg}'."
+            )
+            return
+        try:
+            board = restore_board(matches[0])
+        except BoardError as error:
+            caller.msg(str(error))
+            return
+        caller.msg(f"Restored {board.name} as board {board.order}.")
 
     def _can_manage(self, usage):
         """Return True if the caller may manage boards and gave a target and a value."""
@@ -866,12 +1009,7 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
 
     def _board_to_manage(self, usage):
         """Return the board named before the ``=``, or None after saying why not."""
-        if not self._can_manage(usage):
-            return None
-        board, err = _lookup_board(self.lhs)
-        if err:
-            self.caller.msg(err)
-        return board
+        return self._open_board(self.lhs) if self._can_manage(usage) else None
 
     def _update(self, board, field, value, **kwargs):
         """Save one value and return the BoardChange, or None after a refusal."""

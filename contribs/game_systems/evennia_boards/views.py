@@ -17,6 +17,9 @@ Authoring (login + active puppet required):
 Managing boards (staff, no character needed):
     /boards/new/                        BoardCreateView
     /boards/<pk>/edit/                  BoardEditView
+    /boards/<pk>/archive/               BoardArchiveView (GET confirms, POST archives)
+    /boards/<pk>/restore/               BoardRestoreView (POST only)
+    /boards/archived/                   BoardArchivedListView
 
 Read state follows ``+bb``: listing a board marks nothing read but the
 placeholders it shows, opening a post marks that post read, and Mark board
@@ -26,7 +29,8 @@ read does what ``+bb/catchup <board>`` does. Every write goes through
 Permission rules:
     - Read-only boards: non-staff cannot post or reply.
     - PostEditView: author or staff (BOARDS_STAFF_LOCK) may edit.
-    - BoardCreateView and BoardEditView: web staff only.
+    - Archived boards: nobody can post, reply or edit, staff included.
+    - The views for managing boards: web staff only.
     - Edit snapshots old content via PostVersion before mutating.
 
 Wire into your game's URLconf::
@@ -46,7 +50,7 @@ from evennia.objects.models import ObjectDB
 
 from evennia_boards.authoring import BoardsAuthoringMixin, BoardStaffMixin
 from evennia_boards.forms import BoardEditForm, BoardForm, PostEditForm, PostForm
-from evennia_boards.models import Board, Post, PostVersion
+from evennia_boards.models import Board, BoardArchived, Post
 from evennia_boards.permissions import get_character_id, is_staff_user
 from evennia_boards.presentation import (
     HIDDEN_PARENT_LABEL,
@@ -59,8 +63,11 @@ from evennia_boards.presentation import (
 from evennia_boards.services import (
     BoardError,
     TypeChangeUnconfirmed,
+    archive_board,
+    archive_text,
     board_position,
     create_board,
+    restore_board,
     update_board,
 )
 
@@ -150,7 +157,8 @@ class BoardDetailView(DetailView):
     Supports ``?show_replies=0`` to list top-level posts only. Listing marks
     nothing read except the placeholders it shows, and never moves the board
     mark. Unread badges, the unread count and the Mark board read button use
-    ``unread_on_board`` over the whole board.
+    ``unread_on_board`` over the whole board. An archived board opens by link,
+    with none of those and no way to post.
     """
 
     model = Board
@@ -183,7 +191,7 @@ class BoardDetailView(DetailView):
         projected = policy.project_many(rows)
         context["posts"] = [projected[row.pk] for row in rows if projected[row.pk] is not None]
         self._placeholder_ids = tuple(post.pk for post in context["posts"] if post.is_placeholder)
-        show_unread = self.request.user.is_authenticated
+        show_unread = self.request.user.is_authenticated and not board.is_archived
         # The count and the button cover the whole board, replies included.
         unread = (
             unread_on_board(policy, board.pk, will_show_ids=self._placeholder_ids)
@@ -199,7 +207,9 @@ class BoardDetailView(DetailView):
             can_mark_read=bool(unread),
             is_staff=is_staff,
             character_id=character_id,
-            can_post=bool(character_id) and (not board.is_read_only or is_staff),
+            can_post=bool(character_id)
+            and not board.is_archived
+            and (not board.is_read_only or is_staff),
             post_is_staff_action=board.is_read_only,
         )
         return context
@@ -239,7 +249,10 @@ class PostDetailView(TemplateView):
         post = thread.root
         character_id = get_character_id(self.request.user)
         can_edit = (
-            post is not None and bool(character_id) and (character_id == post.author_id or is_staff)
+            post is not None
+            and bool(character_id)
+            and not board.is_archived
+            and (character_id == post.author_id or is_staff)
         )
         context.update(
             board=board,
@@ -254,6 +267,7 @@ class PostDetailView(TemplateView):
             character_id=character_id,
             can_reply=bool(character_id)
             and post is not None
+            and not board.is_archived
             and (not board.is_read_only or is_staff),
             reply_is_staff_action=board.is_read_only,
             can_edit=can_edit,
@@ -262,7 +276,7 @@ class PostDetailView(TemplateView):
                 HIDDEN_PARENT_LABEL if post is None else f"Post #{post.post_number}: {post.title}"
             ),
         )
-        show_unread = self.request.user.is_authenticated
+        show_unread = self.request.user.is_authenticated and not board.is_archived
         rows = []
         if show_unread:
             will_show = (*thread.opened_ids, *thread.placeholder_ids)
@@ -302,6 +316,9 @@ class BoardMarkReadView(View):
         if not getattr(request.user, "is_authenticated", False):
             # The host's settings.LOGIN_URL, which returns here after login.
             return redirect_to_login(board_url)
+        if board.is_archived:
+            messages.error(request, "This board is archived.", fail_silently=True)
+            return HttpResponseRedirect(board_url)
         catch_up(request.user, [board.pk])
         messages.success(request, f"Marked {board.name} read.", fail_silently=True)
         return HttpResponseRedirect(board_url)
@@ -334,6 +351,8 @@ class BoardEditView(BoardStaffMixin, FormView):
 
     A type change that affects recent posts shows the form again with a
     warning and a confirmation token. Nothing is saved until that is sent.
+    An archived board has no form. A page left open since before gets the
+    service's refusal.
     """
 
     form_class = BoardEditForm
@@ -343,6 +362,11 @@ class BoardEditView(BoardStaffMixin, FormView):
         if not hasattr(self, "_board"):
             self._board = get_object_or_404(Board, pk=self.kwargs["pk"])
         return self._board
+
+    def get(self, request, *args, **kwargs):
+        if self._get_board().is_archived:
+            raise PermissionDenied("This board is archived. Restore it before changing it.")
+        return super().get(request, *args, **kwargs)
 
     def get_initial(self):
         board = self._get_board()
@@ -380,6 +404,74 @@ class BoardEditView(BoardStaffMixin, FormView):
         return HttpResponseRedirect(_board_url(change.board))
 
 
+class BoardArchiveView(BoardStaffMixin, TemplateView):
+    """Say what archiving a board does, then archive it on POST."""
+
+    template_name = "evennia_boards/board_archive.html"
+
+    def get(self, request, *args, **kwargs):
+        self.board = get_object_or_404(Board, pk=self.kwargs["pk"])
+        if self.board.is_archived:
+            messages.error(request, f"{self.board.name} is already archived.", fail_silently=True)
+            return HttpResponseRedirect(_board_url(self.board))
+        return super().get(request, *args, **kwargs)
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["board"] = self.board
+        context["archive_text"] = archive_text(self.board)
+        context["page_title"] = f"Archive {self.board.name}?"
+        context["cancel_url"] = _board_url(self.board)
+        return context
+
+    def post(self, request, pk):
+        board = get_object_or_404(Board, pk=pk)
+        try:
+            board = archive_board(board, request.user)
+        except BoardError as error:
+            messages.error(request, str(error), fail_silently=True)
+        else:
+            messages.success(request, f"Archived {board.name}.", fail_silently=True)
+        return HttpResponseRedirect(_board_url(board))
+
+
+class BoardRestoreView(BoardStaffMixin, View):
+    """Restore an archived board, last in ``+bb``. POST only."""
+
+    http_method_names = ("post",)
+
+    def handle_no_permission(self):
+        # Coming back here after login would be a GET, which this view refuses.
+        return redirect_to_login(reverse("evennia_boards:board-archived"), self.login_url)
+
+    def post(self, request, pk):
+        board = get_object_or_404(Board, pk=pk)
+        try:
+            board = restore_board(board)
+        except BoardError as error:
+            messages.error(request, str(error), fail_silently=True)
+        else:
+            messages.success(
+                request, f"Restored {board.name} as board {board.order}.", fail_silently=True
+            )
+        return HttpResponseRedirect(_board_url(board))
+
+
+class BoardArchivedListView(BoardStaffMixin, ListView):
+    """Archived boards, each with a Restore button."""
+
+    template_name = "evennia_boards/board_archived_list.html"
+    context_object_name = "boards"
+
+    def get_queryset(self):
+        return Board.all_objects.filter(is_archived=True).order_by("name")
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["page_title"] = "Archived boards"
+        return context
+
+
 class PostCreateView(BoardsAuthoringMixin, FormView):
     """Create a new top-level post on a board."""
 
@@ -395,6 +487,8 @@ class PostCreateView(BoardsAuthoringMixin, FormView):
         return self._get_board()
 
     def check_permission(self, character_id, target):
+        if target.is_archived:
+            raise BoardArchived(target)
         if target.is_read_only and not is_staff_user(self.request):
             raise PermissionDenied("This board is read-only.")
 
@@ -443,6 +537,8 @@ class PostReplyView(BoardsAuthoringMixin, FormView):
         return self._get_board()
 
     def check_permission(self, character_id, target):
+        if target.is_archived:
+            raise BoardArchived(target)
         if target.is_read_only and not is_staff_user(self.request):
             raise PermissionDenied("This board is read-only.")
 
@@ -517,6 +613,8 @@ class PostEditView(BoardsAuthoringMixin, FormView):
         return self._get_post()
 
     def check_permission(self, character_id, target):
+        if target.board.is_archived:
+            raise BoardArchived(target.board)
         if target.author_id != character_id and not is_staff_user(self.request):
             raise PermissionDenied("You can only edit your own posts.")
 
@@ -538,12 +636,6 @@ class PostEditView(BoardsAuthoringMixin, FormView):
         character_id = self.get_character()
         post = self._get_post()
         character = get_object_or_404(ObjectDB, pk=character_id)
-        # Re-fetch pre-edit content from DB for the version snapshot (ModelForm
-        # has already mutated the instance in-place during validation).
-        old_content = Post.all_objects.values_list("content", flat=True).get(pk=post.pk)
-        PostVersion.create_version(parent=post, content=old_content, editor=character)
-        post.title = form.cleaned_data["title"]
-        post.content = form.cleaned_data["content"]
-        post.save(update_fields=["title", "content", "updated_at"])
+        post.edit(character, form.cleaned_data["content"], title=form.cleaned_data["title"])
         messages.success(self.request, "Post updated.", fail_silently=True)
         return HttpResponseRedirect(_post_url(post))

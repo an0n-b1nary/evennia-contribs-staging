@@ -142,3 +142,9 @@ records system provenance on new authorless posts. A standalone delivery claim
 stores only its subscription generations, ranges and attempt state. A claim
 with no started writes can retry, including through quiet Inbox transfer. An
 uncertain socket outcome is fenced to avoid replay.
+
+## Archived boards (0.8.0)
+
+Migration `0008_board_archive` only adds the archive columns to `Board`, with
+every existing board in use. Restore archived boards before reversing it:
+without the columns they all come back into every list, some sharing a number.
