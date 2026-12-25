@@ -37,6 +37,7 @@ from django.urls import reverse
 from django.views.generic import DetailView, FormView, ListView, TemplateView, View
 from evennia.objects.models import ObjectDB
 
+from evennia_links.web_paging import SITE_PAGE_SIZE, PagedListMixin
 from evennia_lore import layers, queues
 from evennia_lore.authoring import AuthoringMixin
 from evennia_lore.forms import (
@@ -56,13 +57,14 @@ from evennia_lore.models import (
 from evennia_lore.permissions import get_character_id, is_staff_user
 
 
-class LoreListView(ListView):
+class LoreListView(PagedListMixin, ListView):
     """Paginated list of PUBLISHED lore entries with tag/theme/region/search filters."""
 
     model = LoreEntry
     template_name = "evennia_lore/lore_list.html"
     context_object_name = "entries"
-    paginate_by = 20
+    paginate_by = SITE_PAGE_SIZE
+    page_noun = "entries"
 
     def get_queryset(self):
         qs = (
@@ -125,13 +127,6 @@ class LoreListView(ListView):
         context["kind_filter"] = self.request.GET.get("kind", "")
         context["affirmation_filter"] = self.request.GET.get("affirmation", "")
         context["kind_choices"] = list(layers.kinds().items())
-        # Filters have to survive paging. The template used to try to build this
-        # inline with nested {% with %} blocks, which cannot work: a {% with %}
-        # assignment dies at its own {% endwith %}, so every page-2 link dropped
-        # the filter and showed page 2 of the unfiltered list instead.
-        page_params = self.request.GET.copy()
-        page_params.pop("page", None)
-        context["extra_params"] = page_params.urlencode()
         context["all_major_tags"] = LoreTag.objects.filter(is_major=True).order_by("name")
         context["is_staff"] = is_staff_user(self.request)
         character_id = get_character_id(self.request.user)
@@ -251,12 +246,13 @@ class LoreDetailView(DetailView):
         return context
 
 
-class LoreCompendiumView(LoginRequiredMixin, ListView):
+class LoreCompendiumView(LoginRequiredMixin, PagedListMixin, ListView):
     """The requesting character's acquired lore entries (/lore/mine/)."""
 
     template_name = "evennia_lore/lore_compendium.html"
     context_object_name = "acquisitions"
-    paginate_by = 20
+    paginate_by = SITE_PAGE_SIZE
+    page_noun = "entries"
     login_url = "/accounts/login/"
 
     def get_queryset(self):

@@ -32,6 +32,7 @@ from django.http import HttpResponse
 from django.template.loader import render_to_string
 from django.test import RequestFactory, override_settings
 from django.urls import include, path
+from evennia.server.inputfuncs import text as typed_text
 from evennia.utils.test_resources import EvenniaCommandTest, EvenniaTest
 from evennia.web.urls import urlpatterns as evennia_default_urlpatterns
 
@@ -583,6 +584,61 @@ class TestCmdLoreBrowse(EvenniaCommandTest):
         result = self.call(CmdLore(), "", caller=self.char1)
         self.assertIn("Visible Lore", result)
 
+    def browse(self):
+        """Open the list as char1, who is given the test session."""
+        if not self.session.puppet:
+            self.account.puppet_object(self.session, self.char1)
+        return self.call(CmdLore(), "", caller=self.char1)
+
+    def type(self, line):
+        """Send *line* the way a client does, so the pager's letters are parsed."""
+        with patch.object(self.char1, "msg") as msg:
+            typed_text(self.session, line)
+        shown = [call.kwargs.get("text") or call.args[0] for call in msg.call_args_list]
+        return "\n".join(text[0] if isinstance(text, tuple) else text for text in shown)
+
+    def test_browse_shows_ten_at_a_time(self):
+        for number in range(12):
+            _make_entry(f"Chapter {number:02}", author=self.char1)
+        # Drafts and entries awaiting approval stay out of the list and its count.
+        LoreEntry.objects.filter(title="Chapter 00").update(status=LoreEntry.Status.DRAFT)
+        first = self.browse()
+        self.assertIn("== Lore Compendium == (11 entries)", first)
+        self.assertIn("-----", first)
+        self.assertIn("Chapter 11", first)
+        self.assertIn("Chapter 02", first)
+        self.assertNotIn("Chapter 01", first)
+        self.assertIn("+lore/read #N", first)
+        self.assertNotIn("+lore <page#>", first)
+        last = self.type("n")
+        self.assertIn("Chapter 01", last)
+        self.assertNotIn("Chapter 02", last)
+        self.assertIn("Page 2 of 2.", last)
+        self.assertIsNone(self.char1.ndb._more)
+
+    def test_browse_for_a_screen_reader(self):
+        for number in range(11):
+            _make_entry(f"Chapter {number:02}", author=self.char1)
+        with patch("evennia_links.game_paging.uses_screenreader", return_value=True):
+            first = self.browse()
+        self.assertTrue(first.startswith("Lore Compendium: 11 entries"), first)
+        self.assertNotIn("---", first)
+        self.assertNotIn("==", first)
+        self.assertIn("Page 1 of 2. Type n for next", first)
+        last = self.type("n")
+        self.assertIn("Chapter 00", last)
+        self.assertNotIn("---", last)
+        self.assertTrue(last.endswith("Page 2 of 2."), last)
+
+    def test_an_argument_explains_how_to_browse_and_read(self):
+        _make_entry("Visible Lore", author=self.char1)
+        for args in (" 5", " Visible", " #1"):
+            with self.subTest(args=args):
+                result = self.call(CmdLore(), args, caller=self.char1)
+                for command in ("+lore to browse", "+lore/read <id>", "+lore/search <term>"):
+                    self.assertIn(command, result)
+                self.assertNotIn("Visible Lore", result)
+
 
 class TestCmdLoreSubmitAndRead(EvenniaCommandTest):
     def test_scene_link_resolves_public_number_but_stores_primary_key(self):
@@ -831,6 +887,35 @@ class TestLoreListRenders(LoreWebRenderTestCase):
         html = response.content.decode()
         self.assertIn('href="?search=Sunken&page=2"', html)
 
+    def test_second_page_keeps_every_filter(self):
+        tag = _make_tag("Deep & Dark")
+        for number in range(21):
+            entry = _make_entry(title=f"Chapter {number}", author=self.char1)
+            entry.tags.add(tag)
+            LoreEntry.objects.filter(pk=entry.pk).update(kind="rumor")
+        # Same tag, another kind: on the page only if the filter is lost.
+        _make_entry(title="Outsider", author=self.char1).tags.add(tag)
+        filters = "tag=Deep+%26+Dark&kind=rumor"
+        if apps.is_installed("evennia_regions"):
+            region = apps.get_model("evennia_regions", "Region").create_region(
+                name="North Vale", creator=None
+            )
+            for entry in LoreEntry.objects.filter(tags=tag):
+                LoreRegionLink.objects.create(entry=entry, region_id=region.pk)
+            filters += "&region=North+Vale"
+        html = self._render(LoreListView, path_=f"/lore/?{filters}")
+        link = filters.replace("&", "&amp;")
+        self.assertIn(f'href="?{link}&page=2"', html)
+        self.assertIn("Page 1 of 2 · 21 entries", html)
+        self.assertNotIn("Outsider", html)
+        for page in ("2", "99"):
+            with self.subTest(page=page):
+                html = self._render(LoreListView, path_=f"/lore/?{filters}&page={page}")
+                self.assertIn("Page 2 of 2 · 21 entries", html)
+                self.assertEqual(html.count("Chapter "), 1)
+                self.assertNotIn("Outsider", html)
+                self.assertIn(f'href="?{link}&page=1"', html)
+
     def test_staff_see_the_approval_queue_link(self):
         html = self._render(LoreListView, user=self.account, puppet=self.char1)
         self.assertIn('href="/lore/queue/"', html)
@@ -981,6 +1066,32 @@ class TestLoreCompendiumRenders(LoreWebRenderTestCase):
             LoreCompendiumView, path_="/lore/mine/", user=self.account2, puppet=self.char2
         )
         self.assertIn("acquired any lore yet", html)
+
+    def test_compendium_pages(self):
+        for number in range(21):
+            LoreAcquisition.objects.create(
+                entry=_make_entry(title=f"Chapter {number}", author=self.char1),
+                character=self.char2,
+                character_name=self.char2.key,
+                source=LoreAcquisition.Source.SHARED,
+            )
+
+        def page(query):
+            return self._render(
+                LoreCompendiumView,
+                path_=f"/lore/mine/{query}",
+                user=self.account2,
+                puppet=self.char2,
+            )
+
+        html = page("?ref=a+%26+b")
+        self.assertIn('href="?ref=a+%26+b&page=2"', html)
+        self.assertIn("Page 1 of 2 · 21 entries", html)
+        for query in ("?page=2", "?page=99"):
+            with self.subTest(query=query):
+                html = page(query)
+                self.assertIn("Page 2 of 2 · 21 entries", html)
+                self.assertEqual(html.count("Chapter "), 1)
 
 
 class TestLoreQueueRenders(LoreWebRenderTestCase):
