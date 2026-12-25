@@ -47,6 +47,8 @@ logger = logging.getLogger("evennia")
 PUBLIC = "public"
 AUTHENTICATED = "authenticated"
 STAFF = "staff"
+# Django's own is_staff flag, which opens the admin. Neither gate implies the other.
+DJANGO_STAFF = "django_staff"
 
 # (group label, ((item label, route name, gate), ...))
 NAV_GROUPS = (
@@ -102,6 +104,7 @@ ACCOUNT_LINKS = (
     ("My XP", "xp-summary", AUTHENTICATED),
     ("My Tickets", "job-list", AUTHENTICATED),
     ("My Lore", "lore-compendium", AUTHENTICATED),
+    ("Staff dashboard", "staff-dashboard", STAFF),
     ("Lore Queue", "lore-queue", STAFF),
     ("All Jobs", "job-all", STAFF),
     ("Plot Arcs", "evennia_plots:plot-arc-list", STAFF),
@@ -117,6 +120,8 @@ def _passes_gate(request, gate):
         return False
     if gate == STAFF:
         return is_staff_user(request)
+    if gate == DJANGO_STAFF:
+        return user.is_staff
     return True
 
 

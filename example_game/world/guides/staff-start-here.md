@@ -6,6 +6,8 @@ category: Staff
 summary: Where staff tools are, grouped by the job you're doing.
 order: 1
 ---
+The [staff dashboard](/staff/) shows what is waiting in these queues right now.
+
 These pages are for staff only. In this sandbox anyone can try the staff side with `+sandbox/builder on`, and switch back with `+sandbox/builder off`.
 
 Each system's staff tools are listed below by task, with a link to its staff page. `help <command>` in the game has the full usage for each command.
@@ -52,7 +54,7 @@ Each system's staff tools are listed below by task, with a link to its staff pag
 ## Economy and making
 
 - **Money:** `+economy` shows the money totals; `/run` pays weekly income, `/credit` and `/debit` adjust a purse, and `/audit` and `/flags` show what to review. `+shop/reconcile` opens a shop that was approved earlier. See [[economy-staff]].
-- **Resources:** `+resources/grant` hands out resources by hand, and `+resources/payoutapprove` approves plot payouts. See [[resources-staff]].
+- **Resources:** `+resources/grant` hands out resources by hand, `+resources/payouts` lists the plots with payouts awaiting approval, and `+resources/payoutapprove` approves them. See [[resources-staff]].
 - **Crafting:** `+crafting` seeds and archives the catalogue, and `+crafting/review` shows a crafted item's permanent record. The `+pattern` staff switches create and curate Patterns, and Pattern proposals arrive as request forms. See [[crafting-staff]].
 
 ## Writing and checking guide pages

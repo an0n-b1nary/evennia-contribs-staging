@@ -161,7 +161,10 @@ class TestGuidesInTheSandbox(EvenniaTest):
         self.assertNotContains(self.client.get("/guide/"), "/guide/staff-start-here/")
 
         self._reader(self.account, "Builder")
-        self.assertContains(self.client.get("/guide/staff-start-here/"), "Moderation and safety")
+        page = self.client.get("/guide/staff-start-here/")
+        self.assertContains(page, "Moderation and safety")
+        # Twice: the account menu, and the link at the top of the page.
+        self.assertContains(page, 'href="/staff/"', count=2)
         self.assertContains(self.client.get("/guide/writing-guides/"), "Staff pages")
         index = self.client.get("/guide/").content.decode()
         staff = index[index.index('id="guide-staff-heading"') :]
