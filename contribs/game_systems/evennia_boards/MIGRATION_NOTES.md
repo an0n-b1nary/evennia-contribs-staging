@@ -148,3 +148,5 @@ uncertain socket outcome is fenced to avoid replay.
 Migration `0008_board_archive` only adds the archive columns to `Board`, with
 every existing board in use. Restore archived boards before reversing it:
 without the columns they all come back into every list, some sharing a number.
+Reverse it before going back to an older release, which can't add boards while
+the columns are there.
