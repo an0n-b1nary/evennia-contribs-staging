@@ -194,6 +194,11 @@ class TestRecordXp(EvenniaTest):
         # Only one row
         self.assertEqual(XPLog.objects.filter(source_ref_id=200).count(), 1)
 
+    def test_award_for_an_id_without_an_object_has_a_blank_name(self):
+        log = record_xp(987654, 1, XPLog.SourceType.RP_SESSION, 201)
+        self.assertEqual(log.character_name, "")
+        self.assertEqual(CharacterXP.objects.get(character_id=987654).character_name, "")
+
     def test_manual_grant_always_creates(self):
         log1 = record_xp(
             character_id=42,
@@ -374,6 +379,30 @@ class TestBatchRegistry(EvenniaTest):
         run_weekly_batch(week="2026-W20")
         run_weekly_batch(week="2026-W20")
         self.assertEqual(XPLog.objects.filter(source_ref_id=9001).count(), 1)
+
+    def pay_char2(self):
+        """Pay char2 through the batch, whose awards carry no character name."""
+        award = Award(self.char2.pk, Decimal("2.0"), "rp_session", 9003, Decimal("1.0"), "test")
+        with (
+            override_settings(
+                XP_COLLECTORS=[("rp_session", _COLLECTOR_PATH)],
+                XP_ANTIGAMING_SWEEPS=[],
+                XP_POST_BATCH_HOOKS=[],
+            ),
+            patch(_COLLECTOR_PATH, return_value=[award]),
+        ):
+            self.assertEqual(run_weekly_batch(week="2026-W20").total_awards, 1)
+
+    def test_payout_saves_the_characters_name(self):
+        self.pay_char2()
+        self.assertEqual(XPLog.objects.get().character_name, "Char2")
+        self.assertEqual(CharacterXP.objects.get().character_name, "Char2")
+
+    def test_a_paid_character_keeps_their_name_after_deletion(self):
+        self.pay_char2()
+        character_id = self.char2.pk
+        self.char2.delete()
+        self.assertEqual(find_subject(character_id), XPSubject(character_id, "Char2", deleted=True))
 
 
 # ---------------------------------------------------------------------------

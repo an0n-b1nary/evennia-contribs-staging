@@ -51,7 +51,7 @@ def _resolve_character_name(character_id: int, fallback: str = "") -> str:
     try:
         import evennia
 
-        results = evennia.search_object(f"#{character_id}", global_search=True)
+        results = evennia.search_object(f"#{character_id}")
         if results:
             return results[0].key
     except Exception:
