@@ -1429,12 +1429,24 @@ def _create_scoped_topic_delivery(
     return provisional, receipt, claim
 
 
+def _board_archived(board_id, using):
+    """Return whether a board is archived. Boards before 0.8.0 can't archive one."""
+    from evennia_boards.models import Board
+
+    board = Board._base_manager.using(using).filter(pk=board_id).first()
+    return getattr(board, "is_archived", False)
+
+
 def _dispatch_fresh_board_subject(subject, using, outbox_ids):
     """Arbitrate one exact fresh Board cohort after its producer unit commits."""
     pending = TopicOutbox.objects.using(using)
     try:
         if _dispatch_board_subject(subject, using, fresh_ids=outbox_ids):
             return
+    except RetryRouting:
+        for outbox_id in sorted(set(outbox_ids)):
+            _record_outbox_attempt(pending, outbox_id)
+        return
     except Exception:
         logger.exception("Topics Board cohort dispatch failed for %s", subject)
         for outbox_id in sorted(set(outbox_ids)):
@@ -1509,6 +1521,9 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=(), _reconciled=False):
     post = Post.objects.using(using).filter(pk=post_id, created_at=anchor).first()
     if post is None:
         return False
+    # Held until the board is restored, before any account is locked.
+    if _board_archived(board_id, using):
+        raise RetryRouting
 
     subject_activity = BoardPostActivity.objects.using(using).filter(
         post_id=post_id, post_created_at=anchor
@@ -1750,6 +1765,10 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=(), _reconciled=False):
                     eligible.setdefault(account_id, []).append(
                         (character_id, outbox, path, visible[1], visible[0])
                     )
+
+        # Again, for an archive that committed since. Nothing is saved yet.
+        if _board_archived(board_id, using):
+            raise RetryRouting
 
         native_info = {}
         for outbox in outboxes.values():

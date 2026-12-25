@@ -2374,3 +2374,135 @@ class TopicRoutingTests(EvenniaCommandTestMixin, EvenniaTest):
 
         self.assertFalse(project(self.context, source="boards"))
         self.assertFalse(project(self.context, source="topics"))
+
+
+@override_settings(
+    LINKS_NOTICE_SOURCES={
+        **REGISTRY,
+        "boards": "evennia_boards.integrations.notices.BoardNoticeSource",
+    },
+    NOTICES_ENABLED=True,
+)
+class ArchivedBoardTopicTests(EvenniaTest):
+    """Topic alerts still to be sent when a linked post's board is archived."""
+
+    def setUp(self):
+        super().setUp()
+        for label in ("plots", "boards"):
+            if not apps.is_installed(f"evennia_{label}"):
+                self.skipTest(f"Requires {label}")
+        from evennia.utils.create import create_account, create_object
+
+        from evennia_boards.models import Board, Post
+        from evennia_plots.models import PlotTag, PlotThread
+
+        self.contexts = []
+        for number in range(3):
+            account = create_account(f"Topic reader {number}", None, "synthetic-archive-topic")
+            character = create_object(
+                "evennia.DefaultCharacter", key=f"Topic reader {number}", nohome=True
+            )
+            account.characters.add(character)
+            self.contexts.append(NoticeContext(account, character))
+        self.board = Board.objects.create(name="Linked board")
+        self.plot = PlotThread.create_thread("Linked plot", self.char2)
+        self.plot.activate()
+        tag = PlotTag.objects.create(name="Linked topic", is_major=True)
+        self.plot.tags.add(tag)
+        for context in self.contexts:
+            change_follow(context, make_topic("tag", tag.name).key)
+        self.post = Post.create_post(self.board, self.char2, "Linked post", "Body")
+
+    def link(self, post=None):
+        """Link a post to the plot. Its alerts wait, as no commit callback runs."""
+        from evennia_plots.models import PlotBoardLink
+
+        PlotBoardLink.create_link(self.plot, post or self.post, linked_by=self.char2)
+
+    def waiting(self):
+        return TopicOutbox.objects.filter(settled_at__isnull=True).count()
+
+    def alerts(self):
+        return [
+            [(item.notice.source, item.text) for item in project(context)]
+            for context in self.contexts
+        ]
+
+    def test_waiting_alerts_are_sent_once_after_a_restore(self):
+        self.link()
+        self.assertEqual(self.waiting(), 3)
+        self.board.archive()
+        for _ in range(2):
+            drain()
+            self.assertEqual(self.waiting(), 3)
+            self.assertEqual(self.alerts(), [[], [], []])
+        self.board.unarchive()
+        for _ in range(2):
+            drain()
+            self.assertEqual(self.waiting(), 0)
+            sent = self.alerts()
+            self.assertEqual([len(items) for items in sent], [1, 1, 1])
+            self.assertEqual({items[0][0] for items in sent}, {"topics"})
+
+    def test_waiting_alerts_lock_no_account_while_the_board_is_archived(self):
+        from evennia_notices import topics
+
+        self.link()
+        self.board.archive()
+        with patch.object(topics, "_lock_account", wraps=topics._lock_account) as lock:
+            drain()
+            lock.assert_not_called()
+            self.board.unarchive()
+            drain()
+            lock.assert_called()
+
+    def test_a_plot_follower_with_topics_off_also_waits(self):
+        from evennia_notices.models import DeliveryReceipt
+        from evennia_plots.follows import change_follow as follow_plot
+
+        context = self.contexts[0]
+        follow_plot(self.plot, context.character)
+        set_preference(context, "topics", "off")
+        receipts = DeliveryReceipt.objects.filter(recipient__character=context.character)
+        before = receipts.count()
+        self.link()
+        self.board.archive()
+        drain()
+        self.assertEqual((self.waiting(), receipts.count()), (3, before))
+        self.board.unarchive()
+        drain()
+        self.assertEqual((self.waiting(), receipts.count()), (0, before + 1))
+
+    def test_an_archive_during_a_dispatch_keeps_the_alerts(self):
+        from evennia_notices import topics
+
+        self.link()
+        visible_path = topics._visible_path
+
+        def archive_first(*args, **kwargs):
+            # The retry rolls this archive back, so each dispatch makes its own.
+            path = visible_path(*args, **kwargs)
+            self.board.refresh_from_db()
+            if not self.board.is_archived:
+                self.board.archive()
+            return path
+
+        with patch.object(topics, "_visible_path", side_effect=archive_first):
+            drain()
+        self.assertEqual(self.waiting(), 3)
+        self.assertFalse(TopicItemReceipt.objects.exists())
+        drain()
+        self.assertEqual([len(items) for items in self.alerts()], [1, 1, 1])
+
+    def test_an_archive_just_before_a_fresh_dispatch_waits_without_an_error(self):
+        with self.captureOnCommitCallbacks() as callbacks:
+            self.link()
+        self.board.archive()
+        with self.assertNoLogs("evennia", level="ERROR"):
+            for callback in callbacks:
+                callback()
+        self.assertEqual(self.waiting(), 3)
+        self.assertFalse(TopicOutbox.objects.filter(last_attempt__isnull=True).exists())
+        self.board.unarchive()
+        drain()
+        self.assertEqual([len(items) for items in self.alerts()], [1, 1, 1])
