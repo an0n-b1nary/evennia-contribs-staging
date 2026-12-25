@@ -1291,14 +1291,11 @@
       });
       addHover(cell, record);
       if (cellKind(tile) === "outline") {
-        // A tooltip makes an SVG path a Tab stop in Chromium, and a drag that
-        // starts on one leaves a focus ring. The room list is the keyboard
-        // route to every room.
+        // Leaflet's tooltip listens for focus, which makes an SVG path a Tab
+        // stop in Chromium and lets a mouse press take focus from the map, so
+        // the arrow keys stop. Hover alone opens the tooltip, as on a sprite.
+        // The room list is the keyboard route to every room.
         cell.on("add", function () {
-          cell.getElement().setAttribute("tabindex", "-1");
-          // A mouse press still focuses the path, and Leaflet opens a tooltip
-          // on focus: it would jump to the cell's middle, and come back when
-          // the window regains focus. Hover alone opens it, as on a sprite.
           L.DomEvent.off(cell.getElement(), "focus blur");
         });
       }
