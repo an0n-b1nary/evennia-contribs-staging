@@ -62,6 +62,17 @@ class TestWebCharacterSeam(EvenniaTest):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Ashbound Hymn")
 
+    @override_settings(ROOT_URLCONF=__name__)
+    def test_staff_find_and_open_a_characters_xp(self):
+        url = reverse("xp-character", args=[self.char2.pk])
+        self.assertEqual(url, f"/xp/character/{self.char2.pk}/")
+        self.client.force_login(self.account)
+        self.assertContains(self.client.get("/xp/", {"character": "char2"}), f'href="{url}"')
+        self.assertContains(self.client.get(url), f"XP — {self.char2.key} (#{self.char2.pk})")
+
+        self.client.force_login(self.account2)
+        self.assertEqual(self.client.get(url).status_code, 403)
+
 
 @override_settings(ROOT_URLCONF=__name__)
 class TestChosenWebCharacter(EvenniaTest):

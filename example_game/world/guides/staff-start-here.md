@@ -31,7 +31,7 @@ Each system's staff tools are listed below by task, with a link to its staff pag
 - **Scenes:** `+log/rollback` returns a log entry to an earlier version. See [[scenes-staff]].
 - **Calendar:** `+calendar/staff` turns lottery mode on or off for a staff event. See [[calendar-staff]].
 - **Boards:** boards are created in the Django admin; `+bb/archive` archives old posts. See [[boards-staff]].
-- **XP:** `+xp/grant` makes a one-off award. See [[xp-staff]].
+- **XP:** `+xp <character>` and `+xp/log <character>` show anyone's balance and history; `+xp/grant` makes a one-off award. See [[xp-staff]].
 
 ## World and places
 

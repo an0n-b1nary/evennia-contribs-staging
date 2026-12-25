@@ -1041,6 +1041,8 @@ class Suite:
             == 10
         )
         assert all(row["refunded_at"] for row in state["spends"] if row["character_id"] == bob)
+        self.command("staff", "+xp/log pt-bob=5", "refunded")
+        self.command("bob", "+xp pt-alice", "Only staff")
         self.command("staff", "+chargen/grant pt-bob/proficiency:performance=2", "Usage:")
         assert not self.state()["actors"]["bob"]["abilities"]
         self.command("staff", "+chargen/grant pt-bob=proficiency/performance", "at level 1")

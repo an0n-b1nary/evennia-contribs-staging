@@ -266,7 +266,7 @@ nine; `web/urls.py` mounts the two DRF routers:
 | `/boards/…` | `evennia_boards` | Board list, board pages, post pages, mark board read |
 | `/lore/…` | `evennia_lore` | Compendium, approval queue, version diffs |
 | `/jobs/…` | `evennia_jobs` | The queue you triage `+bug` and `+request` from |
-| `/xp/` | `evennia_xp` | XP summary |
+| `/xp/`, `/xp/character/<id>/` | `evennia_xp` | XP summary; staff view of one character |
 | `/api/v1/planes/…`, `/api/v1/regions/…` | maps, regions | Read-only DRF feeds; the live map pulls tiles from the first |
 
 **Namespacing differs per contrib, and the wrong choice breaks pages rather
