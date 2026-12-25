@@ -7,7 +7,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [Unreleased]
+## [0.7.0] - 2026-12-24
 
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.
 - **Added:** `+xp/log` and the XP page list spends beside awards, newest first, and mark refunded spends with the refund date.
