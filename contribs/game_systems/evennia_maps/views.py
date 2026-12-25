@@ -58,6 +58,7 @@ from django.urls import NoReverseMatch, reverse
 from django.views.generic import DetailView, ListView
 
 from evennia_links.visibility import request_viewer
+from evennia_links.web_paging import SITE_PAGE_SIZE, PagedListMixin
 from evennia_maps.blending import blend_order, blend_tiles, edge_shapes, svg_art
 from evennia_maps.models import MapPlane, RoomTile
 from evennia_maps.overlays import collect_overlays, overlay_url_templates
@@ -245,13 +246,14 @@ def build_svg_context(tiles, *, staff=False, tile_size=TILE_SIZE, padding=1):
     }
 
 
-class PlaneListView(ListView):
+class PlaneListView(PagedListMixin, ListView):
     """Paginated list of all non-archived map planes."""
 
     model = MapPlane
     template_name = "evennia_maps/plane_list.html"
     context_object_name = "planes"
-    paginate_by = 25
+    paginate_by = SITE_PAGE_SIZE
+    page_noun = "planes"
 
     def get_queryset(self):
         queryset = visible_planes(
