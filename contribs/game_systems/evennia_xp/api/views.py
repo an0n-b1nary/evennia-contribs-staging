@@ -21,7 +21,8 @@ class XPLogViewSet(ReadOnlyModelViewSet):
     """XP award log for the requesting character only.
 
     Returns only rows owned by the authenticated user's active character.
-    No staff browse surface — use Django admin for cross-character queries.
+    There is no staff access here: staff use ``+xp <character>`` in game, or the
+    staff page for one character (``xp-character``).
     """
 
     serializer_class = XPLogSerializer

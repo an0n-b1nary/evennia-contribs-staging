@@ -24,12 +24,18 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
 from unittest.mock import MagicMock, Mock, patch
+from urllib.parse import urlencode
 
 from django.conf import settings
-from django.db import close_old_connections, connections, transaction
+from django.contrib.auth.models import AnonymousUser
+from django.core.exceptions import PermissionDenied
+from django.db import close_old_connections, connection, connections, transaction
 from django.db.backends.sqlite3.base import DatabaseWrapper
+from django.http import Http404
 from django.test import RequestFactory, TestCase, TransactionTestCase, override_settings
-from django.urls import include, path
+from django.test.utils import CaptureQueriesContext
+from django.urls import include, path, reverse
+from evennia.objects.models import ObjectDB
 from evennia.objects.objects import DefaultCharacter
 from evennia.utils.create import create_object
 from evennia.utils.test_resources import EvenniaCommandTest, EvenniaTest
@@ -50,11 +56,12 @@ from evennia_xp.history import (
     find_subject,
     history_keys,
     load_entries,
+    search_characters,
 )
 from evennia_xp.models import CharacterXP, XPLog, XPSpend
 from evennia_xp.signals import xp_refunded, xp_spent
 from evennia_xp.spending import InsufficientXP, refund_xp, spend_xp
-from evennia_xp.views import XPSummaryView
+from evennia_xp.views import XPCharacterView, XPSummaryView
 
 # ---------------------------------------------------------------------------
 # Test URLconf (see the module docstring)
@@ -1437,6 +1444,226 @@ class TestXPSummaryRenders(EvenniaTest):
         self.assertNotIn(f"#{self.char1.pk}", html)
         self.assertNotIn("private-ref-key", html)
         self.assertNotIn(self.char2.key, html)
+
+
+class _WebFixture:
+    """account is staff on the web; account2 is a player whose character is char2."""
+
+    def setUp(self):
+        super().setUp()
+        self.factory = RequestFactory()
+        self.account2.characters.add(self.char2)
+
+    def respond(self, view_class, url, user, **kwargs):
+        request = self.factory.get(url)
+        request.user = user
+        request.session = import_module(settings.SESSION_ENGINE).SessionStore()
+        response = view_class.as_view()(request, **kwargs)
+        if hasattr(response, "render"):
+            response.render()
+        return response
+
+    def award(self, char, amount, **kwargs):
+        return record_xp(
+            char.pk, amount, XPLog.SourceType.MANUAL_GRANT, 0, character_name=char.key, **kwargs
+        )
+
+    def web_builder(self):
+        """Make account2 a Builder, who is staff only while the lock says so."""
+        self.account2.permissions.add("Builder")
+        return self.account2
+
+
+@override_settings(ROOT_URLCONF=__name__)
+class TestXPCharacterView(_WebFixture, EvenniaTest):
+    def open(self, character_id, user=None, query=""):
+        return self.respond(
+            XPCharacterView,
+            reverse("xp-character", args=[character_id]) + query,
+            user or self.account,
+            character_id=character_id,
+        )
+
+    def html(self, *args, **kwargs):
+        response = self.open(*args, **kwargs)
+        self.assertEqual(response.status_code, 200)
+        return response.content.decode()
+
+    def test_staff_see_the_whole_balance(self):
+        self.char2.key = "Rowan"
+        self.award(self.char2, 9, reason="A long scene.")
+        spend_xp(self.char2.pk, 2, ref_key="kept", reason="Expertise")
+        spend_xp(self.char2.pk, 4, ref_key="private-ref-key")
+        refund_xp(self.char2.pk, ref_key="private-ref-key", by=self.char1)
+        self.award(self.char1, 40)
+        html = self.html(self.char2.pk)
+        for text in (
+            f"XP — Rowan (#{self.char2.pk})</h1>",
+            "XP: Rowan",
+            "7.00 XP",
+            "A long scene.",
+            "+9.00",
+            "-2.00",
+            "Expertise",
+            "-4.00",
+            "Refunded",
+            "Lifetime Breakdown by Source",
+        ):
+            self.assertIn(text, html)
+        content = html[html.index("<h1") : html.index("<footer")]
+        self.assertNotIn("My XP", content)
+        self.assertNotIn("40.00", content)
+        self.assertNotIn("private-ref-key", content)
+        self.assertNotRegex(content.lower(), r"\byou")
+
+    def test_character_without_xp_has_an_empty_state(self):
+        html = self.html(self.char2.pk)
+        self.assertIn(f"(#{self.char2.pk})", html)
+        self.assertIn("No XP has been awarded yet.", html)
+
+    def test_unknown_ids_are_not_found(self):
+        for character_id in (0, 987654, self.room1.pk, 10**30):
+            with self.subTest(character_id=character_id), self.assertRaises(Http404):
+                self.open(character_id)
+
+    def test_deleted_character_with_history(self):
+        self.award(self.char2, 9)
+        character_id = self.char2.pk
+        self.char2.delete()
+        html = self.html(character_id)
+        self.assertIn(f"XP — Char2 (#{character_id}, deleted)", html)
+        self.assertIn("+9.00", html)
+
+    def test_second_page_of_a_mixed_history(self):
+        self.award(self.char2, 90, reason="The first award")
+        for number in range(50):
+            spend_xp(self.char2.pk, 1, ref_key=f"page-{number}")
+        self.assertNotIn("The first award", self.html(self.char2.pk))
+        self.assertIn("The first award", self.html(self.char2.pk, query="?page=2"))
+
+    @override_settings(LOGIN_URL="/sign-in/")
+    def test_anonymous_visitors_go_to_the_hosts_login_page(self):
+        response = self.open(self.char2.pk, user=AnonymousUser())
+        self.assertRedirects(
+            response,
+            f"/sign-in/?next=/xp/character/{self.char2.pk}/",
+            fetch_redirect_response=False,
+        )
+
+    def test_non_staff_get_403_before_any_lookup(self):
+        with patch("evennia_xp.views.find_subject", side_effect=AssertionError("looked up")):
+            for character_id in (self.char1.pk, self.char2.pk, 987654):
+                with self.subTest(character_id=character_id), self.assertRaises(PermissionDenied):
+                    self.open(character_id, user=self.account2)
+
+    @override_settings(XP_STAFF_LOCK="cmd:all()")
+    def test_the_in_game_lock_does_not_open_the_page(self):
+        with self.assertRaises(PermissionDenied):
+            self.open(self.char1.pk, user=self.account2)
+
+    def test_the_web_staff_lock_decides(self):
+        builder = self.web_builder()
+        self.assertEqual(self.open(self.char1.pk, user=builder).status_code, 200)
+        with (
+            override_settings(EVENNIA_WEB_STAFF_LOCK="cmd:false()"),
+            self.assertRaises(PermissionDenied),
+        ):
+            self.open(self.char1.pk, user=builder)
+
+
+class SearchTestCharacter(DefaultCharacter):
+    """A game's own character typeclass."""
+
+
+@override_settings(ROOT_URLCONF=__name__)
+class TestXPCharacterSearch(_WebFixture, EvenniaTest):
+    FORM = 'name="character"'
+
+    def html(self, query=None, user=None, **params):
+        if query is not None:
+            params["character"] = query
+        url = "/xp/" + (f"?{urlencode(params)}" if params else "")
+        return self.respond(XPSummaryView, url, user or self.account).content.decode()
+
+    def link(self, char):
+        return f'<a href="/xp/character/{char.pk}/">{char.key} (#{char.pk})</a>'
+
+    def test_partial_name_finds_only_characters(self):
+        rowan = create_object(SearchTestCharacter, key="Rowan Vale")
+        self.obj1.key = "Rowan's hat"
+        self.room1.key = "Rowan's room"
+        html = self.html("wAN")
+        self.assertIn(self.link(rowan), html)
+        self.assertNotIn("Rowan&#x27;s", html)
+
+    def test_an_object_whose_typeclass_is_gone_is_skipped(self):
+        rowan = create_object(DefaultCharacter, key="Rowan")
+        ObjectDB.objects.filter(pk=self.obj1.pk).update(
+            db_key="Rowan's relic", db_typeclass_path="gone.module.Thing"
+        )
+        self.assertEqual(search_characters("rowan"), ([(rowan.pk, "Rowan")], False))
+
+    def test_same_named_characters_are_told_apart(self):
+        twins = [create_object(DefaultCharacter, key="Twin") for _ in range(2)]
+        html = self.html("twin")
+        for twin in twins:
+            self.assertIn(self.link(twin), html)
+
+    def test_no_match_and_blank(self):
+        self.assertIn('No character\'s name contains "Nobody".', self.html("Nobody"))
+        for query in (None, "", "   "):
+            with self.subTest(query=query):
+                html = self.html(query)
+                self.assertIn(self.FORM, html)
+                self.assertNotIn("Matching characters", html)
+
+    def test_staff_without_a_character_can_search(self):
+        self.account.db._playable_characters = []
+        with patch("evennia_xp.views.get_character_id", return_value=None):
+            html = self.html("Char2")
+        self.assertIn("No playable character is linked", html)
+        self.assertIn(self.link(self.char2), html)
+
+    def test_non_staff_search_parameter_does_nothing(self):
+        # A Builder, so that only the web policy keeps them out.
+        with (
+            override_settings(EVENNIA_WEB_STAFF_LOCK="cmd:false()", XP_STAFF_LOCK="cmd:all()"),
+            patch("evennia_xp.views.search_characters", side_effect=AssertionError("searched")),
+        ):
+            html = self.html("Zebra", user=self.web_builder())
+        self.assertNotIn(self.FORM, html)
+        self.assertNotIn("Zebra", html)
+
+    def test_players_have_no_search(self):
+        html = self.html("Zebra", user=self.account2)
+        self.assertNotIn(self.FORM, html)
+        self.assertNotIn("Zebra", html)
+
+    def test_odd_queries(self):
+        for query in ("%", "_", "x" * 300, "\x00"):
+            with self.subTest(query=query):
+                self.assertNotIn(self.link(self.char2), self.html(query))
+        self.assertIn(self.link(self.char2), self.html("Cha\x00r2"))
+
+    def test_long_results_are_cut_without_extra_queries(self):
+        with CaptureQueriesContext(connection) as one:
+            search_characters("Char2")
+        for number in range(26):
+            create_object(DefaultCharacter, key=f"Crowd {number:02}")
+        with self.assertNumQueries(len(one)):
+            rows, more = search_characters("crowd")
+        self.assertEqual((len(rows), more), (25, True))
+        html = self.html("crowd")
+        self.assertIn("Showing the first 25 matches.", html)
+        self.assertNotIn("Crowd 25", html)
+
+    def test_paging_through_the_log_keeps_the_search(self):
+        self.account.characters.add(self.char1)
+        for _ in range(51):
+            self.award(self.char1, 1)
+        with patch("evennia_xp.views.get_character_id", return_value=self.char1.pk):
+            html = self.html("Char & 2")
+        self.assertIn("?character=Char+%26+2&page=2", html)
 
 
 def _award_for_summary(char, amount, source_type, ref_id, week="2026-W18"):

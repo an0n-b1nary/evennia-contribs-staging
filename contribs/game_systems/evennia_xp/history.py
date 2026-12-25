@@ -13,8 +13,11 @@ from decimal import Decimal
 from django.db.models import F, Sum, Value
 from evennia.objects.models import ObjectDB
 from evennia.objects.objects import DefaultCharacter
+from evennia.utils.utils import class_from_module
 
 from .models import CharacterXP, XPLog, XPSpend
+
+SEARCH_LIMIT = 25
 
 
 @dataclass(frozen=True)
@@ -139,3 +142,32 @@ def earned_by_source(character_id):
         (labels.get(row["source_type"], row["source_type"]), row["total"].quantize(Decimal("0.01")))
         for row in rows
     )
+
+
+def search_characters(query, limit=SEARCH_LIMIT):
+    """Find characters whose name contains *query*, ignoring case.
+
+    Returns:
+        tuple: up to *limit* ``(id, name)`` pairs, and whether there are more.
+    """
+    matches = ObjectDB.objects.filter(db_key__icontains=query)
+    # Resolve the stored typeclass paths rather than asking DefaultCharacter for
+    # its subclasses, which would miss any this process hasn't imported yet.
+    paths = [
+        path
+        for path in matches.order_by().values_list("db_typeclass_path", flat=True).distinct()
+        if _is_character_path(path)
+    ]
+    rows = list(
+        matches.filter(db_typeclass_path__in=paths)
+        .order_by("db_key", "pk")
+        .values_list("pk", "db_key")[: limit + 1]
+    )
+    return rows[:limit], len(rows) > limit
+
+
+def _is_character_path(path):
+    try:
+        return issubclass(class_from_module(path), DefaultCharacter)
+    except Exception:  # a typeclass that was removed or no longer imports
+        return False

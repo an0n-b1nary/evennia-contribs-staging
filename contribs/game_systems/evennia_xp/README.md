@@ -28,7 +28,8 @@ aggregation, scheduling, and the web/API surface.
   summary at first puppet through `XPSummaryCharacterMixin`.
 - **Projected XP** — `+xp` and (with evennia-rptracker) `+activity` show what
   the collectors would pay a character so far, before the batch runs.
-- **Web + API** (`[web]` extra) — `XPSummaryView` (self-only balance + log)
+- **Web + API** (`[web]` extra) — `XPSummaryView` (own balance + history),
+  `XPCharacterView` (the same for one character, staff only)
   and `XPLogViewSet` (DRF read-only self-only).
 - **`run_xp_batch`** management command for backfills and debugging.
 
@@ -298,7 +299,8 @@ urlpatterns += [
 ]
 ```
 
-- `GET /xp/` — `XPSummaryView` — balance card + by-source breakdown + paginated history of awards and spends. Requires login; the account's playable roster supplies the read-only character identity, with an explanatory empty state when none is linked.
+- `GET /xp/` — `XPSummaryView` — balance card + by-source breakdown + paginated history of awards and spends. Requires login; the account's playable roster supplies the read-only character identity, with an explanatory empty state when none is linked. Staff also get a search by character name.
+- `GET /xp/character/<id>/` — `XPCharacterView` — the same page for one character, by object id. Staff only (`evennia_links.is_staff_user`, set by `EVENNIA_WEB_STAFF_LOCK`). It still opens for a deleted character with XP history; any other unknown id is a 404.
 - `GET /api/v1/xp-log/` — `XPLogViewSet` — returns only the requesting character's rows.
 
 ---

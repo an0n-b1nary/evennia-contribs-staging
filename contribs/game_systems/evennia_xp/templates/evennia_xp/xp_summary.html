@@ -5,18 +5,56 @@
   {% include "evennia_xp/_styles.html" %}
 {% endblock %}
 
-{% block titleblock %}My XP{% endblock %}
+{% block titleblock %}{{ page_title }}{% endblock %}
 
 {% block breadcrumbs %}
 <nav aria-label="Breadcrumb" class="evennia-xp-breadcrumb container mt-2">
   <ol class="breadcrumb bg-transparent px-0">
+    {% if staff_view %}
+    <li class="breadcrumb-item"><a href="{% url 'xp-summary' %}">My XP</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{{ character_name }}</li>
+    {% else %}
     <li class="breadcrumb-item active" aria-current="page">My XP</li>
+    {% endif %}
   </ol>
 </nav>
 {% endblock %}
 
 {% block content %}
+{% if staff_view %}
+<h1 class="mb-3">XP — {{ character_name }} (#{{ character_id }}{% if character_deleted %}, deleted{% endif %})</h1>
+{% else %}
 <h1 class="mb-3">My XP{% if character_name %} — {{ character_name }}{% endif %}</h1>
+{% endif %}
+
+{# Staff search, shown even to staff who have no character of their own #}
+{% if is_staff %}
+<div class="card mb-4" role="group" aria-label="Staff actions">
+  <div class="card-body">
+    <p class="text-muted small mb-2">Staff</p>
+    <form method="get" role="search" aria-label="Find a character's XP">
+      <label for="id_character_search">Find a character's XP</label>
+      <div class="d-flex">
+        <input type="search" id="id_character_search" name="character" maxlength="255"
+               value="{{ search_query }}" class="form-control form-control-sm mr-2">
+        <button type="submit" class="btn btn-sm btn-secondary">Search</button>
+      </div>
+    </form>
+    {% if search_query %}
+    <ul class="list-unstyled mt-3 mb-0" aria-label="Matching characters">
+      {% for pk, name in search_results %}
+      <li><a href="{% url 'xp-character' pk %}">{{ name }} (#{{ pk }})</a></li>
+      {% empty %}
+      <li class="text-muted">No character's name contains "{{ search_query }}".</li>
+      {% endfor %}
+    </ul>
+    {% if search_more %}
+    <p class="text-muted small mt-2 mb-0">Showing the first {{ search_results|length }} matches. Type more of the name.</p>
+    {% endif %}
+    {% endif %}
+  </div>
+</div>
+{% endif %}
 
 {% if has_character %}
 {% if downtime_active %}

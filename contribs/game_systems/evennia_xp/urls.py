@@ -7,13 +7,14 @@ Include at a path of your choice::
     from django.urls import include, path
     urlpatterns += [path("xp/", include("evennia_xp.urls"))]
 
-URL names: xp-summary
+URL names: xp-summary, xp-character (staff only)
 """
 
 from django.urls import path
 
-from evennia_xp.views import XPSummaryView
+from evennia_xp.views import XPCharacterView, XPSummaryView
 
 urlpatterns = [
     path("", XPSummaryView.as_view(), name="xp-summary"),
+    path("character/<int:character_id>/", XPCharacterView.as_view(), name="xp-character"),
 ]
