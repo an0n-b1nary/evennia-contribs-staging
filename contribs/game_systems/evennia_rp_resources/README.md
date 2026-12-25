@@ -126,7 +126,8 @@ channels and direct players to `+resources`.
 - `+resources/catalog`: open trickle catalogue.
 - `+gather [resource or category]`, `+gather/clear`: persistent composition choice.
 - Staff: `+resources/run [dry]`, `/seed`, `/audit [character]`,
-  `/grant character=quantity resource [# note]`, `/spend character=quantity resource [# note]`.
+  `/grant character=quantity resource [# note]`, `/spend character=quantity resource [# note]`,
+  `/payouts` (plots awaiting payout approval).
 
 ```python
 from evennia_rp_resources.services import ResourceError, grant, spend
@@ -187,7 +188,8 @@ names until Plots 1.0.
 Owners or staff propose a per-participant budget:
 `+resources/payout #<plot number>=2 rare-crystal`. Inspect with
 `/payouts #<plot>`, remove a resource with `/payoutremove #<plot>=rare-crystal`.
-Only staff authorize it with `/payoutapprove #<plot>`. Editing a resource clears
+Staff find the plots awaiting approval with `+resources/payouts` alone, and only
+staff authorize a budget with `/payoutapprove #<plot>`. Editing a resource clears
 its approval. Conclusion refuses unapproved or archived budget resources.
 
 Conclusion freezes approved amounts and the active `PlotParticipant` roster,

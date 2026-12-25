@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 from importlib import metadata
 from importlib.util import find_spec
 from pathlib import Path
@@ -22,6 +23,9 @@ from ci_install_contribs import pip_install_command
 from ci_run_notices_upgrade import ROOT, install
 
 WEEK = "last_resource_summary_week"
+HEAD_VERSION = tomllib.loads(
+    (ROOT / "contribs/game_systems/evennia_rp_resources/pyproject.toml").read_text()
+)["project"]["version"]
 
 
 def accounting():
@@ -99,7 +103,7 @@ def verify(state, phase, registered):
     from evennia_rp_resources.models import PlotPayoutReceipt, ResourceNoticeReceipt
     from evennia_rp_resources.summary import notify_plot_summary, notify_resource_summary
 
-    assert metadata.version("evennia-rp-resources") == "0.3.1"
+    assert metadata.version("evennia-rp-resources") == HEAD_VERSION
     account = AccountDB.objects.get(pk=state["owner"])
     character = ObjectDB.objects.get(pk=state["character"])
     character.account = account
