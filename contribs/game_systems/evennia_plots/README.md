@@ -411,8 +411,9 @@ mult = resolve_xp_multiplier("rp_session", thread=thread)
   plot from its updates, threads and links. Active plots with nothing recorded, and
   no linked event, in the last 60 days are quiet from the start. Set
   `PLOTS_QUIET_AFTER_DAYS = None` to keep them listed.
-- **Staff's `+plot` now shows active plots only**, whatever the setting. Use
-  `+plot/list proposed`, `concluded`, `archived` or `quiet` for the rest.
+- **Staff's `+plot/list` with no status now shows active plots only**, as `+plot`
+  does, whatever the setting. Use `+plot/list proposed`, `concluded`, `archived` or
+  `quiet` for the rest.
 - If a downtime arc is current when you upgrade, its break is counted from the day
   the arc was created. Earlier downtime was never recorded.
 

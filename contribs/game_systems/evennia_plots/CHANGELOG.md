@@ -35,7 +35,7 @@ without them.
 
 ### Changed
 
-- Staff's `+plot` and `+plot/list` show active plots, as players' do. Use
+- Staff's `+plot/list` with no status shows active plots, as `+plot` does. Use
   `+plot/list proposed`, `concluded`, `archived` or `quiet` for the rest.
 - `status=active` in the API means active and not quiet.
 - Without evennia-jobs, `+plot/request-conclude` tells the caller to contact staff.
