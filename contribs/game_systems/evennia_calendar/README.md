@@ -13,7 +13,7 @@ Event calendar system for Evennia games. Provides in-game commands (`+calendar`,
 - **Web UI:** month grid, list view (with filters), detail, cluster, and all authoring views
 - **REST API:** `CalendarEventViewSet` with date/emphasis/staff-event filters
 - **Accessibility-aware commands:** optional `evennia-accessibility` integration for screenreader mode
-- **Shared web staff policy:** HTTP staff checks use `evennia-links>=0.8.15`; `CALENDAR_STAFF_LOCK` remains for in-game authoring.
+- **Shared web staff policy:** HTTP staff checks use `evennia-links>=0.8.22`; `CALENDAR_STAFF_LOCK` remains for in-game authoring.
 
 ## Requirements
 
@@ -21,7 +21,7 @@ Event calendar system for Evennia games. Provides in-game commands (`+calendar`,
 
 ```
 evennia>=6.0
-evennia-links>=0.8.15
+evennia-links>=0.8.22
 ```
 
 ### Web + API (`[web]` extra)
@@ -47,6 +47,7 @@ pip install "evennia-calendar[web]"   # + web UI and REST API
 INSTALLED_APPS = [
     ...
     "evennia_calendar",
+    "evennia_links",  # the web pages take their page links from it
 ]
 ```
 

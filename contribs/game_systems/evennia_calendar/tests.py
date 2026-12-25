@@ -1252,6 +1252,36 @@ class TestWebPagesRender(EvenniaTest):
         html = self._render(CalendarListView, path_="/calendar/list/?emphasis=combat")
         self.assertIn("No events found matching those filters.", html)
 
+    def test_list_view_second_page_keeps_every_filter(self):
+        tag = EventTag.objects.create(name="Fire & Ice")
+        wanted = {"is_staff_event": True, "emphasis": "combat", "cluster": self.cluster}
+        for number in range(21):
+            _make_event(self.char1, f"Duel {number}", hours=-24 - number, **wanted).tags.add(tag)
+        # Each of these misses one filter.
+        for title, hours, changes in (
+            ("Later", 24, {}),
+            ("Player run", -24, {"is_staff_event": False}),
+            ("Unclustered", -24, {"cluster": None}),
+            ("Peaceful", -24, {"emphasis": "social"}),
+        ):
+            _make_event(self.char1, f"Miss: {title}", hours, **wanted | changes).tags.add(tag)
+        _make_event(self.char1, "Miss: Untagged", -24, **wanted)
+        filters = "past=1&staff=1&clustered=1&emphasis=combat&tag=Fire+%26+Ice"
+        link = filters.replace("&", "&amp;")
+        html = self._render(CalendarListView, path_=f"/calendar/list/?{filters}")
+        self.assertIn(f'href="?{link}&page=2"', html)
+        self.assertIn("Page 1 of 2 · 21 events", html)
+        self.assertEqual(html.count("Duel "), 20)
+        for page in ("2", "99"):
+            with self.subTest(page=page):
+                html = self._render(
+                    CalendarListView, path_=f"/calendar/list/?{filters}&page={page}"
+                )
+                self.assertIn("Page 2 of 2 · 21 events", html)
+                self.assertEqual(html.count("Duel "), 1)
+                self.assertNotIn("Miss:", html)
+                self.assertIn(f'href="?{link}&page=1"', html)
+
     def test_event_detail_renders_description_and_rsvps(self):
         self.event.description = "A feast at the long tables."
         self.event.save()
