@@ -1420,10 +1420,15 @@ class QuietWebTests(WebMixin, EvenniaTest):
         for number in range(25):
             plot = make_plot(self.char1, f"More {number}", days=90)
             plot.tags.add(PlotTag.objects.get())
-        _, html = self.listed("?tag=bells+%26&quiet=1")
-        self.assertIn('href="?tag=bells+%26&amp;quiet=1&page=2"', html)
-        names, html = self.listed("?tag=bells+%26&quiet=1&page=2")
-        self.assertEqual(names, ["Sleeper"])
+        _, html = self.listed("?tag=bells+%26+whistles&quiet=1")
+        self.assertIn('href="?tag=bells+%26+whistles&amp;quiet=1&page=2"', html)
+        self.assertIn("Page 1 of 2 · 26 plots", html)
+        for page in ("2", "99"):
+            with self.subTest(page=page):
+                names, html = self.listed(f"?tag=bells+%26+whistles&quiet=1&page={page}")
+                self.assertEqual(names, ["Sleeper"])
+                self.assertIn("Page 2 of 2 · 26 plots", html)
+                self.assertIn('href="?tag=bells+%26+whistles&amp;quiet=1&page=1"', html)
         _, html = self.listed("?quiet=1")
         self.assertIn('href="?quiet=1&page=2"', html)
 

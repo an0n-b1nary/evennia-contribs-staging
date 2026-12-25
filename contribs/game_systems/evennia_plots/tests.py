@@ -1665,6 +1665,25 @@ class TestWebPagesRender(EvenniaTest):
         PlotArc.objects.all().delete()
         self.assertIn("No plot arcs found.", self._as_owner(PlotArcListView, path_="/plots/arcs/"))
 
+    def test_arc_list_second_page_keeps_both_filters(self):
+        for number in range(21):
+            arc = _make_arc(f"Lull {number}", creator=self.char1, arc_type="downtime")
+            PlotArc.objects.filter(pk=arc.pk).update(status="concluded")
+        # Each matches one filter only.
+        _make_arc("Current Rest", creator=self.char1, arc_type="downtime")
+        PlotArc.objects.filter(pk=self.arc.pk).update(status="concluded")
+        filters = "?status=concluded&arc_type=downtime"
+        html = self._as_owner(PlotArcListView, path_=f"/plots/arcs/{filters}")
+        self.assertIn('href="?status=concluded&amp;arc_type=downtime&page=2"', html)
+        self.assertIn("Page 1 of 2 · 21 arcs", html)
+        for page in ("2", "99"):
+            with self.subTest(page=page):
+                html = self._as_owner(PlotArcListView, path_=f"/plots/arcs/{filters}&page={page}")
+                self.assertIn("Page 2 of 2 · 21 arcs", html)
+                self.assertEqual(html.count("Lull "), 1)
+                self.assertNotIn("Current Rest", html)
+                self.assertNotIn("Winter Campaign", html)
+
     def test_arc_create_form_renders(self):
         html = self._as_owner(PlotArcCreateView, path_="/plots/arc/new/")
         self.assertIn("Create Plot Arc", html)
