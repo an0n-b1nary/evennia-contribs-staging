@@ -25,7 +25,7 @@
   </p>
   {% if board.description %}<p class="text-muted">{{ board.description }}</p>{% endif %}
   </div>
-  {% if can_post or can_mark_read %}
+  {% if can_post or can_mark_read or is_staff %}
   <div class="evennia-boards-page-header-actions">
   {% if can_post and not post_is_staff_action or can_mark_read %}
   <div class="evennia-boards-actions" role="group" aria-label="Player actions">
@@ -39,10 +39,13 @@
     {% endif %}
   </div>
   {% endif %}
-  {% if can_post and post_is_staff_action %}
+  {% if is_staff %}
   <div class="evennia-boards-actions" role="group" aria-label="Staff actions">
     <span class="text-muted small">Staff:</span>
+    {% if can_post and post_is_staff_action %}
     <a href="{% url 'evennia_boards:post-create' board.pk %}" class="btn btn-sm btn-outline-warning">New Post</a>
+    {% endif %}
+    <a href="{% url 'evennia_boards:board-edit' board.pk %}" class="btn btn-sm btn-outline-warning">Edit board</a>
   </div>
   {% endif %}
   </div>

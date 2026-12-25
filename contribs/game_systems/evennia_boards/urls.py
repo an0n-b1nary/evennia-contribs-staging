@@ -12,7 +12,9 @@ Include in your game's URLconf with an app_namespace::
 
 Generates:
     /boards/                                 evennia_boards:board-list
+    /boards/new/                             evennia_boards:board-create (staff)
     /boards/<pk>/                            evennia_boards:board-detail
+    /boards/<pk>/edit/                       evennia_boards:board-edit (staff)
     /boards/<pk>/mark-read/                  evennia_boards:board-mark-read (POST)
     /boards/<pk>/new/                        evennia_boards:post-create
     /boards/<pk>/posts/<post_id>/            evennia_boards:post-detail
@@ -23,7 +25,9 @@ Generates:
 from django.urls import path
 
 from evennia_boards.views import (
+    BoardCreateView,
     BoardDetailView,
+    BoardEditView,
     BoardListView,
     BoardMarkReadView,
     PostCreateView,
@@ -34,7 +38,9 @@ from evennia_boards.views import (
 
 urlpatterns = [
     path("boards/", BoardListView.as_view(), name="board-list"),
+    path("boards/new/", BoardCreateView.as_view(), name="board-create"),
     path("boards/<int:pk>/", BoardDetailView.as_view(), name="board-detail"),
+    path("boards/<int:pk>/edit/", BoardEditView.as_view(), name="board-edit"),
     path("boards/<int:pk>/mark-read/", BoardMarkReadView.as_view(), name="board-mark-read"),
     path("boards/<int:pk>/new/", PostCreateView.as_view(), name="post-create"),
     path(
