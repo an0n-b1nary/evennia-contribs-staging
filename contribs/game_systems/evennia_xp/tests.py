@@ -17,7 +17,7 @@ Run:
 import contextlib
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC
+from datetime import UTC, datetime
 from decimal import Decimal
 from importlib import import_module
 from pathlib import Path
@@ -41,6 +41,13 @@ from evennia_xp.batch import (
     _week_str_from_window_end,
     _window_end_from_week_str,
     run_weekly_batch,
+)
+from evennia_xp.history import (
+    XPSubject,
+    earned_by_source,
+    find_subject,
+    history_keys,
+    load_entries,
 )
 from evennia_xp.models import CharacterXP, XPLog, XPSpend
 from evennia_xp.signals import xp_refunded, xp_spent
@@ -404,6 +411,138 @@ class TestGatingSeam(EvenniaTest):
 
 
 # ---------------------------------------------------------------------------
+# History (history.py)
+# ---------------------------------------------------------------------------
+
+
+def _at(row, day):
+    """Move an award or spend to 2026-01-<day>; both dates are auto_now_add."""
+    field = "awarded_at" if isinstance(row, XPLog) else "created_at"
+    when = datetime(2026, 1, day, 12, tzinfo=UTC)
+    type(row).objects.filter(pk=row.pk).update(**{field: when})
+    return row
+
+
+class TestHistory(EvenniaCommandTest):
+    def award(self, amount=5, *, day=1, **kwargs):
+        return _at(
+            record_xp(
+                self.char1.pk,
+                Decimal(amount),
+                XPLog.SourceType.MANUAL_GRANT,
+                0,
+                character_name=self.char1.key,
+                **kwargs,
+            ),
+            day,
+        )
+
+    def spend(self, amount, ref_key, *, day=1, **kwargs):
+        return _at(spend_xp(self.char1.pk, amount, ref_key=ref_key, **kwargs), day)
+
+    def entries(self):
+        return load_entries(history_keys(self.char1.pk))
+
+    def test_history_merges_awards_and_spends_newest_first(self):
+        self.award(5, day=1)
+        self.spend(2, "first", day=2)
+        self.award(3, day=3)
+        self.spend(1, "second", day=4, category="stat_upgrade")
+        self.assertEqual(
+            [(entry.amount, entry.label) for entry in self.entries()],
+            [
+                ("-1.00", "Spent: Stat Upgrade"),
+                ("+3.00", "Manual Grant"),
+                ("-2.00", "Spent: Ability"),
+                ("+5.00", "Manual Grant"),
+            ],
+        )
+
+    def test_history_ties_have_one_order_across_pages(self):
+        awards = [self.award() for _ in range(3)]
+        spends = [self.spend(1, f"tie-{number}") for number in range(3)]
+        keys = history_keys(self.char1.pk)
+        walked = [key[1:] for start in range(0, 6, 2) for key in keys[start : start + 2]]
+        self.assertEqual(
+            walked,
+            [(1, row.pk) for row in reversed(spends)] + [(0, row.pk) for row in reversed(awards)],
+        )
+
+    def test_a_history_page_loads_only_its_own_rows(self):
+        for number in range(15):
+            self.award(day=number + 1)
+            self.spend(1, f"page-{number}", day=number + 1)
+        with self.assertNumQueries(3) as queries:
+            self.assertEqual(len(load_entries(history_keys(self.char1.pk)[:5])), 5)
+        # The keys come from one LIMITed query, not from reading either ledger.
+        self.assertIn("LIMIT 5", queries[0]["sql"])
+
+    def test_refunded_spend_stays_one_marked_entry(self):
+        self.award(5, day=1)
+        self.spend(2, "refunded", day=2)
+        self.award(1, day=3)
+        refund_xp(self.char1.pk, ref_key="refunded")
+        entries = self.entries()
+        self.assertEqual([entry.amount for entry in entries], ["+1.00", "-2.00", "+5.00"])
+        self.assertEqual(entries[1].at.day, 2)
+        self.assertEqual(entries[1].refunded_at, XPSpend.objects.get().refunded_at)
+
+    def test_log_marks_refunds_without_naming_the_reference_or_refunder(self):
+        from evennia_xp.commands import CmdXp
+
+        self.award(5, day=1)
+        self.spend(3, "private-ref-key", day=2, reason="Expertise")
+        refund_xp(self.char1.pk, ref_key="private-ref-key", by=self.char2)
+        XPSpend.objects.update(refunded_at=datetime(2026, 1, 9, 12, tzinfo=UTC))
+        visual = self.call(CmdXp(), "/log", None, caller=self.char1)
+        self.assertIn(
+            "2026-01-02  -3.00  Spent: Ability       Expertise (refunded 2026-01-09)", visual
+        )
+        self.assertIn("Showing your 2 most recent entries.", visual)
+        with patch("evennia_xp.commands.uses_screenreader", return_value=True):
+            plain = self.call(CmdXp(), "/log", None, caller=self.char1)
+        self.assertIn(
+            "2026-01-02 | -3.00 | Spent: Ability — Expertise | refunded 2026-01-09", plain
+        )
+        for output in (visual, plain):
+            self.assertNotIn("private-ref-key", output)
+            self.assertNotIn(self.char2.key, output)
+
+    def test_log_count_covers_awards_and_spends_together(self):
+        from evennia_xp.commands import CmdXp
+
+        for number in range(3):
+            self.award(day=number + 1)
+            self.spend(1, f"count-{number}", day=number + 1)
+        output = self.call(CmdXp(), "/log 4", None, caller=self.char1)
+        self.assertEqual((output.count("+5.00"), output.count("-1.00")), (2, 2))
+
+    def test_subject_uses_live_name_then_latest_saved_name(self):
+        character_id = self.char2.pk
+        for name in ("First Name", "Second Name"):
+            record_xp(character_id, 1, XPLog.SourceType.MANUAL_GRANT, 0, character_name=name)
+        self.char2.key = "Live Name"
+        self.assertEqual(find_subject(character_id), XPSubject(character_id, "Live Name"))
+        self.char2.delete()
+        self.assertEqual(
+            find_subject(character_id), XPSubject(character_id, "Second Name", deleted=True)
+        )
+
+    def test_subject_needs_a_character_or_xp(self):
+        self.assertEqual(find_subject(self.char2.pk).name, self.char2.key)
+        self.assertIsNone(find_subject(self.room1.pk))
+        self.assertIsNone(find_subject(987654))
+        XPSpend.objects.create(character_id=987654, amount=1, category="ability", ref_key="alone")
+        self.assertEqual(find_subject(987654), XPSubject(987654, "Character #987654", deleted=True))
+
+    def test_earned_by_source_leaves_out_spends(self):
+        self.award("0.10")
+        self.award("0.20")
+        self.spend("0.30", "all")
+        self.assertEqual(earned_by_source(self.char1.pk), [("Manual Grant", Decimal("0.30"))])
+
+
+# ---------------------------------------------------------------------------
 # Commands
 # ---------------------------------------------------------------------------
 
@@ -462,7 +601,7 @@ class TestCmdXpBalance(EvenniaCommandTest):
     def test_log_no_entries(self):
         from evennia_xp.commands import CmdXp
 
-        self.call(CmdXp(), "/log", "No XP awards found", caller=self.char1)
+        self.call(CmdXp(), "/log", "No XP awards or spends found", caller=self.char1)
 
     @override_settings(
         XP_COLLECTORS=[],
@@ -1085,7 +1224,7 @@ class TestXPSummaryRenders(EvenniaTest):
         self.assertIn("My XP", html)
         self.assertIn(self.char1.key, html)
         self.assertIn(f"{xp_row.current_balance} XP", html)
-        self.assertIn("Award History", html)
+        self.assertIn("XP History", html)
         self.assertIn("A long scene.", html)
         self.assertIn("Lifetime Breakdown by Source", html)
 
@@ -1113,11 +1252,32 @@ class TestXPSummaryRenders(EvenniaTest):
             source_type=XPLog.SourceType.RP_SESSION,
             source_ref_id=7002,
         )
+        spend_xp(self.char1.pk, 1, ref_key="sr-spend")
+        refund_xp(self.char1.pk, ref_key="sr-spend")
+        spend = XPSpend.objects.get()
         with patch("evennia_xp.views._accessibility_sr", return_value=True):
             html = self._render()
         # The linear-list branch replaces both tables with <ul aria-label=...>.
-        self.assertIn('aria-label="XP award log"', html)
-        self.assertNotIn('role="region" aria-label="XP award log"', html)
+        self.assertIn('<ul aria-label="XP history">', html)
+        self.assertNotIn('role="region" aria-label="XP history"', html)
+        for text in (
+            f"{spend.created_at:%Y-%m-%d}",
+            "+3.00 RP Session",
+            "-1.00 Spent: Ability",
+            f"Refunded {spend.refunded_at:%Y-%m-%d}",
+        ):
+            self.assertIn(text, html)
+
+    def test_player_sees_their_own_spends_without_database_ids(self):
+        _award_for_summary(self.char1, Decimal("5.00"), XPLog.SourceType.RP_SESSION, 7003)
+        spend_xp(self.char1.pk, 3, ref_key="private-ref-key", reason="Expertise")
+        refund_xp(self.char1.pk, ref_key="private-ref-key", by=self.char2)
+        html = self._render()
+        for text in ("-3.00", "Spent: Ability", "Expertise", "Refunded"):
+            self.assertIn(text, html)
+        self.assertNotIn(f"#{self.char1.pk}", html)
+        self.assertNotIn("private-ref-key", html)
+        self.assertNotIn(self.char2.key, html)
 
 
 def _award_for_summary(char, amount, source_type, ref_id, week="2026-W18"):

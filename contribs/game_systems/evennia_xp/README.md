@@ -297,7 +297,7 @@ urlpatterns += [
 ]
 ```
 
-- `GET /xp/` — `XPSummaryView` — balance card + by-source breakdown + paginated log. Requires login; the account's playable roster supplies the read-only character identity, with an explanatory empty state when none is linked.
+- `GET /xp/` — `XPSummaryView` — balance card + by-source breakdown + paginated history of awards and spends. Requires login; the account's playable roster supplies the read-only character identity, with an explanatory empty state when none is linked.
 - `GET /api/v1/xp-log/` — `XPLogViewSet` — returns only the requesting character's rows.
 
 ---

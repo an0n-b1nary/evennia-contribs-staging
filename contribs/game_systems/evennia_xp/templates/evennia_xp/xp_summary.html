@@ -79,23 +79,24 @@
 {% endif %}
 {% endif %}
 
-{# Award log #}
-<h2 class="h5 mt-4 mb-2">Award History</h2>
+{# Awards and spends, newest first #}
+<h2 class="h5 mt-4 mb-2">XP History</h2>
 {% if logs %}
 {% if screenreader_mode %}
-<ul aria-label="XP award log">
+<ul aria-label="XP history">
   {% for row in logs %}
   <li>
-    {{ row.awarded_at|date:"Y-m-d" }} —
-    +{{ row.amount }} {{ row.get_source_type_display }}
-    week {{ row.week }}
+    {{ row.at|date:"Y-m-d" }} —
+    {{ row.amount }} {{ row.label }}
+    {% if row.week %}week {{ row.week }}{% endif %}
     {% if row.reason %}({{ row.reason }}){% endif %}
-    {% if row.granted_by_name %}granted by {{ row.granted_by_name }}{% endif %}
+    {% if row.granted_by %}granted by {{ row.granted_by }}{% endif %}
+    {% if row.refunded_at %}<span class="badge badge-secondary">Refunded {{ row.refunded_at|date:"Y-m-d" }}</span>{% endif %}
   </li>
   {% endfor %}
 </ul>
 {% else %}
-<div class="evennia-xp-table-scroll" role="region" aria-label="XP award log" tabindex="0">
+<div class="evennia-xp-table-scroll" role="region" aria-label="XP history" tabindex="0">
 <table role="table" class="evennia-xp-table-stack table table-sm table-striped">
   <thead role="rowgroup">
     <tr role="row">
@@ -109,13 +110,14 @@
   <tbody role="rowgroup">
     {% for row in logs %}
     <tr role="row">
-      <td role="cell"><span class="evennia-xp-cell-label" aria-hidden="true">Date</span>{{ row.awarded_at|date:"Y-m-d" }}</td>
-      <td role="cell"><span class="evennia-xp-cell-label" aria-hidden="true">Source</span>{{ row.get_source_type_display }}</td>
-      <td role="cell" class="text-right"><span class="evennia-xp-cell-label" aria-hidden="true">Amount</span>+{{ row.amount }}</td>
-      <td role="cell"><span class="evennia-xp-cell-label" aria-hidden="true">Week</span>{{ row.week }}</td>
+      <td role="cell"><span class="evennia-xp-cell-label" aria-hidden="true">Date</span>{{ row.at|date:"Y-m-d" }}</td>
+      <td role="cell"><span class="evennia-xp-cell-label" aria-hidden="true">Source</span>{{ row.label }}</td>
+      <td role="cell" class="text-right"><span class="evennia-xp-cell-label" aria-hidden="true">Amount</span>{{ row.amount }}</td>
+      <td role="cell"><span class="evennia-xp-cell-label" aria-hidden="true">Week</span>{{ row.week|default:"—" }}</td>
       <td role="cell" class="text-muted small"><span class="evennia-xp-cell-label" aria-hidden="true">Note</span>
         {% if row.reason %}{{ row.reason }}{% endif %}
-        {% if row.granted_by_name %}<em>(by {{ row.granted_by_name }})</em>{% endif %}
+        {% if row.granted_by %}<em>(by {{ row.granted_by }})</em>{% endif %}
+        {% if row.refunded_at %}<span class="badge badge-secondary">Refunded {{ row.refunded_at|date:"Y-m-d" }}</span>{% endif %}
       </td>
     </tr>
     {% endfor %}

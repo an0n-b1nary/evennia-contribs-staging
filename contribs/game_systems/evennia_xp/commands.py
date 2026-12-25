@@ -3,12 +3,12 @@
 """
 +xp command for evennia_xp.
 
-CmdXp — balance, award log, registered sources, and staff manual grant.
+CmdXp — balance, history, registered sources, and staff manual grant.
 
 Usage:
     +xp                                  View your XP balance and projected XP
-    +xp/log                              View your last 20 XP awards
-    +xp/log <N>                          View your last N awards (max 100)
+    +xp/log                              View your last 20 XP awards and spends
+    +xp/log <N>                          View your last N entries (max 100)
     +xp/sources                          List registered XP sources
     +xp/grant <character>=<amt> # <reason> Award XP manually (staff)
 
@@ -51,8 +51,8 @@ class CmdXp(StrictSwitchMixin, MuxCommand):
 
     Usage:
         +xp                              View your balance
-        +xp/log                          View your last 20 XP awards
-        +xp/log <N>                      View your last N XP awards (max 100)
+        +xp/log                          View your last 20 XP awards and spends
+        +xp/log <N>                      View your last N entries (max 100)
         +xp/sources                      List active XP sources
         +xp/grant <character>=<amt> # <reason>  Award XP manually (staff)
 
@@ -162,7 +162,7 @@ class CmdXp(StrictSwitchMixin, MuxCommand):
                 for src, amt in last_payout_lines:
                     lines.append(f"  {src}: {amt}")
             lines.append("")
-            lines.append("Use +xp/log to see your full award history.")
+            lines.append("Use +xp/log to see your full history.")
         else:
             sep = "-" * 50
             lines = [f"|wXP — {caller.key}|n", sep]
@@ -193,44 +193,44 @@ class CmdXp(StrictSwitchMixin, MuxCommand):
     # ------------------------------------------------------------------
 
     def _do_log(self, caller, args):
-        from evennia_xp.models import XPLog
+        from evennia_xp.history import history_keys, load_entries
 
         try:
             limit = max(1, min(int(args), 100)) if args else _PAGE_SIZE
         except (ValueError, TypeError):
             limit = _PAGE_SIZE
 
-        logs = XPLog.objects.filter(character_id=caller.pk).order_by("-awarded_at")[:limit]
-
-        if not logs:
-            caller.msg("|wNo XP awards found.|n")
+        entries = load_entries(history_keys(caller.pk)[:limit])
+        if not entries:
+            caller.msg("|wNo XP awards or spends found.|n")
             return
 
-        sr = uses_screenreader(caller)
-        if sr:
+        if uses_screenreader(caller):
             lines = [f"XP log for {caller.key} (last {limit})"]
-            for row in logs:
-                granted = f" (by {row.granted_by_name})" if row.granted_by_name else ""
-                reason = f" — {row.reason}" if row.reason else ""
+            for entry in entries:
+                granted = f" (by {entry.granted_by})" if entry.granted_by else ""
+                reason = f" — {entry.reason}" if entry.reason else ""
+                week = f" | week {entry.week}" if entry.week else ""
+                refunded = f" | refunded {entry.refunded_at:%Y-%m-%d}" if entry.refunded_at else ""
                 lines.append(
-                    f"  {row.awarded_at.strftime('%Y-%m-%d')} | "
-                    f"+{row.amount} | {row.get_source_type_display()}"
-                    f"{granted}{reason} | week {row.week}"
+                    f"  {entry.at:%Y-%m-%d} | {entry.amount} | {entry.label}"
+                    f"{granted}{reason}{week}{refunded}"
                 )
         else:
             sep = "-" * 60
             lines = [f"|wXP Log — {caller.key}|n (last {limit})", sep]
-            for row in logs:
-                granted = f" |x(by {row.granted_by_name})|n" if row.granted_by_name else ""
-                reason = f" {row.reason}" if row.reason else ""
+            for entry in entries:
+                granted = f" |x(by {entry.granted_by})|n" if entry.granted_by else ""
+                reason = f" {entry.reason}" if entry.reason else ""
+                refunded = (
+                    f" |x(refunded {entry.refunded_at:%Y-%m-%d})|n" if entry.refunded_at else ""
+                )
                 lines.append(
-                    f"  {row.awarded_at.strftime('%Y-%m-%d')}  "
-                    f"|w+{row.amount}|n  "
-                    f"{row.get_source_type_display():<20}"
-                    f"{granted}{reason}"
+                    f"  {entry.at:%Y-%m-%d}  |w{entry.amount}|n  {entry.label:<20}"
+                    f"{granted}{reason}{refunded}"
                 )
             lines.append(sep)
-            lines.append(f"  Showing {len(logs)} of your most recent awards.")
+            lines.append(f"  Showing your {len(entries)} most recent entries.")
 
         caller.msg("\n".join(lines))
 

@@ -10,6 +10,8 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.
+- **Added:** `+xp/log` and the XP page list spends beside awards, newest first, and mark refunded spends with the refund date.
+- **Changed:** rows in the `logs` template context are `evennia_xp.history.XPEntry` objects. A game that overrides `xp_summary.html` must use their fields (`at`, `label`, `amount`, `week`, `reason`, `granted_by`, `refunded_at`).
 - **Changed:** evennia-links 0.8.13 or later is required, not only by the `[web]` extra. `+xp` already failed to load without it. It needn't be in `INSTALLED_APPS`.
 
 ## [0.6.1] - 2026-11-18

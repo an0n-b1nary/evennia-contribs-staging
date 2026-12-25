@@ -8,7 +8,7 @@ summary: Where XP comes from, when it's paid, and how to see what you've earned.
 XP is paid once a week, automatically, for the things your game rewards: roleplay sessions, concluded storylines, in-character writing and so on. You don't apply for it or claim it.
 
 - `+xp` shows your balance, plus what you've earned since the last payout that hasn't been paid yet.
-- `+xp/log` lists your recent awards.
+- `+xp/log` lists your recent awards and spends, newest first, and marks spends that were refunded. `+xp/log 50` shows more.
 - `+xp/sources` lists what currently earns XP in your game.
 
 The website has the same on its XP page, with a breakdown by source.

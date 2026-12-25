@@ -3,7 +3,7 @@
 """
 Web view for the XP summary page.
 
-XPSummaryView — self-only balance, by-source breakdown, and paginated log.
+XPSummaryView — self-only balance, by-source breakdown, and paginated history.
 
 Permission: login required. The account's playable-character roster selects
 the identity; accounts without a playable character receive an empty state.
@@ -15,6 +15,7 @@ from decimal import Decimal
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.views.generic import ListView
 
+from evennia_xp.history import earned_by_source, find_subject, history_keys, load_entries
 from evennia_xp.models import CharacterXP, XPLog
 from evennia_xp.permissions import get_character_id
 
@@ -24,75 +25,28 @@ except ImportError:
     _accessibility_sr = None
 
 
-class XPSummaryView(LoginRequiredMixin, ListView):
-    """XP balance, lifetime by-source breakdown, and paginated log for the
-    requesting character.
+class _XPPage(LoginRequiredMixin, ListView):
+    """One character's balance, lifetime breakdown and paginated history.
 
-    Uses the account's persistent playable-character roster. Anonymous users
-    are redirected by LoginRequiredMixin; authenticated accounts without a
-    playable character receive an explanatory empty state.
+    Subclasses say whose with ``_character_id`` (None for nobody) and
+    ``_subject`` (its ``XPSubject``, or None).
     """
 
     template_name = "evennia_xp/xp_summary.html"
     context_object_name = "logs"
     paginate_by = 50
-    login_url = "/accounts/login/"
-
-    def _character_id(self):
-        if not hasattr(self, "_resolved_character_id"):
-            self._resolved_character_id = get_character_id(self.request.user)
-        return self._resolved_character_id
 
     def get_queryset(self):
         character_id = self._character_id()
         if not character_id:
             return XPLog.objects.none()
-        return XPLog.objects.filter(character_id=character_id).order_by("-awarded_at")
+        return history_keys(character_id)
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         character_id = self._character_id()
-        context["character_id"] = character_id
-        context["has_character"] = bool(character_id)
-
-        if not character_id:
-            context.update(
-                {
-                    "page_title": "My XP",
-                    "character_name": "",
-                    "balance": Decimal("0.00"),
-                    "total_earned": Decimal("0.00"),
-                    "total_spent": Decimal("0.00"),
-                    "last_payout_week": "",
-                    "by_source": [],
-                    "screenreader_mode": False,
-                    "downtime_active": False,
-                    "xp_mult": Decimal("1.0"),
-                }
-            )
-            return context
-
-        try:
-            xp_row = CharacterXP.objects.get(character_id=character_id)
-            balance = xp_row.current_balance
-            total_earned = xp_row.total_earned
-            total_spent = xp_row.total_spent
-            last_payout_week = xp_row.last_payout_week
-            character_name = xp_row.character_name
-        except CharacterXP.DoesNotExist:
-            balance = Decimal("0.00")
-            total_earned = Decimal("0.00")
-            total_spent = Decimal("0.00")
-            last_payout_week = ""
-            character_name = ""
-
-        # By-source aggregation across all XP rows (not just the current page).
-        all_logs = XPLog.objects.filter(character_id=character_id)
-        by_source = {}
-        for row in all_logs:
-            label = row.get_source_type_display()
-            by_source[label] = by_source.get(label, Decimal("0.00")) + row.amount
-        by_source_sorted = sorted(by_source.items())
+        subject = self._subject()
+        xp_row = CharacterXP.objects.filter(character_id=character_id).first() or CharacterXP()
 
         # Screen-reader flag — passed to template for linear-list branch.
         sr = False
@@ -117,15 +71,38 @@ class XPSummaryView(LoginRequiredMixin, ListView):
         context.update(
             {
                 "page_title": "My XP",
-                "character_name": character_name,
-                "balance": balance,
-                "total_earned": total_earned,
-                "total_spent": total_spent,
-                "last_payout_week": last_payout_week,
-                "by_source": by_source_sorted,
+                "character_id": character_id,
+                "has_character": bool(character_id),
+                "character_name": subject.name if subject else "",
+                "logs": load_entries(context["logs"]),
+                "balance": xp_row.current_balance,
+                "total_earned": xp_row.total_earned,
+                "total_spent": xp_row.total_spent,
+                "last_payout_week": xp_row.last_payout_week,
+                "by_source": earned_by_source(character_id),
                 "screenreader_mode": sr,
                 "downtime_active": downtime_active,
                 "xp_mult": xp_mult,
             }
         )
         return context
+
+
+class XPSummaryView(_XPPage):
+    """The requesting character's own XP.
+
+    Uses the account's persistent playable-character roster. Anonymous users
+    are redirected by LoginRequiredMixin; authenticated accounts without a
+    playable character receive an explanatory empty state.
+    """
+
+    login_url = "/accounts/login/"
+
+    def _character_id(self):
+        if not hasattr(self, "_resolved_character_id"):
+            self._resolved_character_id = get_character_id(self.request.user)
+        return self._resolved_character_id
+
+    def _subject(self):
+        character_id = self._character_id()
+        return find_subject(character_id) if character_id else None
