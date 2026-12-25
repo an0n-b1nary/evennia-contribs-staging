@@ -439,14 +439,18 @@ class Subscription(models.Model):
     def save(self, *args, **kwargs):
         """Snapshot the Inbox enrollment boundary under the post writer lock.
 
+        A new subscription given a boundary keeps it.
+
         Raises:
             BoardArchived: if this is a new subscription to an archived board.
         """
-        if not self._state.adding or self.inbox_start_post_id is not None:
+        if not self._state.adding:
             return super().save(*args, **kwargs)
         using = kwargs.get("using") or router.db_for_write(type(self), instance=self)
         with transaction.atomic(using=using):
             _lock_open_board(self.board_id, using)
+            if self.inbox_start_post_id is not None:
+                return super().save(*args, **kwargs)
             self.inbox_start_post_id = (
                 Post.all_objects.using(using)
                 .filter(board_id=self.board_id)

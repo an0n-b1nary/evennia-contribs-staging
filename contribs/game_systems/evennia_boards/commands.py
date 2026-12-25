@@ -896,7 +896,7 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
             return
         if not self.lhs:
             caller.msg("Usage: |w+bb/archive <board>|n or |w+bb/archive <board>/<post#>|n")
-        elif "/" in self.lhs:
+        elif "/" in self.args:
             self._archive_post()
         else:
             self._archive_board()

@@ -156,6 +156,9 @@ class TestArchiveService(PageFixture, EvenniaTest):
             lambda: Post.create_post(board, self.char1, "Re", "Body", parent_post=post),
             lambda: post.edit(self.char1, "New", title="New"),
             lambda: Subscription.objects.get_or_create(account=self.account, board=board),
+            lambda: Subscription.objects.create(
+                account=self.account, board=board, inbox_start_post_id=0
+            ),
         ):
             with self.assertRaisesMessage(BoardArchived, "This board is archived.") as caught:
                 operation()
@@ -163,6 +166,12 @@ class TestArchiveService(PageFixture, EvenniaTest):
         self.assertEqual(Post.all_objects.values_list("title", "content").get(), ("Title", "Body"))
         self.assertFalse(PostVersion.objects.exists())
         self.assertFalse(Subscription.objects.exists())
+
+    def test_a_new_subscription_keeps_the_cursor_it_was_given(self):
+        board = self.board("A")
+        self.post(board)
+        Subscription.objects.create(account=self.account, board=board, inbox_start_post_id=0)
+        self.assertEqual(Subscription.objects.get().inbox_start_post_id, 0)
 
     def test_posts_subscription_and_read_state_come_back(self):
         board = self.board("A")
@@ -379,6 +388,16 @@ class TestArchiveCommands(CommandFixture, EvenniaCommandTest):
             with self.subTest(name=name):
                 archive_board(self.board(name))
                 self.bb(f"/restore {name}", f"Restored {name} as board")
+
+    def test_a_post_on_an_old_board_with_an_equals_sign_can_be_archived(self):
+        board = self.board("A=B")
+        in_use, archived = self.post(board), self.post(board)
+        self.bb("/archive A=B/1", "Post #1 on A=B archived.")
+        self.assertEqual(Post.objects.get(), archived)
+        self.assertEqual(Post.all_objects.get(is_archived=True), in_use)
+        archive_board(board)
+        self.bb("/archive A=B/2", "Post #2 on A=B archived.")
+        self.assertFalse(Post.objects.exists())
 
     def test_wq_after_an_archive_returns_the_text(self):
         board = self.board("General", 1)

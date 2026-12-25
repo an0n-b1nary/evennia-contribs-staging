@@ -145,7 +145,8 @@ admin.
 In code, `Board.objects` leaves out archived boards and `Board.all_objects` has
 every board. `Post.create_post` raises `evennia_boards.models.BoardArchived`, a
 `PermissionDenied`, on an archived one. Use `archive_board` and `restore_board`
-from `evennia_boards.services`, which keep the numbers right.
+from `evennia_boards.services`, which keep the numbers right. The API's `order`
+means nothing for an archived board.
 
 To create boards from code, such as a game's setup script, use the same service:
 
