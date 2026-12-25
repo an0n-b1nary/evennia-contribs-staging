@@ -49,10 +49,17 @@ class BoardAdminForm(forms.ModelForm):
     def clean(self):
         cleaned = super().clean()
         adding = self.instance._state.adding
-        # A field with its own error is changed but not cleaned.
+        # A new board takes every value, as an add link can fill some in. Its
+        # number counts only when changed, so it otherwise goes last.
+        fields = [
+            field
+            for field in self.fields
+            if field in self.changed_data or (adding and field != "order")
+        ]
+        # A field with its own error is not cleaned.
         self.board_values = {
             {"order": "position"}.get(field, field): cleaned[field]
-            for field in self.changed_data
+            for field in fields
             if field in cleaned
         }
         if adding and "name" not in self.board_values:

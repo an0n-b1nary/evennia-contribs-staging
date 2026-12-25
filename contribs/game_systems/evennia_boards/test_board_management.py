@@ -821,6 +821,17 @@ class TestBoardAdmin(BoardFixture, EvenniaTest):
         self.assertEqual(self.submit(tales, name="Epics", order="2").status_code, 302)
         self.assertEqual(self.numbered(), ["Early", "Epics", "A", "B", "Late"])
 
+    def test_values_prefilled_from_the_add_link_are_saved(self):
+        request = self.request("/admin/?name=Tales&description=Stories&board_type=ic")
+        page = self.admin.changeform_view(request)
+        page.render()
+        data = FormValues(page.content.decode()).values
+        self.assertEqual(self.visit(data={**data, "_save": "Save"}).status_code, 302)
+        board = Board.objects.get()
+        self.assertEqual(
+            (board.name, board.description, board.board_type), ("Tales", "Stories", IC)
+        )
+
     def test_the_shown_number_is_the_bb_position(self):
         self.board("A", 5, board_type=IC)
         board = self.board("B", 5)
