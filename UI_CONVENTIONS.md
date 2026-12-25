@@ -4,7 +4,9 @@ This repository keeps each contrib self-contained. A web contrib may not rely on
 the host game's CSS, design tokens, template partials, or custom template tags.
 It may *read* the shared colour tokens below, always with their default as the
 fallback, so it looks the same when the host defines none. Presentation rules
-are mirrored in each contrib and checked by `scripts/check_templates.py`.
+are mirrored in each contrib and checked by `scripts/check_templates.py`. Page
+links are the exception: every contrib takes those from `evennia_links`, which
+it already requires.
 
 ## Content and metadata
 
@@ -44,6 +46,28 @@ are mirrored in each contrib and checked by `scripts/check_templates.py`.
 - The calendar's automatic display uses a chronological list on narrow screens
   and a month grid on larger screens. Explicit grid/list controls preserve the
   selected month and work without JavaScript.
+
+## Paging
+
+Every list that spans pages uses the page links in `evennia_links`. Copies of
+them kept losing the reader's filters on page 2.
+
+- Put `evennia_links.web_paging.PagedListMixin` before `ListView`, set
+  `page_noun` to what the list holds ("tickets"), and include
+  `evennia_links/_pagination.html`. A view with its own `Paginator` adds
+  `paging_context(...)` to its context instead.
+- Never write page links in a template. `check_templates.py` rejects `page=` in a
+  link and the paginator lookups such links are built from, in contribs and in
+  `example_game`.
+- `?page=latest` is allowed. It opens a live scene's newest entries.
+- The Notices inbox keeps its `?cursor=` link instead of page numbers.
+- Set `paginate_by = SITE_PAGE_SIZE` to use the game's page size
+  (`LINKS_WEB_PAGE_SIZE`, 20). Set a number only when a list needs its own size,
+  as XP history does with 50. Scene logs show 25 entries.
+- Filter a list by what the viewer may see before it is paged. The links show the
+  total, so an unfiltered count would give away hidden rows.
+- A game must have `evennia_links` in `INSTALLED_APPS` to use web pages with such
+  lists. Say so in the contrib's README.
 
 ## Colours and theming
 

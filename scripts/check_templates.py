@@ -23,11 +23,14 @@ The sweep covers syntax, comment, recursion, and web-markup conventions:
 3.  **No template includes itself.** The usual way check 2 turns fatal -- a
     partial documenting its own usage recursed until RecursionError.
 
-4.  **Web conventions.** The nine web contribs must use namespaced or allowed
+4.  **Web conventions.** The web contribs must use namespaced or allowed
     Bootstrap 4 classes, external stylesheets, scroll wrappers around tables,
     and empty states for content loops. See ``UI_CONVENTIONS.md``.
 
-5.  **Theme tokens.** Every colour in a web contrib's stylesheet is the
+5.  **Page links.** Only ``evennia_links/_pagination.html`` writes links to the
+    pages of a list. Hand-written ones kept dropping the reader's filters.
+
+6.  **Theme tokens.** Every colour in a web contrib's stylesheet is the
     fallback of a shared ``--evennia-color-*`` token (with that token's one
     default) or of the contrib's own ``--evennia-<contrib>-*`` property, so a
     host stylesheet can retheme every contrib page at once. This check needs
@@ -79,6 +82,7 @@ WEB_CONTRIBS = {
     "evennia_calendar",
     "evennia_guides",
     "evennia_jobs",
+    "evennia_links",
     "evennia_lore",
     "evennia_maps",
     "evennia_plots",
@@ -262,6 +266,17 @@ CSS_COLOR = re.compile(
     re.IGNORECASE,
 )
 
+# The one template that may write links to the pages of a list.
+PAGE_LINKS_PARTIAL = "evennia_links/_pagination.html"
+# A "page=" parameter, or the paginator lookups such links are built from.
+# "?page=latest" (a live scene's newest entries) and "?cursor=" aren't numbered
+# pages, so both stay legal.
+PAGE_LINK = re.compile(
+    r"(?<![\w-])page=(?!latest\b)"
+    r"|\.(?:next_page_number|previous_page_number|page_range)\b"
+    r"|\bget_elided_page_range\b"
+)
+
 STRUCTURAL_LOOP_CONTEXTS = {
     "form",
     "diff_lines",
@@ -277,7 +292,7 @@ STRUCTURAL_LOOP_CONTEXTS = {
 
 
 def is_web_contrib_template(path: Path) -> bool:
-    """Return whether path belongs to one of the nine web contribs."""
+    """Return whether path belongs to one of the web contribs."""
     return "contribs" in path.parts and any(name in path.parts for name in WEB_CONTRIBS)
 
 
@@ -456,6 +471,20 @@ def check_list_loops(path: Path, source: str) -> list[str]:
     return errors
 
 
+def check_page_links(path: Path, source: str) -> list[str]:
+    """Reject a list template, contrib or game, that writes its own page links."""
+    if path.as_posix().endswith(f"/{PAGE_LINKS_PARTIAL}"):
+        return []
+    lines = _without_template_comments(source).splitlines()
+    return [
+        f"{path}:{lineno}: writes its own page links ('{match.group()}'). Use "
+        f'{{% include "{PAGE_LINKS_PARTIAL}" %}} with evennia_links.web_paging, which '
+        "keeps the other query parameters."
+        for lineno, line in enumerate(lines, start=1)
+        if (match := PAGE_LINK.search(line))
+    ]
+
+
 def _css_value(value: str) -> str:
     return re.sub(r"\s+", "", value).lower()
 
@@ -575,6 +604,7 @@ def check_template(path: Path, engine) -> list[str]:
     errors = check_multiline_comments(path, source)
     errors.extend(check_markup_conventions(path, source))
     errors.extend(check_list_loops(path, source))
+    errors.extend(check_page_links(path, source))
 
     try:
         compiled = engine.from_string(source)
