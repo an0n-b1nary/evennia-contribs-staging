@@ -67,6 +67,7 @@ class ActionForm(forms.Form):
                 ("lock", "Lock home"),
                 ("unlock", "Unlock home"),
                 ("resident", "Add/update resident"),
+                ("resident_places", "Grant/revoke resident place management"),
                 ("remove_resident", "Remove resident"),
                 ("invite", "Invite guest"),
                 ("uninvite", "Revoke invitation"),
@@ -114,6 +115,9 @@ class ActionForm(forms.Form):
     )
     can_install = forms.BooleanField(
         required=False, label="Explicitly allow this resident to install"
+    )
+    can_manage_places = forms.BooleanField(
+        required=False, label="Explicitly allow this resident to manage places"
     )
     entry = forms.BooleanField(required=False, initial=True, label="Guest may enter locked rooms")
     maps = forms.BooleanField(required=False, initial=True, label="Guest may view interior maps")
@@ -169,6 +173,7 @@ class ActionForm(forms.Form):
             "lock": (),
             "unlock": (),
             "resident": ("target", "can_install"),
+            "resident_places": ("target", "can_manage_places"),
             "remove_resident": ("target",),
             "invite": ("target", "entry", "maps"),
             "uninvite": ("target",),
@@ -193,6 +198,7 @@ class ActionForm(forms.Form):
             if key not in {
                 "reason",
                 "can_install",
+                "can_manage_places",
                 "retain_grants",
                 "stock_disposition",
                 "entry",
@@ -312,11 +318,7 @@ def index(request):
         "evennia_building/index.html",
         {
             "projects": projects,
-            "pending_reviews": BuildSubmission.objects.filter(
-                project__state="submitted", review__isnull=True
-            )
-            if is_staff(actor)
-            else (),
+            "pending_reviews": services.pending_submissions() if is_staff(actor) else (),
             "properties": properties,
             "invitations": GuestInvitation.objects.filter(character=actor, state="pending"),
             "form": form,
@@ -560,6 +562,7 @@ def property_detail(request, pk):
         "lock",
         "unlock",
         "resident",
+        "resident_places",
         "remove_resident",
         "invite",
         "uninvite",
@@ -596,6 +599,13 @@ def property_detail(request, pk):
                     target,
                     remove=action == "remove_resident",
                     can_install=values.get("can_install", False),
+                )
+            elif action == "resident_places":
+                services.set_resident_place_permission(
+                    actor,
+                    property,
+                    target,
+                    allowed=values.get("can_manage_places", False),
                 )
             elif action in {"invite", "uninvite"}:
                 services.invite(

@@ -592,25 +592,44 @@ def _lock_resources(participants, *, room_id, scene_ids=(), session_character_id
 
 def _lock_identity_resources(participants):
     """Lock identity and permission rows before scene/session resources."""
+    lock_kwargs = {"no_key": True} if connection.vendor == "postgresql" else {}
     blueprints = sorted({p.blueprint_id for p in participants if p.blueprint_id})
     if blueprints and apps.is_installed("evennia_npcs"):
         from evennia_npcs.models import NPCBlueprint
 
-        list(NPCBlueprint.objects.select_for_update().filter(pk__in=blueprints).order_by("pk"))
+        list(
+            NPCBlueprint.objects.select_for_update(**lock_kwargs)
+            .filter(pk__in=blueprints)
+            .order_by("pk")
+        )
     controllers = sorted({p.controller_id for p in participants if p.controller_id})
     subjects = sorted({p.subject_id for p in participants if p.subject_id} - set(controllers))
     if controllers:
-        list(ObjectDB.objects.select_for_update().filter(pk__in=controllers).order_by("pk"))
+        list(
+            ObjectDB.objects.select_for_update(**lock_kwargs)
+            .filter(pk__in=controllers)
+            .order_by("pk")
+        )
     spawn_ids = sorted({p.spawn_id for p in participants if p.spawn_id})
     if spawn_ids and apps.is_installed("evennia_npcs"):
         from evennia_npcs.models import NPCSpawnRecord
 
-        list(NPCSpawnRecord.objects.select_for_update().filter(pk__in=spawn_ids).order_by("pk"))
+        list(
+            NPCSpawnRecord.objects.select_for_update(**lock_kwargs)
+            .filter(pk__in=spawn_ids)
+            .order_by("pk")
+        )
     if subjects:
-        list(ObjectDB.objects.select_for_update().filter(pk__in=subjects).order_by("pk"))
+        list(
+            ObjectDB.objects.select_for_update(**lock_kwargs).filter(pk__in=subjects).order_by("pk")
+        )
     accounts = sorted({account.pk for p in participants for account in _participant_accounts(p)})
     if accounts:
-        list(AccountDB.objects.select_for_update().filter(pk__in=accounts).order_by("pk"))
+        list(
+            AccountDB.objects.select_for_update(**lock_kwargs)
+            .filter(pk__in=accounts)
+            .order_by("pk")
+        )
 
 
 def _lock_scene_rows(scene_ids):

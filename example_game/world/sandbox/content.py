@@ -105,7 +105,17 @@ OOC_ROOMS = (
             "[Placeholder] Should convey: poses are the core verb of the whole "
             "game, and the pose tracker tells you whose turn it is in a scene."
         ),
-        commands=("+pot", "emit", "semipose", "+poseheader", "+highlight", "+lastpose"),
+        commands=(
+            "+pot",
+            "emit",
+            "semipose",
+            "+poseheader",
+            "+highlight",
+            "+lastpose",
+            "+places",
+            "+place/join",
+            "tt",
+        ),
     ),
     OocRoom(
         slug="scenes",
@@ -280,6 +290,23 @@ OOC_ROOMS = (
 
 OOC_ROOMS_BY_SLUG = {room.slug: room for room in OOC_ROOMS}
 
+# Seeded empty Places for the Posing Studio. The prose remains a game-owner
+# placeholder, like the room descriptions and plaques above.
+POSING_PLACES = (
+    {
+        "name": "Reading Table",
+        "description": "[Placeholder] A quiet place for a small conversation.",
+        "capacity": 4,
+        "show_murmur": False,
+    },
+    {
+        "name": "Window Seat",
+        "description": "[Placeholder] A place for a brief aside.",
+        "capacity": None,
+        "show_murmur": False,
+    },
+)
+
 # Spokes, in the order they read on the hub's exit list. Each is joined to
 # ARRIVAL by a pair of direction-less exits (see OOC_SPOKE_EXIT_KEYS), so
 # layout.plan() never walks into the wing even before the unmappable-room-type
@@ -327,10 +354,12 @@ IC_ENTRY_SLUG = "plaza"
 # --- Terrain ---------------------------------------------------------------
 # Five keys, and the split between them is the point. Four have sprites in
 # settings.MAPS_TERRAIN_TILESET; "scrub" deliberately does not, so one tile on
-# the grid renders as the plain fallback swatch beside real sprites and the
-# difference is visible at a glance. All five are in MAPS_TERRAIN_PRECEDENCE -
-# a tag missing from *that* list resolves to no terrain at all (terrain.py),
-# which is a different demo, and the Warren covers it by having no tags.
+# the grid is drawn in its plain colour beside real sprites and the difference
+# is visible at a glance. All five are in MAPS_TERRAIN_PRECEDENCE - a tag
+# missing from *that* list resolves to no terrain at all (terrain.py), which is
+# a different demo, and the Warren covers it by having no tags. All but "urban"
+# are in MAPS_TERRAIN_BLEND: Harbor Steps and the Causeway meet along a drawn
+# edge, and the town's cells stay crisp squares.
 
 TERRAIN_WATER = "water"
 TERRAIN_FOREST = "forest"
@@ -404,7 +433,8 @@ IC_ROOMS = (
         slug="causeway",
         name="The Causeway",
         desc="[Placeholder] Setting prose. A raised path east from the Harbor Steps, half wild.",
-        # The terrain with no sprite. Renders as the fallback swatch.
+        # The terrain with no sprite. Drawn in its colour, and blends into
+        # the water of Harbor Steps.
         terrain=frozenset({TERRAIN_SCRUB}),
     ),
     # --- The undercroft: four rooms, one elevation down --------------------

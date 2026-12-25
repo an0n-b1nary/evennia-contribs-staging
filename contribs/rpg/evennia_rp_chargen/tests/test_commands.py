@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from django.core import checks
 from django.test import override_settings
+from evennia.objects.models import ObjectDB
 
 from evennia_rp_chargen import locks, services
 from evennia_rp_chargen.commands import (
@@ -140,6 +141,39 @@ class StaffCommandTests(ChargenCommandTest):
         )
         output = self.call(CmdChargen(), "", "Character sheets", caller=self.char1)
         self.assertIn("Finalized", output)
+
+    def test_awaiting_review_count_matches_the_finalized_list(self):
+        self.make_sheet(self.char1, finalize=False)
+        self.make_sheet(self.char2)
+        self.assertIsNone(services.awaiting_review_count())
+        with override_settings(RP_CHARGEN_REQUIRE_APPROVAL=True):
+            self.assertEqual(services.awaiting_review_count(), 1)
+            output = self.call(CmdChargen(), "/list finalized", caller=self.char1)
+            self.assertEqual(output.count("Finalized"), 1)
+            self.assertNotIn("Showing", output)
+            services.approve(self.char2, by=self.char1)
+            self.assertEqual(services.awaiting_review_count(), 0)
+
+    @override_settings(RP_CHARGEN_REQUIRE_APPROVAL=True)
+    def test_list_says_when_rows_are_cut_off(self):
+        ObjectDB.objects.bulk_create(
+            ObjectDB(
+                db_key=f"Applicant {number}",
+                db_typeclass_path="evennia.objects.objects.DefaultCharacter",
+            )
+            for number in range(51)
+        )
+        CharacterBuild.objects.bulk_create(
+            CharacterBuild(
+                character=character,
+                character_name=character.key,
+                status=CharacterBuild.Status.FINALIZED,
+            )
+            for character in ObjectDB.objects.filter(db_key__startswith="Applicant ")
+        )
+        self.assertEqual(services.awaiting_review_count(), 51)
+        output = self.call(CmdChargen(), "/list finalized", caller=self.char1)
+        self.assertIn("Showing 50 of 51.", output)
 
     def test_cmdset_has_every_command(self):
         cmdset = ChargenCmdSet()

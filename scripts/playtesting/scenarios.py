@@ -236,6 +236,44 @@ class Suite:
         self.session.connect("alice")
         assert self.state()["economy_purses"] == after["economy_purses"]
 
+    def places(self):
+        """Exercise room-local talk, its exterior cue and scene recall live."""
+        self.command("alice", "+place/create Reading Table", "permission")
+        self.command("staff", "+place/create Reading Table", "Created Reading Table")
+        self.command("alice", "+places", "Reading Table")
+        self.command("alice", "+place/join Reading Table", "join Reading Table")
+        self.command("bob", "+place/join Reading Table", "join Reading Table")
+        self.command("alice", "pose adjusts a chair.", "adjusts a chair")
+        self.command("alice", "+scene/open Live table talk", "opened|created|Scene #")
+        info = self.command("alice", "+scene/info", "Scene #")
+        scene_number = int(re.search(r"Scene #(?P<number>\d+)", info["output"]).group("number"))
+
+        result = self.command("alice", "tt :leans toward the table.", "leans toward the table")
+        bob_text = self.observer(result, "bob")
+        staff_text = self.observer(result, "staff")
+        assert "leans toward the table" in bob_text, bob_text
+        assert "leans toward the table" not in staff_text, staff_text
+
+        self.command(
+            "staff", "+place/murmur Reading Table=on", "Murmur for Reading Table is now on"
+        )
+        result = self.command("alice", "tt The tea is ready.", "The tea is ready")
+        bob_text = self.observer(result, "bob")
+        staff_text = self.observer(result, "staff")
+        assert "The tea is ready" in bob_text, bob_text
+        assert "murmurs at the Reading Table" in staff_text, staff_text
+        assert "The tea is ready" not in staff_text, staff_text
+
+        self.command("bob", "+place/leave", "leave your place")
+        result = self.command("alice", "tt Another private line.", "Another private line")
+        bob_text = self.observer(result, "bob")
+        assert "Another private line" not in bob_text, bob_text
+
+        history = self.command("bob", f"+log {scene_number}", "Table talk at Reading Table")
+        assert "The tea is ready" in history["output"], history["output"]
+        recall = self.command("alice", "+lastpose alice", "adjusts a chair")
+        assert "leans toward the table" not in recall["output"], recall["output"]
+
     def stalls(self):
         self.command("alice", "+stall/claim Live counter", "Claimed stall")
         self.command("alice", "+gear/make live market cloak=body", "make|create")
@@ -1041,6 +1079,8 @@ class Suite:
             == 10
         )
         assert all(row["refunded_at"] for row in state["spends"] if row["character_id"] == bob)
+        self.command("staff", "+xp/log pt-bob=5", "refunded")
+        self.command("bob", "+xp pt-alice", "Only staff")
         self.command("staff", "+chargen/grant pt-bob/proficiency:performance=2", "Usage:")
         assert not self.state()["actors"]["bob"]["abilities"]
         self.command("staff", "+chargen/grant pt-bob=proficiency/performance", "at level 1")
@@ -1271,4 +1311,16 @@ def run_rp(session, smoke=False):
     for name, function in cases:
         if not suite.case(name, function):
             break  # Subsequent cases depend on this state; never report them as passing.
+    return suite.results
+
+
+def run_places(session):
+    """Run the focused Places scenario in the seeded live test room."""
+    suite = Suite(session)
+    for name, function in (
+        ("ordinary login, staff role and probe authorization", suite.prepare),
+        ("private table talk, fixed murmur, scene log and public pose recall", suite.places),
+    ):
+        if not suite.case(name, function):
+            break
     return suite.results

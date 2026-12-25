@@ -53,10 +53,13 @@ from evennia_posing.commands import (
     CmdEmit,
     CmdHighlight,
     CmdLastPose,
+    CmdPlace,
+    CmdPlaces,
     CmdPose,
     CmdPoseHeader,
     CmdPot,
     CmdSemipose,
+    CmdTableTalk,
 )
 from evennia_regions.commands import CmdRegion
 from evennia_social.commands import (
@@ -121,6 +124,9 @@ class CharacterCmdSet(default_cmds.CharacterCmdSet):
         # Pose pipeline (evennia_posing) — CmdPose replaces Evennia's stock
         # pose/emote command, the same way the old hand-rolled stopgap did.
         self.add(CmdPose)
+        self.add(CmdPlaces)
+        self.add(CmdPlace)
+        self.add(CmdTableTalk)
         self.add(CmdRuntime)
         for command in _optional_commands(
             "evennia_economy",

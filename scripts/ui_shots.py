@@ -74,6 +74,8 @@ DEFAULT_PAGES: list[tuple[str, str]] = [
     ("lore-history", "/lore/1/history/"),
     ("jobs", "/jobs/"),
     ("xp", "/xp/"),
+    # Object 1 is the superuser's character in every new game.
+    ("xp-character", "/xp/character/1/"),
     ("characters", "/characters/"),
     ("channels", "/channels/"),
     ("help", "/help/"),

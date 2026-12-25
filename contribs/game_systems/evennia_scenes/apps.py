@@ -23,6 +23,13 @@ class ScenesConfig(AppConfig):
 
         import evennia_scenes.signals  # noqa: F401
 
+        # Posing can capture an accepted scene run without importing Scenes.
+        # The provider is a scalar read only and returns None for a closed,
+        # archived, or otherwise unavailable Scene.
+        from evennia_links.rooms import register_scene_run_resolver
+
+        register_scene_run_resolver(_scene_run_revision)
+
         # --- maps: offer the scene tile overlays ---
         maps_label = getattr(settings, "SCENES_MAPS_APP_LABEL", "evennia_maps")
         if apps.is_installed(maps_label) or any(
@@ -39,3 +46,17 @@ class ScenesConfig(AppConfig):
             collect_tile_overlays.connect(
                 maps_overlays.provide, dispatch_uid="evennia_scenes.tile_overlays"
             )
+
+
+def _scene_run_revision(scene_id):
+    from .models import Scene
+
+    return (
+        Scene.objects.filter(
+            pk=scene_id,
+            status__in=(Scene.Status.OPEN, Scene.Status.ACTIVE),
+            is_archived=False,
+        )
+        .values_list("run_revision", flat=True)
+        .first()
+    )

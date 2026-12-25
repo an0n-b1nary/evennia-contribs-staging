@@ -113,7 +113,9 @@ def property_state(property, *, occupants=False):
         services._exit_data(exit) for exit in (property.entrance, property.departure) if exit
     ]
     data["anchor"] = room_state(property.anchor) if property.anchor else None
-    data["residents"] = rows(property.residents.all(), "id", "character_id", "can_install")
+    data["residents"] = rows(
+        property.residents.all(), "id", "character_id", "can_install", "can_manage_places"
+    )
     data["invitations"] = rows(
         property.invitations.all(), "id", "character_id", "state", "entry", "maps"
     )

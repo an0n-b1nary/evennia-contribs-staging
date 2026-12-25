@@ -633,11 +633,11 @@ MAPS_TERRAIN_PRECEDENCE = ["water", "forest", "hills", "scrub", "urban"]
 # for real tile art, and safe to replace with anything of the same size.
 #
 # "scrub" is deliberately absent even though it is a perfectly valid terrain
-# above. A terrain with no sprite renders as the map's plain fallback swatch,
-# and the seeded Causeway carries it so that fallback appears on the grid
-# beside real sprites rather than only in the contrib's test suite. Deleting
-# this setting entirely is also a supported state: the map then draws every
-# tile as a fallback swatch.
+# above. A terrain with no sprite is filled with its colour instead, and the
+# seeded Causeway carries it so that this appears on the grid beside real
+# sprites rather than only in the contrib's test suite. Deleting this setting
+# entirely is also a supported state: the map then fills every terrain with
+# its colour from the table below.
 MAPS_TERRAIN_TILESET = {
     "water": "/static/sandbox/terrain/water.png",
     "forest": "/static/sandbox/terrain/forest.png",
@@ -647,9 +647,10 @@ MAPS_TERRAIN_TILESET = {
 
 # Labels and colours for the same terrains (evennia_maps 0.6). The tileset
 # above still supplies the four sprites; "scrub" gets a colour and no sprite,
-# so the Causeway shows a swatch tinted to its terrain, not the bare grey a
-# terrain-less room keeps. Together they put every terrain-display path on
-# the seeded grid: sprite, tinted swatch, and no terrain at all.
+# so the Causeway is tinted to its terrain, not the bare grey a terrain-less
+# room keeps. Together they put every terrain-display path on the seeded grid:
+# sprite, tint, and no terrain at all. Keep scrub's colour well apart from the
+# four sprites, or the difference can't be seen (#227); a test checks it.
 MAPS_TERRAINS = {
     "water": {"label": "Open water", "color": "#2f6e9e"},
     "forest": {"label": "Woodland", "color": "#2e5d34"},
@@ -657,6 +658,12 @@ MAPS_TERRAINS = {
     "scrub": {"label": "Dry scrub", "color": "#c5a76a"},
     "urban": {"label": "Town", "color": "#6b6b78"},
 }
+
+# Terrains that blend where they meet, lowest first: a later one draws over an
+# earlier one. "urban" is left out, so the town keeps crisp square edges and
+# nothing spills onto it. This is not MAPS_TERRAIN_PRECEDENCE, which picks the
+# one terrain a room with several tags shows. Unset, every cell is a square.
+MAPS_TERRAIN_BLEND = ["water", "scrub", "hills", "forest"]
 
 # The OOC wing is not part of the physical world, so its rooms must never
 # take a cell on the grid. Without this, `@dig north=<somewhere OOC>` from a

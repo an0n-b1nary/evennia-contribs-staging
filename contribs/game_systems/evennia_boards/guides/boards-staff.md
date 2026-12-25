@@ -3,15 +3,18 @@ key: boards-staff
 title: "Staff: bulletin boards"
 audience: staff
 category: Staff
-summary: Creating boards, read-only announcements, archiving and reviewing XP flags.
+summary: Creating and changing boards, read-only announcements, archiving and reviewing XP flags.
 ---
 ## What it's for
 
-Staff provide public places to post and keep their records usable. Players' commands are on [[boards]]. Posting to read-only boards, editing others' posts and archiving use `BOARDS_STAFF_LOCK`, Builder by default. Creating boards requires separate Django admin access.
+Staff provide public places to post and keep their records usable. Players' commands are on [[boards]]. In game, managing boards, posting to read-only boards, editing others' posts and archiving use `BOARDS_STAFF_LOCK`, Builder by default. The website uses the game's web staff policy. You don't need a character to manage boards. Deleting a board needs Django admin access.
 
 ## Tasks and commands
 
-- **Creating a board:** in the Django admin, add a Board with a unique name, description, display order and OOC or IC type. Set read-only for staff announcements. Changing order changes its number in `+bb`; names make clearer references when numbers move.
+- **Creating a board:** `+bb/create <name>=<description>` makes an OOC board at the end of the list. On the website, use New board on the boards page. Names are unique whatever their case, and can't be only digits or contain `/`, `=` or `|`.
+- **Changing a board:** `+bb/name <board>=<name>`, `+bb/desc <board>=<description>` and `+bb/readonly <board>=<on or off>`, or Edit board on its web page.
+- **Moving a board:** `+bb/order <board>=<position>` gives it that number in `+bb` and renumbers the others. Names make clearer references when numbers move.
+- **Changing the type:** `+bb/type <board>=<ic or ooc>`. If the board has posts from the past 7 days, you first see how many, with a token to confirm the change. The website asks you to confirm in the same way.
 - **Read-only announcements:** `+bb/post <board>=<title>` opens the editor for staff even on a read-only board; `/reply <board>/<post>` works there for staff too. Read-only controls who writes, not who reads.
 - **Archiving:** `+bb/archive <board>/<post>` removes an old post from ordinary listings without deleting its stored record. Post numbers are per board and gaps are intentional. There is no matching in-game unarchive command. Unarchiving a post above a reader's read mark makes it unread for them again.
 - **Corrections:** `+bb/edit <board>/<post>` allows staff to edit another author's post and preserves a version. Use it for an agreed correction, not to erase the earlier record.
@@ -19,7 +22,7 @@ Staff provide public places to post and keep their records usable. Players' comm
 
 ## What's safe to change
 
-Board names, descriptions and ordering are admin settings. Choose IC versus OOC deliberately: it affects XP eligibility with the integration enabled. Preserve post numbers and version history. Archive posts instead of deleting boards or rewriting post records; deleting a board also deletes its posts. Clear an XP flag only after checking why it was set.
+Names, descriptions, order and read-only can change at any time. Links, subscriptions and read marks follow the board. Choose IC versus OOC deliberately: with the XP integration enabled, the weekly run uses the type a board has at that moment. Changing OOC to IC makes that week's earlier posts eligible, and IC to OOC drops the ones not yet paid. Posts already linked to a plot keep the type they were linked with. Preserve post numbers and version history. Archive posts instead of deleting boards or rewriting post records; deleting a board also deletes its posts. Clear an XP flag only after checking why it was set.
 
 ## Privacy
 

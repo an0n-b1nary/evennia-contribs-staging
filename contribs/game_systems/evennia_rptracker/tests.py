@@ -314,6 +314,38 @@ class TestTrackerRecordRpActivity(EvenniaTest):
         finally:
             rp_activity_recorded.disconnect(receiver)
 
+    def test_scene_bridge_distinguishes_no_accepted_scene_from_legacy_lookup(self):
+        from evennia_rptracker.bridges_scenes import on_rp_activity_recorded
+
+        session = RPSession.objects.create(
+            character=self.char1,
+            character_name=self.char1.key,
+            room=self.room1,
+            room_name=self.room1.key,
+            status=RPSession.Status.ACTIVE,
+        )
+        self.room1.active_scene_id = 4101
+
+        # A table-talk acceptance with no active scene must not be linked to
+        # a scene that opened later, even though room lookup would find it.
+        on_rp_activity_recorded(
+            sender=type(self.char1),
+            character=self.char1,
+            session_id=session.pk,
+            room=self.room1,
+            scene_id=None,
+        )
+        self.assertFalse(session.scene_links.exists())
+
+        # Older callers omit scene_id and retain the room-reference behavior.
+        on_rp_activity_recorded(
+            sender=type(self.char1),
+            character=self.char1,
+            session_id=session.pk,
+            room=self.room1,
+        )
+        self.assertEqual(list(session.scene_links.values_list("scene_id", flat=True)), [4101])
+
     def test_recover_orphaned_sessions(self):
         from evennia_rptracker import tracker
 
@@ -791,6 +823,30 @@ class TestCmdRPTrackerStaffSwitches(EvenniaCommandTest):
         for args in ("", "/review", "/rev"):
             with self.subTest(args=args):
                 self.assertIn("No flagged sessions", self.call(CmdRPTrackerStaff(), args))
+
+    def test_review_lists_only_flagged_sessions_and_says_when_cut_off(self):
+        from evennia_rptracker.commands import CmdRPTrackerStaff
+        from evennia_rptracker.reports import flagged_count
+
+        def add(status, count):
+            RPSession.objects.bulk_create(
+                RPSession(
+                    character=self.char1,
+                    character_name="Char",
+                    status=status,
+                    flagged_at=timezone.now(),
+                )
+                for _ in range(count)
+            )
+
+        for status in RPSession.Status:
+            add(status, 1)
+        self.assertEqual(flagged_count(), 1)
+        add(RPSession.Status.FLAGGED, 19)
+        self.assertNotIn("Showing", self.call(CmdRPTrackerStaff(), "/review"))
+        add(RPSession.Status.FLAGGED, 1)
+        self.assertEqual(flagged_count(), 21)
+        self.assertIn("Showing 20 of 21.", self.call(CmdRPTrackerStaff(), "/review"))
 
 
 class TestResolveDottedDegradesGracefully(EvenniaTest):

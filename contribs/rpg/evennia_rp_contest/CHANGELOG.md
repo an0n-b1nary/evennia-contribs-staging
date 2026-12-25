@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-24
+
+- Use PostgreSQL key-share-compatible identity reservations while an opposed check holds its accepted resources and writes scene-linked records.
+
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.
 - **Breaking:** resolve tags by unique names across configured kinds; remove kind-prefixed selection and offer full names for ambiguous prefixes.
 

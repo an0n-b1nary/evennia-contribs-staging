@@ -5,18 +5,56 @@
   {% include "evennia_xp/_styles.html" %}
 {% endblock %}
 
-{% block titleblock %}My XP{% endblock %}
+{% block titleblock %}{{ page_title }}{% endblock %}
 
 {% block breadcrumbs %}
 <nav aria-label="Breadcrumb" class="evennia-xp-breadcrumb container mt-2">
   <ol class="breadcrumb bg-transparent px-0">
+    {% if staff_view %}
+    <li class="breadcrumb-item"><a href="{% url 'xp-summary' %}">My XP</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{{ character_name }}</li>
+    {% else %}
     <li class="breadcrumb-item active" aria-current="page">My XP</li>
+    {% endif %}
   </ol>
 </nav>
 {% endblock %}
 
 {% block content %}
+{% if staff_view %}
+<h1 class="mb-3">XP — {{ character_name }} (#{{ character_id }}{% if character_deleted %}, deleted{% endif %})</h1>
+{% else %}
 <h1 class="mb-3">My XP{% if character_name %} — {{ character_name }}{% endif %}</h1>
+{% endif %}
+
+{# Staff search, shown even to staff who have no character of their own #}
+{% if is_staff %}
+<div class="card mb-4" role="group" aria-label="Staff actions">
+  <div class="card-body">
+    <p class="text-muted small mb-2">Staff</p>
+    <form method="get" role="search" aria-label="Find a character's XP">
+      <label for="id_character_search">Find a character's XP</label>
+      <div class="d-flex">
+        <input type="search" id="id_character_search" name="character" maxlength="255"
+               value="{{ search_query }}" class="form-control form-control-sm mr-2">
+        <button type="submit" class="btn btn-sm btn-secondary">Search</button>
+      </div>
+    </form>
+    {% if search_query %}
+    <ul class="list-unstyled mt-3 mb-0" aria-label="Matching characters">
+      {% for pk, name in search_results %}
+      <li><a href="{% url 'xp-character' pk %}">{{ name }} (#{{ pk }})</a></li>
+      {% empty %}
+      <li class="text-muted">No character's name contains "{{ search_query }}".</li>
+      {% endfor %}
+    </ul>
+    {% if search_more %}
+    <p class="text-muted small mt-2 mb-0">Showing the first {{ search_results|length }} matches. Type more of the name.</p>
+    {% endif %}
+    {% endif %}
+  </div>
+</div>
+{% endif %}
 
 {% if has_character %}
 {% if downtime_active %}
@@ -79,23 +117,24 @@
 {% endif %}
 {% endif %}
 
-{# Award log #}
-<h2 class="h5 mt-4 mb-2">Award History</h2>
+{# Awards and spends, newest first #}
+<h2 class="h5 mt-4 mb-2">XP History</h2>
 {% if logs %}
 {% if screenreader_mode %}
-<ul aria-label="XP award log">
+<ul aria-label="XP history">
   {% for row in logs %}
   <li>
-    {{ row.awarded_at|date:"Y-m-d" }} —
-    +{{ row.amount }} {{ row.get_source_type_display }}
-    week {{ row.week }}
+    {{ row.at|date:"Y-m-d" }} —
+    {{ row.amount }} {{ row.label }}
+    {% if row.week %}week {{ row.week }}{% endif %}
     {% if row.reason %}({{ row.reason }}){% endif %}
-    {% if row.granted_by_name %}granted by {{ row.granted_by_name }}{% endif %}
+    {% if row.granted_by %}granted by {{ row.granted_by }}{% endif %}
+    {% if row.refunded_at %}<span class="badge badge-secondary">Refunded {{ row.refunded_at|date:"Y-m-d" }}</span>{% endif %}
   </li>
   {% endfor %}
 </ul>
 {% else %}
-<div class="evennia-xp-table-scroll" role="region" aria-label="XP award log" tabindex="0">
+<div class="evennia-xp-table-scroll" role="region" aria-label="XP history" tabindex="0">
 <table role="table" class="evennia-xp-table-stack table table-sm table-striped">
   <thead role="rowgroup">
     <tr role="row">
@@ -109,13 +148,14 @@
   <tbody role="rowgroup">
     {% for row in logs %}
     <tr role="row">
-      <td role="cell"><span class="evennia-xp-cell-label" aria-hidden="true">Date</span>{{ row.awarded_at|date:"Y-m-d" }}</td>
-      <td role="cell"><span class="evennia-xp-cell-label" aria-hidden="true">Source</span>{{ row.get_source_type_display }}</td>
-      <td role="cell" class="text-right"><span class="evennia-xp-cell-label" aria-hidden="true">Amount</span>+{{ row.amount }}</td>
-      <td role="cell"><span class="evennia-xp-cell-label" aria-hidden="true">Week</span>{{ row.week }}</td>
+      <td role="cell"><span class="evennia-xp-cell-label" aria-hidden="true">Date</span>{{ row.at|date:"Y-m-d" }}</td>
+      <td role="cell"><span class="evennia-xp-cell-label" aria-hidden="true">Source</span>{{ row.label }}</td>
+      <td role="cell" class="text-right"><span class="evennia-xp-cell-label" aria-hidden="true">Amount</span>{{ row.amount }}</td>
+      <td role="cell"><span class="evennia-xp-cell-label" aria-hidden="true">Week</span>{{ row.week|default:"—" }}</td>
       <td role="cell" class="text-muted small"><span class="evennia-xp-cell-label" aria-hidden="true">Note</span>
         {% if row.reason %}{{ row.reason }}{% endif %}
-        {% if row.granted_by_name %}<em>(by {{ row.granted_by_name }})</em>{% endif %}
+        {% if row.granted_by %}<em>(by {{ row.granted_by }})</em>{% endif %}
+        {% if row.refunded_at %}<span class="badge badge-secondary">Refunded {{ row.refunded_at|date:"Y-m-d" }}</span>{% endif %}
       </td>
     </tr>
     {% endfor %}
@@ -131,6 +171,6 @@
 {% endif %}
 {% else %}
 {% url 'character-manage' as manage_characters_url %}
-{% include "evennia_xp/_empty_state.html" with message="No playable character is linked to this account yet. Link a character to view its XP balance and award history." action_url=manage_characters_url action_label="Manage Characters" %}
+{% include "evennia_xp/_empty_state.html" with message="No playable character is linked to this account yet. Link a character to view its balance and XP history." action_url=manage_characters_url action_label="Manage Characters" %}
 {% endif %}
 {% endblock %}

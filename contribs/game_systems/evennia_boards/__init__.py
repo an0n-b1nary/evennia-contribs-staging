@@ -21,6 +21,10 @@ Commands (import explicitly when needed):
 
     from evennia_boards.commands import CmdBoard
 
+Creating and changing boards from code:
+
+    from evennia_boards.services import create_board, update_board
+
 Web/API surface (requires [web] extra):
 
     from evennia_boards.views import BoardListView, BoardDetailView
@@ -33,7 +37,7 @@ XP integration (requires [xp] extra — register in your settings):
     XP_ANTIGAMING_SWEEPS += ["evennia_boards.integrations.xp.sweep_cutscene_spam"]
 """
 
-__version__ = "0.6.6"
+__version__ = "0.7.0"
 
 from evennia_boards.signals import board_unread_notified, post_created
 

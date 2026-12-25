@@ -19,10 +19,13 @@ from django.dispatch import receiver
 from evennia_rptracker.signals import rp_activity_recorded
 
 logger = logging.getLogger("evennia")
+_SCENE_UNSET = object()
 
 
 @receiver(rp_activity_recorded)
-def on_rp_activity_recorded(sender, character, session_id, room, **kwargs):
+def on_rp_activity_recorded(
+    sender, character, session_id, room, *, scene_id=_SCENE_UNSET, **kwargs
+):
     """Create an RPSessionSceneLink when a session overlaps with an active scene.
 
     Fires on every qualifying pose in an active RPSession. Does nothing if
@@ -34,7 +37,8 @@ def on_rp_activity_recorded(sender, character, session_id, room, **kwargs):
         session_id (int): RPSession primary key.
         room: The Room typeclass instance.
     """
-    scene_id = getattr(room, "active_scene_id", None)
+    if scene_id is _SCENE_UNSET:
+        scene_id = getattr(room, "active_scene_id", None)
     if not scene_id:
         return
 

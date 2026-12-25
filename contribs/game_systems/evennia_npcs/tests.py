@@ -3,10 +3,13 @@
 """Identity, authorization, durable configuration and lifecycle contracts."""
 
 from datetime import timedelta
+from unittest import skipUnless
 from unittest.mock import patch
 
-from django.db import IntegrityError, transaction
+import evennia
+from django.db import IntegrityError, connection, transaction
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from evennia.utils.test_resources import BaseEvenniaCommandTest, EvenniaTest
 
@@ -228,11 +231,185 @@ class NPCTests(EvenniaTest):
     def test_single_use_token_checks_session_and_actor(self):
         record = self.spawned()
         npc = svc.control(self.char1, record)
-        npc.ndb.npc_puppet_token = (self.account.pk, self.session.sessid + 1, self.char1.pk)
+        _, ticket = svc._begin_full_handoff(self.char1, npc, self.account, self.session)
+        self.addCleanup(svc._FULL_TICKETS.pop, ticket["ticket_id"], None)
+        npc.ndb.npc_puppet_token = {**ticket, "sessid": self.session.sessid + 1}
         self.assertFalse(svc.consume_full_puppet_token(npc, self.account, self.session))
-        npc.ndb.npc_puppet_token = (self.account.pk, self.session.sessid, self.char1.pk)
+        npc.ndb.npc_puppet_token = dict(ticket)
+        self.assertFalse(svc.consume_full_puppet_token(npc, self.account2, self.session))
         self.assertTrue(svc.consume_full_puppet_token(npc, self.account, self.session))
+        npc.ndb.npc_puppet_token = dict(ticket)
         self.assertFalse(svc.consume_full_puppet_token(npc, self.account, self.session))
+
+    def full(self):
+        """Hand this test's session to a freshly spawned NPC."""
+        self.char1.locks.add(f"puppet:pid({self.account.pk})")
+        self.account.puppet_object(self.session, self.char1)
+        record = self.spawned()
+        npc = svc.full_puppet(self.char1, record, self.session)
+        record.refresh_from_db()
+        self.assertIs(self.session.puppet, npc)
+        self.assertEqual(record.control_mode, "full")
+        return record, npc
+
+    @override_settings(NPCS_ALLOW_FULL_PUPPET=True)
+    def test_full_puppet_is_controlled_with_or_without_a_named_session(self):
+        """Combat resolves its subject from the character alone."""
+        _, npc = self.full()
+        self.assertEqual(svc.controlled(npc, self.session), (npc, self.char1))
+        self.assertEqual(svc.controlled(npc), (npc, self.char1))
+        receipt = svc._receipt(self.session)
+        svc._clear_receipt(self.session, receipt["ticket_id"])
+        for session in (self.session, None):
+            with self.assertRaisesMessage(svc.NPCError, "no matching session receipt"):
+                svc.controlled(npc, session)
+
+    def portal_sync(self, **data):
+        """Deliver what the Portal sends when a client resizes its window."""
+        data = {"server_data": {}, "conn_time": 1.0, "protocol_flags": {}, **data}
+        evennia.SESSION_HANDLER.portal_session_sync({"sessid": self.session.sessid, **data})
+
+    @override_settings(NPCS_ALLOW_FULL_PUPPET=True)
+    def test_full_puppet_survives_a_window_resize(self):
+        _, npc = self.full()
+        self.portal_sync()
+        self.assertEqual(svc.controlled(npc, self.session), (npc, self.char1))
+        with self.captureOnCommitCallbacks(execute=True):
+            svc.return_from_full(npc, self.session)
+        self.assertIs(self.session.puppet, self.char1)
+
+    @override_settings(NPCS_ALLOW_FULL_PUPPET=True)
+    def test_full_puppet_receipt_is_carried_across_a_restart(self):
+        record, npc = self.full()
+        for hook in ("at_server_reload", "at_server_shutdown"):
+            with self.subTest(hook=hook):
+                if self.session.puppet != npc:
+                    svc.full_puppet(self.char1, record, self.session)
+                self.portal_sync()
+                getattr(npc, hook)()
+                carried = self.session.get_sync_data()["server_data"]
+                # The restarted Server builds its sessions from this data alone.
+                self.session.nattributes.clear()
+                self.portal_sync(server_data=carried)
+                self.assertEqual(svc.reconcile_full_bindings(), 0)
+                self.assertEqual(svc.controlled(npc, self.session), (npc, self.char1))
+                with self.captureOnCommitCallbacks(execute=True):
+                    svc.return_from_full(npc, self.session)
+                self.portal_sync(server_data=carried)
+                self.assertIsNone(svc._receipt(self.session))
+
+    @override_settings(NPCS_ALLOW_FULL_PUPPET=True)
+    def test_a_freeze_refuses_a_full_puppet_without_removing_it(self):
+        record, npc = self.full()
+        with override_settings(NPCS_FROZEN=True), self.assertRaises(svc.NPCError):
+            svc.controlled(npc, self.session)
+        self.assertIs(self.session.puppet, npc)
+        record.refresh_from_db()
+        self.assertEqual((record.control_mode, record.controller_id), ("full", self.char1.pk))
+        self.assertEqual(svc.controlled(npc, self.session), (npc, self.char1))
+
+    @override_settings(NPCS_ALLOW_FULL_PUPPET=True)
+    def test_return_from_full_restores_the_character_once(self):
+        record, npc = self.full()
+        with self.captureOnCommitCallbacks(execute=True):
+            svc.return_from_full(npc, self.session)
+        self.assertIs(self.session.puppet, self.char1)
+        self.assertIsNone(svc._receipt(self.session))
+        record.refresh_from_db()
+        self.assertEqual((record.controller_id, record.control_mode), (None, ""))
+        with self.assertRaises(svc.NPCError):
+            svc.return_from_full(npc, self.session)
+        self.assertIs(self.session.puppet, self.char1)
+
+    @override_settings(NPCS_ALLOW_FULL_PUPPET=True)
+    def test_despawning_a_full_puppet_returns_its_player(self):
+        record, _ = self.full()
+        with self.captureOnCommitCallbacks(execute=True):
+            svc.despawn(self.char1, record)
+        self.assertIs(self.session.puppet, self.char1)
+        record.refresh_from_db()
+        self.assertIsNotNone(record.despawned_at)
+        self.assertIsNone(record.controller_id)
+
+    @override_settings(NPCS_ALLOW_FULL_PUPPET=True)
+    def test_failed_handoff_returns_the_player_and_retires_the_binding(self):
+        self.char1.locks.add(f"puppet:pid({self.account.pk})")
+        self.account.puppet_object(self.session, self.char1)
+        record = self.spawned()
+        with (
+            patch.object(svc, "_finalize_full_handoff", side_effect=svc.NPCError("lost")),
+            self.captureOnCommitCallbacks(execute=True),
+            self.assertRaisesMessage(svc.NPCError, "lost"),
+        ):
+            svc.full_puppet(self.char1, record, self.session)
+        self.assertIs(self.session.puppet, self.char1)
+        self.assertIsNone(svc._receipt(self.session))
+        record.refresh_from_db()
+        self.assertEqual((record.controller_id, record.control_mode), (None, ""))
+        self.assertNotIn(record.pk, svc._FULL_IN_FLIGHT)
+
+    @override_settings(NPCS_ALLOW_FULL_PUPPET=True)
+    def test_player_can_leave_after_their_own_character_is_deleted(self):
+        record, npc = self.full()
+        self.char1.delete()
+        with self.assertRaises(svc.NPCError):
+            svc.controlled(npc, self.session)
+        with self.captureOnCommitCallbacks(execute=True):
+            svc.return_from_full(npc, self.session)
+        self.assertIsNone(self.session.puppet)
+        self.assertIsNone(svc._receipt(self.session))
+        record.refresh_from_db()
+        self.assertEqual(record.control_mode, "")
+
+    @skipUnless(connection.vendor == "sqlite", "SQLite's single writer only")
+    def test_resolving_a_request_writes_before_it_reads(self):
+        """A transaction that reads first fails with "database is locked"."""
+        request = svc.request_permission(self.char2, self.blueprint)
+        with CaptureQueriesContext(connection) as queries:
+            svc.resolve_request(self.char1, request.pk, approved=True)
+        statements = [query["sql"] for query in queries]
+        begin = next(i for i, sql in enumerate(statements) if sql.startswith("SAVEPOINT"))
+        self.assertTrue(statements[begin + 1].startswith("UPDATE"), statements[begin + 1])
+
+    def test_a_stale_binding_cannot_retire_its_successor(self):
+        record = self.spawned()
+        svc.control(self.char1, record)
+        record.refresh_from_db()
+        stale = svc._snapshot(record)
+        svc.release(self.char1)
+        svc.control(self.char1, record)
+        record.refresh_from_db()
+        self.assertGreater(record.control_epoch, stale[3])
+        self.assertFalse(svc._retire_snapshot(stale))
+        record.refresh_from_db()
+        self.assertEqual(record.controller_id, self.char1.pk)
+        self.assertEqual(record.control_mode, "virtual")
+
+    @override_settings(NPCS_ALLOW_FULL_PUPPET=True)
+    def test_startup_keeps_matching_receipts_and_finishes_pending_ones(self):
+        record, npc = self.full()
+        self.assertEqual(svc.reconcile_full_bindings(), 0)
+        NPCSpawnRecord.objects.filter(pk=record.pk).update(control_mode="entering_full")
+        self.assertEqual(svc.reconcile_full_bindings(), 0)
+        record.refresh_from_db()
+        self.assertEqual((record.control_mode, record.controller_id), ("full", self.char1.pk))
+        self.assertIs(self.session.puppet, npc)
+
+    @override_settings(NPCS_ALLOW_FULL_PUPPET=True)
+    def test_startup_retires_full_bindings_without_a_session(self):
+        for mode in ("full", "entering_full"):
+            with self.subTest(mode=mode):
+                self.account.puppet_object(self.session, self.char1)
+                template = svc.create_blueprint(self.char1, f"Stranded {mode}", "template")
+                record = svc.spawn(self.char1, template)
+                svc.control(self.char1, record)
+                # The restored session still plays the character: the server
+                # stopped before Evennia synchronized the handoff.
+                NPCSpawnRecord.objects.filter(pk=record.pk).update(control_mode=mode)
+                self.assertEqual(svc.reconcile_full_bindings(), 1)
+                record.refresh_from_db()
+                self.assertEqual((record.controller_id, record.control_mode), (None, ""))
+                self.assertIs(self.session.puppet, self.char1)
 
     def test_freeze_and_hide_allow_release_and_despawn_only(self):
         record = self.spawned()
@@ -365,6 +542,32 @@ class NPCCommandTests(BaseEvenniaCommandTest):
         if text is not None:
             self.assertIn(text, output)
         return output
+
+    def test_requests_lists_only_undecided_requests(self):
+        blueprint = svc.create_blueprint(self.char1, "Field Guard")
+        request = svc.request_permission(self.char2, blueprint, "A cameo")
+        self.assertEqual(svc.pending_request_count(), 1)
+        self.assertNotIn("Showing", self.expect(CmdNPC(), "/requests", "A cameo"))
+        svc.resolve_request(self.char1, request.pk, approved=False)
+        self.assertEqual(svc.pending_request_count(), 0)
+        self.expect(CmdNPC(), "/requests", "No pending NPC requests.")
+
+    def test_requests_says_when_rows_are_cut_off(self):
+        def fill(owner, name, count):
+            blueprint = svc.create_blueprint(owner, name)
+            NPCPermissionRequest.objects.bulk_create(
+                NPCPermissionRequest(blueprint=blueprint, requester_name=f"Player {number}")
+                for number in range(count)
+            )
+
+        fill(self.char2, "Owned", 50)
+        owned = self.expect(CmdNPC(), "/requests", "Player 49", caller=self.char2)
+        self.assertNotIn("Showing", owned)
+        fill(self.char2, "Also owned", 2)
+        fill(self.char1, "Not theirs", 3)
+        self.assertEqual(svc.pending_request_count(), 55)
+        self.expect(CmdNPC(), "/requests", "Showing 50 of 55.")
+        self.expect(CmdNPC(), "/requests", "Showing 50 of 52.", caller=self.char2)
 
     def test_single_stat_updates_preserve_other_stats_and_require_management(self):
         blueprint = svc.create_blueprint(self.char1, "Field Guard")

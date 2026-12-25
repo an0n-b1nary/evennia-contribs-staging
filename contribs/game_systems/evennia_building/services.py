@@ -12,7 +12,7 @@ from django.conf import settings
 from django.core import signing
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import F
+from django.db.models import F, OuterRef, Subquery
 from evennia.objects.models import ObjectDB
 from evennia.utils.create import create_object
 
@@ -887,6 +887,28 @@ def submit(actor, project, *, expected_version, acknowledgement):
     return submission
 
 
+def pending_submissions():
+    """Return the submissions staff can review now: each submitted project's latest revision.
+
+    This only reads and does not check permissions: call it for staff.
+    """
+    latest = BuildSubmission.objects.filter(project_id=OuterRef("project_id")).order_by("-revision")
+    return (
+        BuildSubmission.objects.filter(
+            project__state="submitted",
+            review__isnull=True,
+            pk=Subquery(latest.values("pk")[:1]),
+        )
+        .select_related("project")
+        .order_by("pk")
+    )
+
+
+def pending_submission_count():
+    """Return how many submissions await review."""
+    return pending_submissions().count()
+
+
 def _current(submission):
     BuildProject.objects.filter(pk=submission.project_id).update(version=F("version"))
     project = BuildProject.objects.select_for_update().get(pk=submission.project_id)
@@ -1113,26 +1135,80 @@ def set_locked(actor, property, locked):
 
 
 @atomic_objects
-def set_resident(actor, property, character, *, remove=False, can_install=False):
+def set_resident(
+    actor, property, character, *, remove=False, can_install=None, can_manage_places=None
+):
     property = _property(property, actor)
     _character(character)
     if character.pk == property.owner_id:
         raise ValidationError("Choose another character.")
+    existing = Resident.objects.filter(property=property, character=character).first()
     if remove:
-        Resident.objects.filter(property=property, character=character).delete()
+        if existing:
+            existing.delete()
+            _changed(property, actor, "resident_removed", character=character.pk)
+        return None
     else:
-        if type(can_install) is not bool:
+        if can_install is not None and type(can_install) is not bool:
             raise ValidationError("Installation permission must be explicit.")
-        Resident.objects.update_or_create(
-            property=property, character=character, defaults={"can_install": can_install}
-        )
+        if can_manage_places is not None and type(can_manage_places) is not bool:
+            raise ValidationError("Place-management permission must be explicit.")
+        if can_install is None:
+            can_install = existing.can_install if existing else False
+        if can_manage_places is None:
+            can_manage_places = existing.can_manage_places if existing else False
+        if type(can_install) is not bool or type(can_manage_places) is not bool:
+            raise ValidationError("Resident permissions must be explicit.")
+        if existing and (existing.can_install, existing.can_manage_places) == (
+            can_install,
+            can_manage_places,
+        ):
+            return existing
+        if existing:
+            existing.can_install = can_install
+            existing.can_manage_places = can_manage_places
+            existing.save(update_fields=["can_install", "can_manage_places"])
+        else:
+            existing = Resident.objects.create(
+                property=property,
+                character=character,
+                can_install=can_install,
+                can_manage_places=can_manage_places,
+            )
     _changed(
         property,
         actor,
-        "resident_removed" if remove else "resident_set",
+        "resident_set",
         character=character.pk,
         can_install=can_install,
+        can_manage_places=can_manage_places,
     )
+    return existing
+
+
+@atomic_objects
+def set_resident_place_permission(actor, property, character, *, allowed):
+    """Grant or revoke place management without changing other resident rights."""
+    property = _property(property, actor)
+    _character(character)
+    if type(allowed) is not bool:
+        raise ValidationError("Place-management permission must be explicit.")
+    resident = Resident.objects.filter(property=property, character=character).first()
+    if resident is None:
+        raise ValidationError("Add this character as a resident before changing this grant.")
+    if resident.can_manage_places == allowed:
+        return resident
+    resident.can_manage_places = allowed
+    resident.save(update_fields=["can_manage_places"])
+    _changed(
+        property,
+        actor,
+        "resident_places_granted" if allowed else "resident_places_revoked",
+        character=character.pk,
+        can_install=resident.can_install,
+        can_manage_places=allowed,
+    )
+    return resident
 
 
 @atomic_objects

@@ -40,6 +40,7 @@
      data-region-url-template="{{ region_url_template }}"
      data-scene-url-template="{{ scene_url_template }}"
      data-event-url-template="{{ event_url_template }}"
+     {% if blend_shapes %}data-blend-shapes="{{ blend_shapes }}"{% endif %}
      data-layers='[{% for layer in layers %}{"id": {{ layer.id }}, "name": "{{ layer.name|escapejs }}", "elevation": {{ layer.elevation }}, "is_current": {{ layer.is_current|yesno:"true,false" }}}{% if not forloop.last %},{% endif %}{% endfor %}]'>
 </div>
 {% comment %} The room panel. A sibling of the map rather than a child, because

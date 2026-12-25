@@ -28,7 +28,11 @@ class NPCCharacterMixin:
     def access(self, accessing_obj, access_type="read", default=False, **kwargs):
         if access_type == "puppet":
             token = self.ndb.npc_puppet_token
-            return bool(token and token[0] == accessing_obj.pk)
+            return bool(
+                isinstance(token, dict)
+                and token.get("npc_id") == self.pk
+                and token.get("account_id") == getattr(accessing_obj, "pk", None)
+            )
         return super().access(accessing_obj, access_type=access_type, default=default, **kwargs)
 
     def get_rating(self, stat_key):
@@ -69,9 +73,28 @@ class NPCCharacterMixin:
         record = record_for(self)
         if account and account.db._last_puppet == self:
             account.db._last_puppet = record.controller if record else None
-        release_npc(self)
+        release_npc(self, session=session, restore=False)
         # A spawned NPC stays on the grid when its player returns to a PC.
         # DefaultCharacter would stash it off-grid like a logged-out player.
+
+    def at_server_reload(self):
+        from .services import carry_receipts
+
+        super().at_server_reload()
+        carry_receipts(self)
+
+    def at_server_shutdown(self):
+        # Also called for a reset, which keeps players connected.
+        from .services import carry_receipts
+
+        super().at_server_shutdown()
+        carry_receipts(self)
+
+    def place_delivery_recipient(self, room, seat):
+        """Return receipt-fenced recipients for one Places seat."""
+        from .services import place_delivery_recipient
+
+        return place_delivery_recipient(room, seat)
 
     def at_object_delete(self):
         from .services import _release, record_for

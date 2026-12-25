@@ -447,7 +447,10 @@ class WorkflowAgreementTests(unittest.TestCase):
         for index, (name, step) in enumerate(steps):
             with self.subTest(step=name, index=index):
                 conditions = re.findall(r"(?m)^        if: (.*)$", step)
-                self.assertEqual(conditions, ["${{ !cancelled() }}"])
+                self.assertEqual(
+                    conditions,
+                    ["${{ !cancelled() && matrix.group == 'a' }}"],
+                )
                 self.assertNotIn("notice_upgrades", step)
         # Only the upgrades archive base commits and need the full history.
         self.assertIn("fetch-depth: 0", block)
@@ -483,10 +486,9 @@ class WorkflowAgreementTests(unittest.TestCase):
         self.assertNotIn("ci_run_topics_upgrade.py", workflow_jobs()["notices-sources"])
 
     def test_grouped_profiles_run_in_exactly_one_group(self):
-        # building-partners and economy-partners split their profiles into
-        # matrix groups (#249, #313). An ungated profile runs in every group,
-        # one gated on two groups runs twice, and one gated on an unknown
-        # group never runs.
+        # Building, economy and notices-sources split their profiles into
+        # matrix groups (#249, #313, #196). One gated on two groups runs twice,
+        # and one gated on an unknown group never runs.
         jobs = workflow_jobs()
         grouped = {}
         for job, block in jobs.items():
@@ -494,7 +496,9 @@ class WorkflowAgreementTests(unittest.TestCase):
             if matrix:
                 groups = [value.strip() for value in matrix.group(1).split(",")]
                 grouped[job] = (groups, block)
-        self.assertLessEqual({"building-partners", "economy-partners"}, set(grouped))
+        self.assertLessEqual(
+            {"building-partners", "economy-partners", "notices-sources"}, set(grouped)
+        )
         # A job gated on matrix.group but missed above (a block-style list, or a
         # comment after the list) would go unchecked.
         self.assertEqual(
@@ -512,7 +516,10 @@ class WorkflowAgreementTests(unittest.TestCase):
                     conditions = re.findall(r"(?m)^        if: (.*)$", step)
                     self.assertEqual(len(conditions), 1)
                     gate = re.fullmatch(
-                        r"\$\{\{ !cancelled\(\) && matrix\.group == '(\w+)' \}\}", conditions[0]
+                        r"\$\{\{ !cancelled\(\) && matrix\.group == '(\w+)'"
+                        r"(?: && contains\(fromJSON\(needs\.scope\.outputs\.notice_upgrades\), "
+                        r"'[\w-]+'\))? \}\}",
+                        conditions[0],
                     )
                     self.assertIsNotNone(gate, conditions[0])
                     self.assertIn(gate.group(1), groups)
@@ -521,6 +528,40 @@ class WorkflowAgreementTests(unittest.TestCase):
                 self.assertIn("fail-fast: false", block)
                 self.assertEqual(len(groups), len(set(groups)))
                 self.assertEqual(set(used), set(groups))  # no group is empty
+
+    def test_notices_populated_phases_keep_their_selection_and_run_once(self):
+        block = workflow_jobs()["notices-sources"]
+        expected = {
+            "resources": "a",
+            "xp": "a",
+            "plots": "a",
+            "social": "b",
+            "boards": "b",
+            "moderation": "b",
+            "lore": "b",
+            "calendar": "b",
+            "pre-foundation": "b",
+        }
+        steps = [
+            (name, step) for name, step in workflow_steps(block) if name.startswith("Populated ")
+        ]
+        self.assertEqual(len(steps), len(expected))
+        for source, group in expected.items():
+            with self.subTest(source=source):
+                matches = [
+                    step
+                    for _name, step in steps
+                    if f"outputs.notice_upgrades), '{source}')" in step
+                ]
+                self.assertEqual(len(matches), 1)
+                condition = re.search(r"(?m)^        if: (.*)$", matches[0])
+                self.assertIsNotNone(condition)
+                self.assertEqual(
+                    condition.group(1),
+                    "${{ !cancelled() && matrix.group == "
+                    f"'{group}' && contains(fromJSON(needs.scope.outputs.notice_upgrades), "
+                    f"'{source}') }}}}",
+                )
 
     def test_every_script_a_job_runs_selects_that_job(self):
         # A change to a runner must select the job that runs it (#301).

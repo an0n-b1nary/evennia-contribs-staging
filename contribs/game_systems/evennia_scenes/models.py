@@ -86,6 +86,10 @@ class Scene(AbstractArchived):
         default=Status.OPEN,
         db_index=True,
     )
+    # Changes only when a closed scene runs again, however it was reopened. An
+    # action accepted before a close cannot be appended to the next run of the
+    # same scene id. ``save`` owns the value; a stale copy cannot rewind it.
+    run_revision = models.PositiveIntegerField(default=1)
     privacy = models.CharField(
         max_length=13,
         choices=Privacy.choices,
@@ -150,6 +154,8 @@ class Scene(AbstractArchived):
             and (
                 self.status == self.Status.CLOSED
                 or self.is_archived
+                # A full save, such as Django admin's, may reopen the scene.
+                or (update_fields is None and self.scene_number is not None)
                 or (
                     update_fields is not None
                     and {"status", "is_archived"}.intersection(update_fields)
@@ -162,6 +168,20 @@ class Scene(AbstractArchived):
             # cannot reopen the consent window between the two writes.
             with transaction.atomic():
                 type(self).all_objects.filter(pk=self.pk).update(ended_at=F("ended_at"))
+                previous = (
+                    type(self)
+                    .all_objects.filter(pk=self.pk)
+                    .values("status", "run_revision")
+                    .first()
+                )
+                if previous:
+                    reopened = previous["status"] == self.Status.CLOSED and self.status in (
+                        self.Status.OPEN,
+                        self.Status.ACTIVE,
+                    )
+                    self.run_revision = previous["run_revision"] + int(reopened)
+                    if reopened and update_fields is not None:
+                        kwargs["update_fields"] = set(update_fields) | {"run_revision"}
                 self._check_scene_number()
                 return super().save(*args, **kwargs)
 
@@ -624,11 +644,19 @@ class LogEntry(models.Model):
         DICE = "dice", "Dice"
         COMBAT = "combat", "Combat"
         SYSTEM = "system", "System"
+        TABLE_TALK = "table_talk", "Table talk"
 
     # IC log types: only these (when they count as activity) can seat a
     # character, count a pose or start a scene. A membership test, so a type
     # added later neither seats nor counts until it is named here.
-    IC_LOG_TYPES = (LogType.POSE, LogType.EMIT, LogType.SAY, LogType.DICE, LogType.COMBAT)
+    IC_LOG_TYPES = (
+        LogType.POSE,
+        LogType.EMIT,
+        LogType.SAY,
+        LogType.DICE,
+        LogType.COMBAT,
+        LogType.TABLE_TALK,
+    )
 
     scene = models.ForeignKey(
         Scene,
@@ -646,6 +674,12 @@ class LogEntry(models.Model):
         max_length=255,
         blank=True,
         help_text="Denormalized author name for display after deletion.",
+    )
+    place_name = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        help_text="Stored place label for table-talk entries; no Place foreign key.",
     )
     content = models.TextField(
         help_text="The full pose/say/emit/ooc/system text.",
@@ -674,6 +708,13 @@ class LogEntry(models.Model):
     def __str__(self):
         return f"LogEntry #{self.pk} ({self.get_log_type_display()}) by {self.author_name}"
 
+    def get_log_type_display(self):
+        """Include the immutable place label in every existing log reader."""
+        if self.log_type == self.LogType.TABLE_TALK and self.place_name:
+            return f"Table talk at {self.place_name}"
+        choices = dict(self._meta.get_field("log_type").flatchoices)
+        return choices.get(self.log_type, self.log_type)
+
     def soft_delete(self):
         """Soft-delete this entry."""
         self.is_deleted = True
@@ -681,7 +722,15 @@ class LogEntry(models.Model):
 
     @classmethod
     def create_entry(
-        cls, scene, author, content, log_type="pose", *, counts_as_activity=True, seated=False
+        cls,
+        scene,
+        author,
+        content,
+        log_type="pose",
+        *,
+        counts_as_activity=True,
+        seated=False,
+        place_name="",
     ):
         """
         Create a new log entry in the scene.
@@ -711,6 +760,8 @@ class LogEntry(models.Model):
             ``seat_refused`` attribute is True when an IC entry was logged
             for an author without a seat. This method sends no messages.
         """
+        if log_type == cls.LogType.TABLE_TALK and not str(place_name).strip():
+            raise ValueError("Table-talk entries require a stored place name.")
         current_max = (
             cls.objects.filter(scene=scene)
             .aggregate(max_order=models.Max("order"))
@@ -723,6 +774,7 @@ class LogEntry(models.Model):
             author_name=author.key if author else "System",
             content=content,
             log_type=log_type,
+            place_name=place_name if log_type == cls.LogType.TABLE_TALK else "",
             order=current_max + 1,
         )
         entry.seat_refused = False

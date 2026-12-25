@@ -37,6 +37,17 @@ def get_build(character) -> CharacterBuild | None:
     return CharacterBuild.objects.filter(character_id=character.id).first()
 
 
+def awaiting_review_count() -> int | None:
+    """How many finalized sheets await staff, or None when approval isn't required.
+
+    `+chargen/list finalized` lists the same sheets. This only reads and does not
+    check permissions: call it for staff.
+    """
+    if not conf.require_approval():
+        return None
+    return CharacterBuild.objects.filter(status=CharacterBuild.Status.FINALIZED).count()
+
+
 def ensure_build(character) -> CharacterBuild:
     build, _ = CharacterBuild.objects.get_or_create(
         character_id=character.id, defaults={"character_name": character.key}

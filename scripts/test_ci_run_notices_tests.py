@@ -531,7 +531,7 @@ class NoticeRunnerTests(unittest.TestCase):
 
 
 class XPNoticeRunnerTests(unittest.TestCase):
-    def test_core_xp_runs_without_links_fixture_or_runner(self):
+    def test_core_xp_runs_with_links_unregistered_and_no_fixture_or_runner(self):
         with tempfile.TemporaryDirectory() as temporary:
             game = Path(temporary)
             (game / "server/conf").mkdir(parents=True)
@@ -556,7 +556,7 @@ class XPNoticeRunnerTests(unittest.TestCase):
             self.assertNotIn("TEST_RUNNER", namespace)
             self.assertEqual(
                 set(namespace["XP_ABSENT_PARTNERS"]),
-                {"evennia_links", "evennia_notices", "evennia_accessibility"},
+                {"evennia_notices", "evennia_accessibility"},
             )
 
 

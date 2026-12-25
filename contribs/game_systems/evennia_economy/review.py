@@ -25,6 +25,19 @@ def _notify(title, description):
         logger.exception("Economy staff review hook failed; flag retained in +economy/flags")
 
 
+def unreviewed_flags():
+    """Return every flag staff have not marked reviewed, newest first.
+
+    This only reads and does not check permissions: call it for staff.
+    """
+    return ReviewFlag.objects.filter(reviewed=False).order_by("-pk")
+
+
+def unreviewed_count():
+    """Return how many flags staff have not marked reviewed."""
+    return unreviewed_flags().count()
+
+
 def flag_event(kind, event_key, title, description, *, entry=None):
     flag, created = ReviewFlag.objects.get_or_create(
         event_key=event_key,

@@ -9,6 +9,29 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-24
+
+### Added
+
+- `MAPS_TERRAIN_BLEND` lists the terrains that blend, lowest first. They meet along a
+  drawn edge instead of a straight line, on the static and the live map, with no extra
+  art: one set of edge shapes applies to each terrain's sprite or colour. A terrain that
+  isn't listed keeps crisp square edges. Unset, both maps look as before. See "Blending
+  terrain edges" in the README.
+- Edges are worked out from the rooms the viewer may see. A hidden room's neighbours are
+  drawn exactly as if its cell were empty.
+- The tile feed carries `blend` on every tile: null when blending is off, otherwise the
+  pieces to draw at each corner of the cell. `build_svg_context()` returns the same data
+  per tile, and the terrain layers as `art`.
+
+### Changed
+
+- With blending on, the live map draws terrain as one layer beneath the cells, and each
+  cell is a transparent outline that keeps the border, hover, tooltip, live-scene border
+  and click. A host that overrides `plane_live_map.html` needs its new
+  `data-blend-shapes` attribute to get blended edges. A host that themes
+  `--evennia-maps-portal-fill` should use an opaque colour, or terrain shows through.
+
 ## [0.15.0] - 2026-12-12
 
 ### Added

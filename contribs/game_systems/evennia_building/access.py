@@ -102,6 +102,12 @@ def room_permission(actor, room, action):
             and Resident.objects.filter(
                 property=record.property, character=actor, can_install=True
             ).exists()
+        ) or (
+            action == "manage_places"
+            and _override_allows(record, actor)
+            and Resident.objects.filter(
+                property=record.property, character=actor, can_manage_places=True
+            ).exists()
         )
     frontier = FrontierRoom.objects.select_related("frontier").filter(object_id=room.pk).first()
     if frontier:

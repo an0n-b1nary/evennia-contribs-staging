@@ -715,6 +715,8 @@ class CmdProperty(BuildingCommand):
     +property/unlock               Unlock it.
     +property/resident <character> Add residence without installation rights.
     +property/installer <character> Add residence with installation rights.
+    +property/placegrant <character> Grant resident place-management rights.
+    +property/placerevoke <character> Revoke resident place-management rights.
     +property/unresident <character> Remove residence.
     +property/invite <character>   Invite with entry and map rights.
     +property/entry <character>    Invite with entry only.
@@ -737,6 +739,8 @@ class CmdProperty(BuildingCommand):
         "unlock",
         "resident",
         "installer",
+        "placegrant",
+        "placerevoke",
         "unresident",
         "invite",
         "entry",
@@ -779,7 +783,7 @@ class CmdProperty(BuildingCommand):
                 lines.append("Rooms: " + ", ".join(f"{room.dbref} {room.key}" for room in rooms))
                 if obj.owner_id == actor.pk or is_staff(actor):
                     lines.extend(
-                        f"Resident {row.character.key}: install={row.can_install}"
+                        f"Resident {row.character.key}: install={row.can_install}, places={row.can_manage_places}"
                         for row in obj.residents.select_related("character")
                     )
                     lines.extend(
@@ -828,7 +832,18 @@ class CmdProperty(BuildingCommand):
                 obj,
                 support.character(actor, self.bare()),
                 remove=switch == "unresident",
-                can_install=switch == "installer",
+                can_install=True
+                if switch == "installer"
+                else False
+                if switch == "resident"
+                else None,
+            )
+        elif switch in {"placegrant", "placerevoke"}:
+            services.set_resident_place_permission(
+                actor,
+                obj,
+                support.character(actor, self.bare()),
+                allowed=switch == "placegrant",
             )
         elif switch in {"invite", "entry", "maps", "uninvite"}:
             row = services.invite(

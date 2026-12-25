@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
 """
-BoardsAuthoringMixin — shared base for evennia_boards write views.
+Shared bases for evennia_boards write views.
 
-Provides LoginRequiredMixin enforcement, cached character resolution, and
+BoardsAuthoringMixin is for writing posts. BoardStaffMixin is for managing
+boards, which needs staff but no character.
+
+BoardsAuthoringMixin provides LoginRequiredMixin enforcement, cached character resolution, and
 get_permission_target() / check_permission() hooks. Requires [web] extra.
 """
 
@@ -11,7 +14,7 @@ from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import PermissionDenied
 from evennia.objects.models import ObjectDB
 
-from evennia_boards.permissions import require_character
+from evennia_boards.permissions import is_staff_user, require_character
 
 
 class BoardsAuthoringMixin(LoginRequiredMixin):
@@ -78,3 +81,20 @@ class BoardsAuthoringMixin(LoginRequiredMixin):
         context = super().get_context_data(**kwargs)
         context["acting_character"] = ObjectDB.objects.filter(pk=self.get_character()).first()
         return context
+
+
+class BoardStaffMixin(LoginRequiredMixin):
+    """Mixin for views that manage boards. Staff only; no character needed.
+
+    Managing a board isn't posting on one, so a communication restriction
+    doesn't apply either.
+    """
+
+    login_url = "/accounts/login/"
+
+    def dispatch(self, request, *args, **kwargs):
+        if request.user.is_authenticated and not is_staff_user(request):
+            raise PermissionDenied("Only staff can manage boards.")
+        response = super().dispatch(request, *args, **kwargs)
+        response["Cache-Control"] = "private, no-store"
+        return response

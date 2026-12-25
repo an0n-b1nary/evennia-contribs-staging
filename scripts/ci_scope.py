@@ -160,6 +160,33 @@ JOBS = {
         },
         ("scripts/ci_building_partner_tests.py",),
     ),
+    "places-partners": (
+        {
+            "evennia_links",
+            "evennia_posing",
+            "evennia_building",
+            "evennia_scenes",
+            "evennia_rptracker",
+            "evennia_npcs",
+            "evennia_rp_contest",
+            "evennia_social",
+            "evennia_rp_combat",
+            "evennia_rp_crafting",
+        },
+        (
+            "scripts/ci_run_places_tests.py",
+            "scripts/ci_places_partner_tests.py",
+            "scripts/playtest.py",
+            "scripts/test_playtest.py",
+            "scripts/playtesting/scenarios.py",
+            "example_game/server/conf/settings.py",
+            "example_game/commands/default_cmdsets.py",
+            "example_game/world/sandbox/apps.py",
+            "example_game/world/sandbox/glue.py",
+            "example_game/world/sandbox/test_places.py",
+            "example_game/world/sandbox/management/commands/seed_sandbox.py",
+        ),
+    ),
     "resources-partners": (
         {
             "evennia_rp_resources",
@@ -315,6 +342,7 @@ NO_PARTNER_JOB = (
     "scripts/test_ci_profile.py",
     "scripts/test_ci_run_partner_tests.py",
     "scripts/test_ci_run_notices_tests.py",
+    "scripts/test_ci_run_places_tests.py",
     "scripts/test_ci_scope.py",
 )
 

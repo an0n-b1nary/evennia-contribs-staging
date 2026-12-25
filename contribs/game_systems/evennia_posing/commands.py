@@ -28,10 +28,12 @@ Add to your CharacterCmdSet::
     self.add(CmdHighlight)
 """
 
+from evennia import CmdSet
 from evennia.commands.default.general import CmdPose as DefaultCmdPose
 from evennia.commands.default.muxcommand import MuxCommand
 
 from evennia_links.command_syntax import StrictSwitchMixin
+from evennia_posing import places as place_services
 from evennia_posing.highlighting import format_pose_time
 
 
@@ -237,7 +239,12 @@ class CmdPot(StrictSwitchMixin, MuxCommand):
             caller.msg("You have no location.")
             return
 
-        characters = caller.location.get_characters_by_pose_time()
+        get_pose_order = getattr(caller.location, "get_pose_order", None)
+        characters = (
+            get_pose_order(caller)
+            if callable(get_pose_order)
+            else caller.location.get_characters_by_pose_time()
+        )
         if not characters:
             caller.msg("No characters here.")
             return
@@ -554,3 +561,177 @@ class CmdHighlight(StrictSwitchMixin, MuxCommand):
 
         else:
             caller.msg(f"|wUnknown switch:|n /{switch}. See |whelp +highlight|n.")
+
+
+class CmdPlaces(StrictSwitchMixin, MuxCommand):
+    """
+    List the places in this room and who is at each one.
+
+    Usage:
+      +places
+
+    Places are named spots in a room, such as a table or a balcony. Join one
+    with +place/join, then talk to the people there with tt.
+    """
+
+    key = "+places"
+    aliases = []  # noqa: RUF012
+    help_category = "Roleplaying"
+    locks = "cmd:all()"
+    switch_options = ()
+
+    def func(self):
+        if self.args.strip():
+            self.caller.msg("Usage: +places")
+            return
+        room = getattr(self.caller, "location", None)
+        try:
+            self.caller.msg(place_services.format_places(room, self.caller, detail=True))
+        except place_services.PlaceError as exc:
+            self.caller.msg(str(exc))
+
+
+class CmdPlace(StrictSwitchMixin, MuxCommand):
+    """
+    Join or leave a place in this room, or manage the room's places.
+
+    Usage:
+      +place/join <place>
+      +place/leave
+
+    If you manage this room:
+      +place/create <name>
+      +place/desc <place>=<description>
+      +place/capacity <place>=<number or unlimited>
+      +place/murmur <place>=<on or off>
+      +place/remove <place>
+
+    You can be at one place at a time, and leaving the room leaves the place.
+    New places are silent: nobody else notices table talk. With murmur on, the
+    rest of the room sees that someone spoke there, but not what they said.
+    Removing a place gets everyone there up.
+
+    Example:
+      +place/create Corner Table
+      +place/capacity Corner Table=4
+    """
+
+    key = "+place"
+    aliases = []  # noqa: RUF012
+    help_category = "Roleplaying"
+    locks = "cmd:all()"
+    switch_options = ("join", "leave", "create", "desc", "remove", "capacity", "murmur")
+
+    def func(self):
+        caller = self.caller
+        switch = self.switches[0].lower() if self.switches else ""
+        room = getattr(caller, "location", None)
+        try:
+            if switch == "join":
+                if not self.args.strip():
+                    raise place_services.PlaceError("Usage: +place/join <place>")
+                seat = place_services.join_place(caller, room, self.args)
+                caller.msg(f"You join {seat.place.name}.")
+            elif switch == "leave":
+                if self.args.strip():
+                    raise place_services.PlaceError("Usage: +place/leave")
+                left = place_services.leave_place(caller, room)
+                caller.msg("You leave your place." if left else "You aren't at a place.")
+            elif switch == "create":
+                if self.rhs is not None:
+                    raise place_services.PlaceError("Usage: +place/create <name>")
+                place = place_services.create_place(caller, room, self.args)
+                caller.msg(f"Created {place.name}. New places are silent by default.")
+            elif switch in {"desc", "capacity", "murmur", "remove"}:
+                if not self.lhs.strip():
+                    raise place_services.PlaceError(
+                        f"Usage: +place/{switch} <place>{'=value' if switch != 'remove' else ''}"
+                    )
+                if switch == "remove":
+                    if self.rhs is not None:
+                        raise place_services.PlaceError("Usage: +place/remove <place>")
+                    cleared = place_services.remove_place(caller, room, self.lhs)
+                    caller.msg(
+                        f"Removed {self.lhs.strip()}; cleared {cleared} place seat{'s' if cleared != 1 else ''}."
+                    )
+                elif self.rhs is None:
+                    raise place_services.PlaceError(f"Usage: +place/{switch} <place>=<value>")
+                elif switch == "desc":
+                    place = place_services.update_place(
+                        caller, room, self.lhs, description=self.rhs
+                    )
+                    caller.msg(f"Description updated for {place.name}.")
+                elif switch == "capacity":
+                    place = place_services.update_place(caller, room, self.lhs, capacity=self.rhs)
+                    value = "unlimited" if place.capacity is None else str(place.capacity)
+                    caller.msg(f"Capacity for {place.name} is now {value}.")
+                else:
+                    value = self.rhs.strip().casefold()
+                    if value not in {"on", "off"}:
+                        raise place_services.PlaceError("Murmur must be 'on' or 'off'.")
+                    place = place_services.update_place(
+                        caller, room, self.lhs, show_murmur=value == "on"
+                    )
+                    caller.msg(f"Murmur for {place.name} is now {value}.")
+            else:
+                caller.msg(
+                    "Usage: +place/join <place>, +place/leave, +place/create <name>, "
+                    "+place/desc <place>=<text>, +place/capacity <place>=<number|unlimited>, "
+                    "+place/murmur <place>=<on|off>, or +place/remove <place>."
+                )
+        except place_services.PlaceError as exc:
+            caller.msg(str(exc))
+
+
+class CmdTableTalk(StrictSwitchMixin, MuxCommand):
+    """
+    Talk or pose quietly to the people at your place.
+
+    Usage:
+      tt <message>
+
+    Start the message with a colon to pose instead of speaking, as in
+    "tt :slides the letter across the table."
+
+    Join a place first with +place/join. Only the people there see the line.
+    If a scene is running here, its log keeps the full text for anyone who can
+    read that scene. Table talk counts as your turn in +pot, but it doesn't
+    show in +lastpose or replace a pose the room is waiting for.
+
+    Example:
+      tt The ferry is late again.
+    """
+
+    key = "tt"
+    aliases = []  # noqa: RUF012
+    help_category = "Roleplaying"
+    locks = "cmd:all()"
+    switch_options = ()
+    arg_regex = r"\s|$"
+
+    def func(self):
+        caller = self.caller
+        text = self.args.strip()
+        if not text:
+            caller.msg("Usage: tt <message> or tt :<pose>")
+            return
+        pose = text.startswith(":")
+        body = text[1:].strip() if pose else text
+        if not body:
+            caller.msg("Usage: tt <message> or tt :<pose>")
+            return
+        try:
+            place_services.table_talk(caller, body, pose=pose, session=self.session)
+        except place_services.PlaceError as exc:
+            caller.msg(str(exc))
+
+
+class PlacesCmdSet(CmdSet):
+    """Command set for listing, managing, and using Places."""
+
+    key = "PlacesCmdSet"
+
+    def at_cmdset_creation(self):
+        self.add(CmdPlaces())
+        self.add(CmdPlace())
+        self.add(CmdTableTalk())

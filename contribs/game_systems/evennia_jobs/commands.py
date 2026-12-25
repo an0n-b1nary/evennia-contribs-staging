@@ -807,9 +807,9 @@ class CmdJobs(JobCommand):
             caller.msg(f"Unknown switch: {switches}")
 
     def _list_all(self):
-        from evennia_jobs.models import Job
+        from evennia_jobs.queues import open_jobs
 
-        jobs = list(Job.objects.by_priority().exclude(status=JobStatus.CLOSED))
+        jobs = list(open_jobs())
         if not jobs:
             self.caller.msg("No open tickets.")
             return

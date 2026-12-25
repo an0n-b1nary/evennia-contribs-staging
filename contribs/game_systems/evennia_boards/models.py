@@ -31,8 +31,10 @@ class Board(models.Model):
     """
     A named bulletin board.
 
-    Boards are admin-created. They are ordered by ``order`` for numbered
-    access (+bb 1, +bb 2, …).
+    Staff create and change boards with ``+bb/create`` and its siblings, on the
+    website or in the Django admin. All of them, and a game's own code, go
+    through ``evennia_boards.services``, which checks the values and keeps
+    ``order`` equal to the board's number in ``+bb`` (1, 2, …).
 
     board_type controls whether posts are narrative / XP-eligible:
       ``ooc`` — standard out-of-character communication.

@@ -8,7 +8,19 @@
 {% block titleblock %}Bulletin Boards{% endblock %}
 
 {% block content %}
-<h1>Bulletin Boards</h1>
+<div class="evennia-boards-page-header mb-3">
+  <div class="evennia-boards-page-header-main">
+  <h1 class="evennia-boards-heading">Bulletin Boards</h1>
+  </div>
+  {% if is_staff %}
+  <div class="evennia-boards-page-header-actions">
+  <div class="evennia-boards-actions" role="group" aria-label="Staff actions">
+    <span class="text-muted small">Staff:</span>
+    <a href="{% url 'evennia_boards:board-create' %}" class="btn btn-sm btn-outline-warning">New board</a>
+  </div>
+  </div>
+  {% endif %}
+</div>
 
 {% if boards %}
 <div class="evennia-boards-table-scroll" role="region" aria-label="Bulletin boards" tabindex="0">
@@ -34,6 +46,6 @@
 </table>
 </div>
 {% else %}
-<p class="text-muted">No bulletin boards have been configured.</p>
+<p class="text-muted">No bulletin boards have been configured.{% if is_staff %} Add one with New board, or <code>+bb/create &lt;name&gt;=&lt;description&gt;</code> in game.{% endif %}</p>
 {% endif %}
 {% endblock %}

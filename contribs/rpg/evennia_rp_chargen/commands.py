@@ -345,6 +345,9 @@ class CmdChargen(_ChargenCommand):
             f"{b.updated_at:%Y-%m-%d}"
             for b in builds[:50]
         ]
+        total = builds.count()
+        if total > len(rows):
+            rows.append(f"Showing {len(rows)} of {total}.")
         self.msg("\n".join(["|wCharacter sheets|n", *rows]) if rows else "No sheets match.")
 
     def setstat(self):

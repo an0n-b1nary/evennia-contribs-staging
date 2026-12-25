@@ -513,8 +513,15 @@ class HostTests(unittest.TestCase):
             process.wait(timeout=3)
 
 
-def tile(name, x, y, sprite="", portals=()):
-    return {"room_name": name, "x": x, "y": y, "sprite_url": sprite, "portals": list(portals)}
+def tile(name, x, y, sprite="", portals=(), blend=None):
+    return {
+        "room_name": name,
+        "x": x,
+        "y": y,
+        "sprite_url": sprite,
+        "portals": list(portals),
+        "blend": blend,
+    }
 
 
 def cell(kind, x, y, size=32, src=""):
@@ -580,6 +587,34 @@ class MapGeometryTests(unittest.TestCase):
         self.assertEqual(layout["unmeasured_clipped"], 2)
         self.assertEqual(set(by_room), {"North", "South"})
 
+    def test_outlines_are_placed_and_measured_past_the_edge(self):
+        crisp = {"rank": None, "corners": []}
+        tiles = [{**each, "blend": crisp} for each in self.TILES]
+        cells = [
+            cell("outline", 100, -20),
+            cell("outline", 100, 12),
+            cell("portal", 132, 12),
+            cell("outline", 132, -20),
+        ]
+        layout, by_room = place_cells(cells, self.BOX, tiles)
+        self.assertEqual(layout["cells"]["North"], [0, 0])
+        self.assertEqual({name: at["kind"] for name, at in by_room.items()}["South"], "outline")
+        self.assertEqual(len(by_room), 4)
+        with self.assertRaises(AssertionError):
+            place_cells(cells, self.BOX, self.TILES)  # the feed says sprites
+
+    def test_a_layout_that_fits_twice_fails(self):
+        # Three outlines in a row with one unmeasured: which end is missing?
+        crisp = {"rank": None, "corners": []}
+        tiles = [tile(name, x, 0, blend=crisp) for x, name in enumerate("ABC")]
+        cells = [
+            cell("outline", 100, 100),
+            cell("outline", 132, 100),
+            cell("outline", 0, 0, size=0),
+        ]
+        with self.assertRaisesRegex(AssertionError, "2 grid placements"):
+            place_cells(cells, self.BOX, tiles)
+
     def test_a_missing_cell_fails(self):
         cells = [
             cell("sprite", 100, 100, src="/hills.png"),
@@ -599,6 +634,16 @@ class MapGeometryTests(unittest.TestCase):
                 self.assertRaises(SystemExit),
             ):
                 playtest.main(argv)
+
+    def test_places_suite_accepts_a_focused_no_browser_run(self):
+        with patch("playtest.run_host", return_value=0) as run_host:
+            self.assertEqual(
+                playtest.main(
+                    ["run", "--suite", "places", "--profile", "deterministic", "--no-browser"]
+                ),
+                0,
+            )
+        run_host.assert_called_once()
 
 
 if __name__ == "__main__":

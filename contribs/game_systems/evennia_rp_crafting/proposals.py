@@ -10,6 +10,7 @@ changes instead. A requested combination is never opened automatically.
 
 import re
 
+from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
@@ -31,6 +32,18 @@ REQUIRED = ("name", "description", "niches")
 
 def form_key():
     return getattr(settings, "RP_CRAFTING_PATTERN_FORM", FORM_KEY)
+
+
+def pending_count():
+    """Return how many proposals staff can decide now, or None without Jobs.
+
+    This only counts and does not check permissions: call it for staff.
+    """
+    if not apps.is_installed("evennia_jobs"):
+        return None
+    from evennia_jobs.queues import pending_requests
+
+    return pending_requests(form_key()).count()
 
 
 def _answer(submission, key):

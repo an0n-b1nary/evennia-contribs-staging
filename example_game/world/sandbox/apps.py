@@ -17,10 +17,14 @@ class SandboxConfig(AppConfig):
     default_auto_field = "django.db.models.BigAutoField"
 
     def ready(self):
-        from evennia_posing.signals import pose_recorded
+        from evennia_posing.signals import pose_recorded, table_talk_recorded
         from world.sandbox import glue
 
         pose_recorded.connect(
             glue.on_pose_recorded,
             dispatch_uid="world.sandbox.on_pose_recorded",
+        )
+        table_talk_recorded.connect(
+            glue.on_table_talk_recorded,
+            dispatch_uid="world.sandbox.on_table_talk_recorded",
         )

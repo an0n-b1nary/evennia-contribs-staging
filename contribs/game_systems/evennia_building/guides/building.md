@@ -46,6 +46,7 @@ Approval adds your named entrance from the world. While it is the only home or s
 - **Descriptions:** `+property/name <text>` and `+property/desc <text>` change the current room.
 - **Locking:** `+property/lock` keeps out anyone you have not admitted. `+property/unlock` reopens it. A lock never prevents departure.
 - **Residents:** `+property/resident <character>` grants residence without installation rights. `+property/installer <character>` also permits installation. Using `/resident` again removes installation permission; `/unresident` removes residence.
+- **Places:** `+property/placegrant <resident>` lets a resident manage the named spots in your rooms with `+place`. `+property/placerevoke <resident>` takes that back. It grants nothing else.
 - **Guests:** `+property/invite <character>` invites someone with entry and map rights. `/entry` invites with entry only, and `/maps` with map access only. `/uninvite` revokes the invitation. The invited character uses `+property/invitations`, then `+property/accept <invitation>` or `/decline`.
 - **Private rooms:** `+property/override <characters>` restricts the current room to the comma-listed characters and its owner. An empty list means owner only. `+property/reset` restores normal access.
 

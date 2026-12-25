@@ -39,10 +39,10 @@ class BoardViewSet(_PrivateResponseMixin, ReadOnlyModelViewSet):
     pagination_class = BoardsCursorPagination
     filter_backends = [OrderingFilter]  # noqa: RUF012
     ordering_fields = ["order", "name", "created_at"]  # noqa: RUF012
-    ordering = ["order"]  # noqa: RUF012
+    ordering = ["order", "name"]  # noqa: RUF012
 
     def get_queryset(self):
-        return Board.objects.all().order_by("order")
+        return Board.objects.all()
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
