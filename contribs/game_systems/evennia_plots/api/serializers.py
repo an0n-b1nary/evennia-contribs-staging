@@ -56,6 +56,10 @@ class PlotThreadSerializer(serializers.ModelSerializer):
     status_display = serializers.CharField(source="get_status_display", read_only=True)
     owners = serializers.SerializerMethodField()
     threads = serializers.SerializerMethodField()
+    # Set by quiet.mark_quiet() in the viewset: a date, or null when not quiet.
+    # last_activity_at itself stays out, because it would date private OOC
+    # notes and thread requests on every plot.
+    quiet_since = serializers.DateField(read_only=True)
 
     class Meta:
         model = PlotThread
@@ -66,6 +70,7 @@ class PlotThreadSerializer(serializers.ModelSerializer):
             "description",
             "status",
             "status_display",
+            "quiet_since",
             "privacy",
             "thread_policy",
             "creator_name",

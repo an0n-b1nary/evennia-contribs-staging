@@ -50,7 +50,10 @@ from django.core.validators import MinValueValidator
 from django.db import DEFAULT_DB_ALIAS, OperationalError, connections, models, router, transaction
 from django.db.migrations.recorder import MigrationRecorder
 from django.db.models import F, Max, Q
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
 from django.utils import timezone
+from django.utils.text import normalize_newlines
 
 from evennia_links import AbstractAuthoredLink, AbstractVersion
 from evennia_plots import signals as plot_signals
@@ -374,6 +377,24 @@ class PlotArc(models.Model):
     # Lifecycle
     # ------------------------------------------------------------------
 
+    def save(self, **kwargs):
+        """Save the arc and record any change to which arc is current, or to its type.
+
+        A queryset ``update()`` of ``is_current`` or ``arc_type`` bypasses this
+        and leaves ``ArcCurrencyPeriod`` wrong, so change those through ``save()``.
+        """
+        fields = kwargs.get("update_fields")
+        if fields is not None:
+            fields = kwargs["update_fields"] = frozenset(fields)
+            if not fields & {"is_current", "arc_type"}:
+                super().save(**kwargs)
+                return
+        using = kwargs.get("using") or router.db_for_write(type(self), instance=self)
+        kwargs["using"] = using
+        with transaction.atomic(using=using):
+            super().save(**kwargs)
+            ArcCurrencyPeriod.sync(using)
+
     def conclude(self):
         """Transition to CONCLUDED, auto-clearing is_current if set."""
         update_fields = ["status", "concluded_at"]
@@ -393,6 +414,75 @@ class PlotArc(models.Model):
         """Transition to ARCHIVED."""
         self.status = self.Status.ARCHIVED
         self.save(update_fields=["status"])
+
+
+class ArcCurrencyPeriod(models.Model):
+    """One stretch of time during which an arc was the current arc.
+
+    Rows are written by ``sync()``, which ``PlotArc.save()`` and arc deletion
+    call. ``arc_type`` is a copy, so changing an arc's type later doesn't
+    rewrite the past, and deleting an arc keeps its history. Quiet plots use
+    the downtime periods: that time doesn't count towards going quiet.
+    """
+
+    arc = models.ForeignKey(
+        PlotArc,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="currency_periods",
+    )
+    arc_type = models.CharField(max_length=12, choices=PlotArc.ArcType.choices)
+    started_at = models.DateTimeField(db_index=True)
+    ended_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-started_at"]  # noqa: RUF012
+        constraints = [  # noqa: RUF012
+            # An index on ended_at itself would allow several open rows, because
+            # unique indexes treat NULLs as distinct.
+            models.UniqueConstraint(
+                models.ExpressionWrapper(
+                    Q(ended_at__isnull=True), output_field=models.BooleanField()
+                ),
+                condition=Q(ended_at__isnull=True),
+                name="evennia_plots_arccurrencyperiod_one_open",
+            )
+        ]
+
+    def __str__(self):
+        end = self.ended_at.date() if self.ended_at else "now"
+        return f"{self.get_arc_type_display()} arc current {self.started_at.date()} to {end}"
+
+    @classmethod
+    def sync(cls, using):
+        """Make the open period match the arc that is current now."""
+        with transaction.atomic(using=using):
+            open_periods = cls.objects.using(using).filter(ended_at__isnull=True)
+            # Lock first, then read again: another writer may have closed the
+            # row, or changed the current arc, while this one waited.
+            list(open_periods.select_for_update().values_list("pk", flat=True))
+            current = (
+                PlotArc.objects.using(using)
+                .filter(is_current=True)
+                .values_list("pk", "arc_type")
+                .first()
+            )
+            period = open_periods.first()
+            if period is not None and (period.arc_id, period.arc_type) == current:
+                return
+            now = timezone.now()
+            if period is not None:
+                period.ended_at = now
+                period.save(using=using, update_fields=["ended_at"])
+            if current is not None:
+                cls.objects.using(using).create(
+                    arc_id=current[0], arc_type=current[1], started_at=now
+                )
+
+
+@receiver(post_delete, sender=PlotArc, dispatch_uid="evennia_plots.close_arc_period")
+def _close_deleted_arc_period(sender, using, **kwargs):
+    ArcCurrencyPeriod.sync(using)
 
 
 # ---------------------------------------------------------------------------
@@ -529,6 +619,12 @@ class PlotThread(models.Model):
         help_text="Set by anti-gaming sweep when thread was concluded too quickly.",
     )
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    last_activity_at = models.DateTimeField(
+        default=timezone.now,
+        db_index=True,
+        editable=False,
+        help_text="When the plot last moved. Set by record_activity().",
+    )
     concluded_at = models.DateTimeField(null=True, blank=True)
     archived_at = models.DateTimeField(null=True, blank=True)
 
@@ -593,11 +689,36 @@ class PlotThread(models.Model):
     # Lifecycle
     # ------------------------------------------------------------------
 
+    def record_activity(self, at=None):
+        """Move ``last_activity_at`` forward, never back.
+
+        Call it inside the plot writer, so a failed write takes its timestamp
+        with it. Follows, interest, mutes and views are not activity.
+        """
+        at = at or timezone.now()
+        using = router.db_for_write(type(self), instance=self)
+        type(self).objects.using(using).filter(pk=self.pk, last_activity_at__lt=at).update(
+            last_activity_at=at
+        )
+        self.last_activity_at = max(self.last_activity_at, at)
+
     def activate(self):
         """Transition from PROPOSED to ACTIVE."""
-        self.status = self.Status.ACTIVE
-        self.save(update_fields=["status"])
-        plot_signals.plot_thread_activated.send(sender=type(self), thread=self)
+
+        def write(plot):
+            activated = plot.status != self.Status.ACTIVE
+            self.status = plot.status = self.Status.ACTIVE
+            self.save(update_fields=["status"])
+            if activated:
+                plot.record_activity()
+            self.last_activity_at = plot.last_activity_at
+            plot_signals.plot_thread_activated.send(sender=type(self), thread=self)
+
+        try:
+            with_topic_plot_writer(self, write)
+        except Exception:
+            self.refresh_from_db()
+            raise
 
     def conclude(self, concluded_by=None, *, authorize=None):
         """Conclude the plot or return its XP award if already concluded."""
@@ -1290,6 +1411,7 @@ class PlotUpdate(models.Model):
                     author_name=author.key,
                     block_number=current_max + 1,
                 )
+                plot.record_activity()
                 kind = Kind.OOC if update_type == cls.UpdateType.OOC else Kind.IC
                 stage(occurrence(kind, plot, author, subject_id=update.pk))
                 plot_signals.plot_update_created.send(sender=cls, update=update)
@@ -1308,6 +1430,49 @@ class PlotUpdate(models.Model):
         )
         plot_signals.plot_update_created.send(sender=cls, update=update)
         return update
+
+    def edit(self, content, *, update_type=None, snapshot_editor=None):
+        """Replace this block's text, and optionally its type.
+
+        Line endings and surrounding space don't count as a change: browsers
+        send CRLF where the in-game editor stores LF.
+
+        Args:
+            content: The new text.
+            update_type: "ic" or "ooc"; ``None`` keeps the current type.
+            snapshot_editor: When given, the old text is kept as a
+                PlotUpdateVersion credited to this character.
+
+        Returns:
+            bool: False if nothing changed, in which case nothing is written.
+        """
+        content = normalize_newlines(content)
+
+        def write(plot=None):
+            current = type(self).objects.select_for_update().get(pk=self.pk)
+            new_type = update_type or current.update_type
+            old_content = normalize_newlines(current.content)
+            changed = content.strip() != old_content.strip() or new_type != current.update_type
+            if changed:
+                if snapshot_editor is not None:
+                    PlotUpdateVersion.create_version(
+                        parent=current, content=current.content, editor=snapshot_editor
+                    )
+                current.content = content
+                current.update_type = new_type
+                current.edited_at = timezone.now()
+                current.save(update_fields=["content", "update_type", "edited_at"])
+                if plot is not None:
+                    plot.record_activity()
+            self.content = current.content
+            self.update_type = current.update_type
+            self.edited_at = current.edited_at
+            return changed
+
+        if self.thread_id is not None:
+            return with_plot_writer(self.thread_id, write)
+        with transaction.atomic(using=router.db_for_write(type(self), instance=self)):
+            return write()
 
 
 # ---------------------------------------------------------------------------

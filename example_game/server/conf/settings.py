@@ -690,6 +690,9 @@ PLOTS_STAFF_LOCK = "cmd:perm(Builder)"
 PLOTS_SCENES_APP_LABEL = "evennia_scenes"
 PLOTS_CALENDAR_APP_LABEL = "evennia_calendar"
 PLOTS_BOARDS_APP_LABEL = "evennia_boards"
+# Days without activity before an active plot leaves the default lists.
+# None turns quiet plots off. 60 is the contrib's default.
+PLOTS_QUIET_AFTER_DAYS = 60
 
 ######################################################################
 # REST API

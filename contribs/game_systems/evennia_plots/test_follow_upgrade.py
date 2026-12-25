@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
+from django.db.migrations.recorder import MigrationRecorder
 from django.test import TransactionTestCase, override_settings
 from evennia.utils.test_resources import EvenniaTestMixin
 
@@ -16,20 +17,27 @@ from evennia_plots.models import PlotFollow, PlotNoticeReceipt, PlotThread, Stor
 class PlotFollowUpgradeTests(EvenniaTestMixin, TransactionTestCase):
     def test_0008_story_writer_keeps_native_audience_until_mutes_migrate(self):
         from evennia_plots import follows, threads
-        from evennia_plots.models import StoryThread
+        from evennia_plots.models import PlotOwner, StoryThread
 
-        old_target = [("evennia_plots", "0008_alter_plotnoticereceipt_state_topiclinkwitness")]
-        executor = MigrationExecutor(connection)
-        target = executor.loader.graph.leaf_nodes()
+        # Current code needs every other Plots migration, so remove only the
+        # mute storage and its record instead of migrating back.
+        recorder = MigrationRecorder(connection)
+        mutes = ("evennia_plots", "0009_storythreadmute")
+        with connection.schema_editor() as editor:
+            editor.delete_model(StoryThreadMute)
+        recorder.record_unapplied(*mutes)
         connection._plots_mute_schema_checked = {}
-        executor.migrate(old_target)
+        migrated = False
+
+        def migrate_mutes():
+            with connection.schema_editor() as editor:
+                editor.create_model(StoryThreadMute)
+            recorder.record_applied(*mutes)
+            connection._plots_mute_schema_checked = {}
+
         plot_id = None
         try:
-            old = executor.loader.project_state(old_target).apps
-            Plot = old.get_model("evennia_plots", "PlotThread")
-            Owner = old.get_model("evennia_plots", "PlotOwner")
-            Follow = old.get_model("evennia_plots", "PlotFollow")
-            plot = Plot.objects.create(
+            plot = PlotThread.objects.create(
                 plot_number=914,
                 name="Pre-mute migration",
                 status="active",
@@ -37,8 +45,8 @@ class PlotFollowUpgradeTests(EvenniaTestMixin, TransactionTestCase):
                 thread_policy="request",
             )
             plot_id = plot.pk
-            Owner.objects.create(plot=plot, character_id=self.char1.pk)
-            Follow.objects.create(character_id=self.char2.pk, plot_id=plot.pk, detail="whole plot")
+            PlotOwner.objects.create(plot=plot, character=self.char1)
+            PlotFollow.objects.create(character=self.char2, plot=plot, detail="whole plot")
             self.account2.characters.add(self.char2)
 
             current_plot = PlotThread.objects.get(pk=plot.pk)
@@ -58,8 +66,8 @@ class PlotFollowUpgradeTests(EvenniaTestMixin, TransactionTestCase):
                 follows.change_mute(current_plot, self.char2, story.number), "unavailable"
             )
 
-            MigrationExecutor(connection).migrate(target)
-            connection._plots_mute_schema_checked = {}
+            migrate_mutes()
+            migrated = True
             self.assertFalse(StoryThreadMute.objects.exists())
             receipt.refresh_from_db()
             self.assertEqual((receipt.pk, receipt.event_key, receipt.state), original)
@@ -72,14 +80,13 @@ class PlotFollowUpgradeTests(EvenniaTestMixin, TransactionTestCase):
                 StoryThreadMute.objects.filter(character=self.char2, thread_id=story.pk).exists()
             )
         finally:
-            MigrationExecutor(connection).migrate(target)
-            connection._plots_mute_schema_checked = {}
+            if not migrated:
+                migrate_mutes()
             if plot_id is not None:
                 PlotThread.objects.filter(pk=plot_id).delete()
 
     def test_skipped_mute_migration_allows_legacy_thread_deletion(self):
         from django.db import router
-        from django.db.migrations.recorder import MigrationRecorder
 
         from evennia_plots import threads
         from evennia_plots.models import StoryThread, _story_thread_mute_schema_ready
@@ -98,21 +105,21 @@ class PlotFollowUpgradeTests(EvenniaTestMixin, TransactionTestCase):
 
         original_allow_migrate = router.allow_migrate_model
         try:
-            plot = PlotThread.create_thread(
-                "Router-skipped mute storage",
-                self.char1,
-                thread_policy=PlotThread.ThreadPolicy.REQUEST,
-            )
-            plot.activate()
-            plot_id = plot.pk
-            with patch("evennia_plots.notices._safe_route"):
-                pending = threads.add_thread(plot, self.char2, "Legacy request")
-            pending_id = pending.pk
-            pending_ref = pending.ref
-
             with patch.object(router, "allow_migrate_model", side_effect=exclude_mute_storage):
                 MigrationExecutor(connection).migrate(target)
                 connection._plots_mute_schema_checked = {}
+
+                plot = PlotThread.create_thread(
+                    "Router-skipped mute storage",
+                    self.char1,
+                    thread_policy=PlotThread.ThreadPolicy.REQUEST,
+                )
+                plot.activate()
+                plot_id = plot.pk
+                with patch("evennia_plots.notices._safe_route"):
+                    pending = threads.add_thread(plot, self.char2, "Legacy request")
+                pending_id = pending.pk
+                pending_ref = pending.ref
                 self.assertIn(
                     ("evennia_plots", "0009_storythreadmute"),
                     MigrationRecorder(connection).applied_migrations(),

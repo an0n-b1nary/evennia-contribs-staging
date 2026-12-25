@@ -86,7 +86,7 @@ LORE_TITLES = [entry["title"] for entry in content.LORE_ENTRIES]
 SCENE_TITLES = [scene["title"] for scene in content.SCENES]
 PLOT_ARC_NAME = content.PLOT_ARC["name"]
 PLOT_THREAD_NAME = content.PLOT_THREAD["name"]
-PLOT_NAMES = (PLOT_THREAD_NAME, content.PLOT_PRELUDE["name"])
+PLOT_NAMES = (PLOT_THREAD_NAME, content.PLOT_PRELUDE["name"], content.PLOT_QUIET["name"])
 CALENDAR_EVENT_TITLES = [event["title"] for event in content.CALENDAR_EVENTS]
 REGION_NAMES = [region["name"] for region in content.REGIONS]
 
@@ -1355,14 +1355,18 @@ class Command(BaseCommand):
         return 1, 1
 
     def _create_plot_threads(self, authors):
-        """Owners and threads: a steered plot, its requests, and a carried loose end.
+        """Owners and threads: a steered plot, its requests, a carried loose end, a quiet plot.
 
         Runs after _link_overlays() has activated The Founding Storm, because a
         thread request needs a plot that can be linked to. Everything goes
         through evennia_plots.threads, the same rules +plot and the web use.
         """
+        from datetime import timedelta
+
+        from django.utils import timezone
+
         from evennia_plots import threads as svc
-        from evennia_plots.models import PlotOwner, PlotThread, ThreadLink
+        from evennia_plots.models import PlotArc, PlotOwner, PlotTag, PlotThread, ThreadLink
 
         if len(authors) < 2:
             return 0, 0
@@ -1405,7 +1409,23 @@ class Command(BaseCommand):
             count += 1
         requester = authors[content.PLOT_STORM_REQUEST["by"]]
         svc.add_thread(storm, requester, content.PLOT_STORM_REQUEST["title"])
-        return 2, count + 1
+
+        # Last, so the plots above keep their numbers. Activating it counts as
+        # activity, so its dates are set back afterwards.
+        spec = content.PLOT_QUIET
+        sleeper = PlotThread.create_thread(
+            name=spec["name"], creator=owner, description=spec["description"]
+        )
+        sleeper.activate()
+        tag, _ = PlotTag.objects.get_or_create(name=spec["tag"])
+        sleeper.tags.add(tag)
+        stopped = timezone.now() - timedelta(days=spec["days"])
+        PlotThread.objects.filter(pk=sleeper.pk).update(
+            arc=PlotArc.objects.get(name=content.PLOT_ARC["name"]),
+            created_at=stopped,
+            last_activity_at=stopped,
+        )
+        return 3, count + 1
 
     # ------------------------------------------------------------------
     # Regions and maps

@@ -29,6 +29,8 @@ or `+plot/unfollow` behavior.
 | `PlotThread` (a plot), `PlotArc`, `PlotTag` | Core domain models |
 | `PlotOwner` | Who runs a plot (never affects XP) |
 | `StoryThread`, `StoryThreadInterest`, `StoryThreadAnswerVersion` | Threads, leads and interest, sealed-answer history |
+| `ArcCurrencyPeriod` | When each arc was the current arc |
+| `quiet.py` | Which plots are quiet, and since when |
 | `StoryThreadMute` | Private per-character mute for inherited activity on one exact thread |
 | `threads.py` | Every thread and owner rule, shared by `+plot` and the web |
 | `PlotParticipant`, `PlotUpdate`, `PlotUpdateVersion` | Journaling + version history |
@@ -147,6 +149,7 @@ These settings are no-ops unless `evennia-xp` is installed.
 | `PLOTS_CALENDAR_APP_LABEL` | `"evennia_calendar"` | Same, for `PlotCalendarLink.event_id`. |
 | `PLOTS_BOARDS_APP_LABEL` | `"evennia_boards"` | Same, for `PlotBoardLink.post_id`. |
 | `PLOTS_MAPS_APP_LABEL` | `"evennia_maps"` | When that app is installed (evennia-maps 0.9+), adds a "Plots here" section to the live map's room panel. See below. |
+| `PLOTS_QUIET_AFTER_DAYS` | `60` | Days without activity before an active plot goes quiet: a whole number from 1 to 36500, or `None` to turn quiet plots off. Any other value also turns them off and raises system check `evennia_plots.W001`. See [Quiet plots](#quiet-plots). |
 | `SITE_URL` | `""` | When set, `+plot` output includes a clickable web URL link to the plot's detail page. |
 
 When Boards is installed, linked-post titles on the plot detail page use the
@@ -195,6 +198,10 @@ The web `PlotDetailView` excludes PRIVATE plots from its queryset entirely
 (404 for unauthenticated or non-staff visitors), and so do the owner and thread
 pages. The API `PlotThreadViewSet` hides PRIVATE plots and non-ACTIVE plots
 from non-staff users.
+
+The "No activity since" date on a quiet plot can come from an OOC note, a pending
+thread request or a link its viewer can't see. Only the day is shown, never the
+time or the source.
 
 ---
 
@@ -261,6 +268,49 @@ thread's new owners: carrying copies it only when every owner of the sequel
 also owns the source plot.
 
 Threads have no effect on XP, in either direction.
+
+---
+
+## Quiet plots
+
+An active plot that hasn't moved for `PLOTS_QUIET_AFTER_DAYS` days is *quiet*. It
+leaves the lists people scan, and nothing else about it changes: owners can still
+post, link and conclude, and its bonus is the same. Nobody is notified. Quiet is
+worked out on each read and never stored, so any activity brings the plot back.
+
+**What counts as activity** (`PlotThread.last_activity_at`):
+
+- activating the plot;
+- posting or editing an IC update or OOC note;
+- linking a scene, board post, calendar event or lore entry to the plot or one of
+  its threads;
+- adding, requesting, accepting, resolving, dropping or reopening a thread, or
+  carrying one in.
+
+The date of a linked event also counts, unless the event was cancelled. An
+upcoming event keeps a plot listed, and so does one that took place within the
+quiet period. Follows, mutes, interest, leads and views don't count.
+
+**Downtime doesn't count.** Time while a Downtime arc is the current arc is left
+out of the quiet period, so taking the break never makes a plot quiet. A plot that
+was already quiet stays quiet. `ArcCurrencyPeriod` holds these dates and is written
+by `PlotArc.save()`, so change `is_current` and `arc_type` through `save()`, not a
+queryset `update()`.
+
+| Where | Quiet plots |
+|---|---|
+| `+plot`, `+plot/list active`, the web plot list, the API's default list and `status=active` | Left out |
+| `+plot/list quiet`, "Quiet plots only" on the web (`?quiet=1`), `quiet=true` in the API | Only these |
+| Tag filters | Included and marked |
+| `+plot #N`, the plot page, the API's detail page, links from other contribs, "Plots here" on the map | Shown as always, with the date the plot last moved on the first three |
+| The web arc page | Counted, with a link that lists them |
+| `+arc #N` (staff) | Listed and marked |
+
+To leave quiet plots out of a list of your own, use
+`evennia_plots.quiet.exclude_quiet(queryset)`. `mark_quiet(plots)` sets
+`quiet_since` on each plot to a date, or `None` when it isn't quiet. Code that
+moves a plot in a new way should call `plot.record_activity()` inside
+`with_plot_writer`.
 
 ---
 
@@ -353,6 +403,20 @@ ScenePlotLink.create_link(scene=scene_obj, thread=thread, linked_by=character)
 mult = resolve_xp_multiplier("rp_session", thread=thread)
 ```
 
+## Upgrading to 0.8.8
+
+- **Apply the Plots migrations before starting this version.** It can't read plots
+  without them.
+- **Stalled plots leave the default lists at once.** Migration `0011` dates each
+  plot from its updates, threads and links. Active plots with nothing recorded, and
+  no linked event, in the last 60 days are quiet from the start. Set
+  `PLOTS_QUIET_AFTER_DAYS = None` to keep them listed.
+- **Staff's `+plot/list` with no status now shows active plots only**, as `+plot`
+  does, whatever the setting. Use `+plot/list proposed`, `concluded`, `archived` or
+  `quiet` for the rest.
+- If a downtime arc is current when you upgrade, its break is counted from the day
+  the arc was created. Earlier downtime was never recorded.
+
 ## Upgrading to 0.8.0
 
 Register `CmdThread` beside `CmdPlot`. `+thread #N.T` views a question inside a
@@ -360,8 +424,8 @@ plot; `/new #N=title` creates one and its single switches manage it. Resolving
 or dropping always leaves a sealed answer sealed; use `/reveal` afterwards.
 The former nested plot switches are refused. Plot updates use `/note` for OOC
 blocks and `/revise #N/block` to open the editor. `/major`, `/unowner`, `/scene`,
-`/post`, `/event` and `/accept` are single switches. `/list [status]` filters
-by status and `/tags [tag]` lists tags or filters plots by a tag.
+`/post`, `/event` and `/accept` are single switches. `/list [status]` lists
+plots by status, or quiet ones, and `/tags [tag]` lists tags or filters plots by a tag.
 
 Arc updates use `/note` and `/revise` too. Set one XP override with
 `+arc/xp #N/source=value`, clear it with `=default`, and list with `+arc/xp #N`.
@@ -430,6 +494,6 @@ Characters can follow a whole plot with `+plot/follow #N[=<detail>]` or one stor
 
 Use `+plot/mute #N.M` or `+plot/unmute #N.M` to manage a private mute for inherited routine activity on one visible thread when you own the parent plot or explicitly follow that whole plot. An explicit follow of the exact thread remains effective and overrides its saved mute. Removing that exact follow restores the mute while parent eligibility and thread visibility remain. Losing thread access or both parent-follow routes clears the saved mute. `+plot/mine` identifies active mutes and saved mutes overridden by exact thread follows. Mutes affect future audience selection at staging time. They do not move queued notices, change history, or replay activity after unmuting. Plot-wide activity, sibling threads, direct request and decision notices, and independent Topics keep their existing routing.
 
-The additive Plots migration `0009_storythreadmute` creates an empty preference table. Apply Plots migrations before using the new controls. Legacy producers keep their previous audience behavior on a database where `0009` is still unapplied. Scenes, board posts and calendar events can also link to `#N.M`.
+The additive Plots migration `0009_storythreadmute` creates an empty preference table. Apply all Plots migrations before starting the new code. Scenes, board posts and calendar events can also link to `#N.M`.
 
 Install the optional `evennia-plots[inbox]` extra and register the Plots source to group routine activity for each recipient and plot in fixed five-minute windows. The Plots preference controls hints and new alerts. A host with Inbox absent or cleanly disabled uses connected-only delivery. Story-scoped partner display requires Scenes 0.8.5 or Lore 0.10.6 where applicable.

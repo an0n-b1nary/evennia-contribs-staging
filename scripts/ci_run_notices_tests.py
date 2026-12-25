@@ -375,7 +375,12 @@ def main(argv=None):
             )
     if find_spec("evennia_plots") is not None:
         if find_spec("evennia_notices") is None:
-            labels.append("evennia_plots.test_notice_adapter.StandalonePlotNoticeTests")
+            labels.extend(
+                [
+                    "evennia_plots.test_notice_adapter.StandalonePlotNoticeTests",
+                    "evennia_plots.test_quiet.QuietWithoutPartnersTests",
+                ]
+            )
         else:
             labels.extend(
                 ["evennia_plots.test_notice_adapter", "evennia_plots.test_notice_concurrency"]

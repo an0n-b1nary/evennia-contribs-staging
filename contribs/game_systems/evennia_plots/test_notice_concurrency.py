@@ -4,6 +4,7 @@
 
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier, Event
@@ -13,6 +14,7 @@ from django.db import connections, transaction
 from django.db.backends.sqlite3.base import DatabaseWrapper
 from django.db.models.query import QuerySet
 from django.test import TransactionTestCase, override_settings
+from django.utils import timezone
 from evennia.utils.create import create_account, create_object
 
 from evennia_links.notices import NoticeContext
@@ -166,6 +168,20 @@ class PlotNoticeConcurrencyTests(TransactionTestCase):
                             status__in=(StoryThread.Status.REQUESTED, StoryThread.Status.OPEN)
                         ).exists()
                     )
+
+    def test_two_writers_leave_the_later_activity_time(self):
+        now = timezone.now()
+        earlier, later = now + timedelta(days=1), now + timedelta(days=2)
+        for first, second in ((earlier, later), (later, earlier)):
+            with self.subTest(first=first):
+                plot = self.plot()
+                stale = PlotThread.objects.get(pk=plot.pk)
+                self.overlap(
+                    lambda plot=plot, at=first: plot.record_activity(at),
+                    lambda plot=stale, at=second: plot.record_activity(at),
+                )
+                plot.refresh_from_db()
+                self.assertEqual(plot.last_activity_at, later)
 
     def test_direct_close_uses_same_guard_and_archive_rolls_back_both_sweeps(self):
         plot = self.plot()

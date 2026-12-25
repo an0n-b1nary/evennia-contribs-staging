@@ -32,6 +32,7 @@ import difflib
 import re
 from decimal import Decimal, InvalidOperation
 
+from django.apps import apps
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
 from django.db import transaction
 from django.db.models import Q
@@ -111,19 +112,15 @@ def _update_save(caller, buffer):
 
         try:
             block = PlotUpdate.objects.get(pk=ctx["block_pk"])
-        except PlotUpdate.DoesNotExist:
+            changed = block.edit(content)
+        except ObjectDoesNotExist:
             caller.msg("|rError: that update block no longer exists.|n")
             return False
-        if content == block.content.strip():
+        if not changed:
             caller.msg("No changes detected.")
             return True
-        block.content = content
-        block.edited_at = timezone.now()
-        block.save(update_fields=["content", "edited_at"])
         caller.msg(f"|gUpdate block {block.block_number} saved.|n")
     else:
-        from django.apps import apps
-
         from evennia_plots.models import PlotParticipant, PlotUpdate
 
         parent_model = apps.get_model("evennia_plots", ctx["parent_model"])
@@ -297,6 +294,18 @@ def _format_thread_header(thread, caller):
     )
 
 
+def _day(moment):
+    """Return the date of *moment* in the game's time zone."""
+    return f"{timezone.localdate(moment):%Y-%m-%d}"
+
+
+def _quiet_note(plot):
+    """Status suffix for a plot marked by quiet.mark_quiet; empty unless it's quiet."""
+    if plot.quiet_since is None:
+        return ""
+    return f" (quiet, no activity since {plot.quiet_since:%Y-%m-%d})"
+
+
 def _thread_counts(plot, caller):
     """List suffix: open threads, Owner-led, and (for managers) waiting requests."""
     from evennia_plots.models import StoryThread
@@ -346,6 +355,17 @@ def _seal_note(thread):
     return (
         f"\nThe sealed answer stays sealed. Reveal it later with |w+thread/reveal {thread.ref}|n."
     )
+
+
+def _last_thread_note(plot, caller):
+    """After resolve/drop: point out /conclude once no thread is open."""
+    from evennia_plots.models import StoryThread
+
+    if plot.status not in ("active", "proposed") or not _can_edit_thread(plot, caller):
+        return ""
+    if plot.story_threads.filter(status=StoryThread.Status.OPEN).exists():
+        return ""
+    return f"\nThat was the last open thread. |w+plot/conclude #{plot.plot_number}|n ends the plot."
 
 
 def _can_edit_thread(thread, caller):
@@ -485,8 +505,13 @@ def _thread_section(plot, caller, screenreader=False):
 def _display_thread(thread, caller):
     """Return full plot detail text for +plot <#N>."""
     from evennia_plots.linked_subjects import Kind, project_links
+    from evennia_plots.quiet import mark_quiet
     from evennia_plots.relationships import visible_sequels, visible_staff_log
 
+    mark_quiet([thread])
+    quiet_line = (
+        f"Quiet: no activity since {thread.quiet_since:%Y-%m-%d}." if thread.quiet_since else ""
+    )
     is_participant = thread.is_participant(caller)
     show_ooc = is_participant or is_plot_staff(caller)
     updates = thread.updates.all()
@@ -501,6 +526,8 @@ def _display_thread(thread, caller):
             f" | Owners: {_owner_names(thread)}{arc_str}",
             f"  Tags: {tags_str}",
         ]
+        if quiet_line:
+            lines.insert(2, f"  {quiet_line}")
         if thread.is_owner_led:
             lines.append("  Owner-led: its owners hold the answer to an open thread.")
         if thread.description:
@@ -513,8 +540,8 @@ def _display_thread(thread, caller):
                 if u.update_type == "ooc" and not show_ooc:
                     continue
                 label = "OOC Note" if u.update_type == "ooc" else "IC Update"
-                date_str = u.created_at.strftime("%Y-%m-%d")
-                edited = f" (edited {u.edited_at.strftime('%Y-%m-%d')})" if u.edited_at else ""
+                date_str = _day(u.created_at)
+                edited = f" (edited {_day(u.edited_at)})" if u.edited_at else ""
                 lines.append(
                     f"  {label} block {u.block_number} by {u.author_name}, {date_str}{edited}:"
                 )
@@ -550,6 +577,8 @@ def _display_thread(thread, caller):
         return "\n".join(lines)
 
     lines = [_format_thread_header(thread, caller)]
+    if quiet_line:
+        lines.append(quiet_line)
 
     if thread.description:
         lines.append(f"\n|wTagline:|n {thread.description}")
@@ -562,10 +591,8 @@ def _display_thread(thread, caller):
             if u.update_type == "ooc" and not show_ooc:
                 continue
             label = "OOC Note" if u.update_type == "ooc" else "IC Update"
-            date_str = u.created_at.strftime("%Y-%m-%d")
-            edited = (
-                f" |y[Last edited: {u.edited_at.strftime('%Y-%m-%d')}]|n" if u.edited_at else ""
-            )
+            date_str = _day(u.created_at)
+            edited = f" |y[Last edited: {_day(u.edited_at)}]|n" if u.edited_at else ""
             lines.append(
                 f"|n--- {label} (Block {u.block_number}) by {u.author_name} — {date_str} ---{edited}"
             )
@@ -632,7 +659,7 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
     Usage:
         +plot                              List active public plots
         +plot <#N|name>                    View a plot's details and threads
-        +plot/list [<status>]               Filter plots by status
+        +plot/list [<status>]              List plots by status, or quiet ones
         +plot/create <name>[=<tagline>]    Create a new plot (proposed)
         +plot/activate <#N>               Proposed → active
         +plot/desc <#N>=<tagline>          Edit the brief tagline
@@ -671,6 +698,10 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
     one whose answer the owners already know; its sealed answer stays sealed
     until an owner reveals it. Mutes apply to future inherited routine activity.
     An explicit thread follow overrides its saved mute.
+
+    An active plot with no recent activity goes quiet and leaves +plot and
+    +plot/list active. Use +plot/list quiet to see quiet plots. A quiet plot
+    works as before, and any update, link or thread change brings it back.
     """
 
     key = "+plot"
@@ -743,9 +774,13 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             return self._do_owner(lhs, rhs, remove="unowner" in sw)
 
         if "list" in sw:
-            status = args.lower() or None
-            if status is not None and status not in ("active", "proposed", "concluded", "archived"):
-                caller.msg("Usage: +plot/list [active|proposed|concluded|archived]")
+            status = args.lower() or "active"
+            if status not in ("active", "quiet", "proposed", "concluded", "archived"):
+                # Commas, because "|c" and "|a" would be read as colour codes.
+                caller.msg(
+                    "Usage: +plot/list [<status>], where status is active, quiet, proposed, "
+                    "concluded or archived."
+                )
                 return
             return self._do_list(status_filter=status)
 
@@ -899,9 +934,14 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
     def _do_list(self, status_filter=None, tag_filter=None):
         from evennia_plots.linked_subjects import Kind, project_links
         from evennia_plots.models import PlotThread
+        from evennia_plots.quiet import exclude_quiet, mark_quiet, only_quiet, quiet_after_days
 
         caller = self.caller
         staff = is_plot_staff(caller)
+        quiet = status_filter == "quiet"
+        if quiet and quiet_after_days() is None:
+            caller.msg("Quiet plots are turned off in this game.")
+            return
 
         qs = (
             PlotThread.objects.all()
@@ -911,17 +951,21 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             )
         )
 
-        if status_filter:
+        if quiet:
+            qs = only_quiet(qs)
+        elif status_filter:
             qs = (
                 PlotThread.objects.all().filter(status=status_filter)
                 if staff
                 else qs.filter(status=status_filter)
             )
+            if status_filter == "active":
+                qs = exclude_quiet(qs)
 
         if tag_filter:
             qs = qs.filter(tags__name__icontains=tag_filter).distinct()
 
-        threads = list(qs.prefetch_related("tags").order_by("-created_at"))
+        threads = mark_quiet(qs.prefetch_related("tags").order_by("-created_at"))
 
         if not threads:
             filter_desc = ""
@@ -942,7 +986,7 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
                 lines.append(
                     f"  #{t.plot_number} {t.name}"
                     f" |lu{_plot_web_path(t.pk)}|lt[↗]|le"
-                    f" — {t.get_status_display()}, Owners: {_owner_names(t)}"
+                    f" — {t.get_status_display()}{_quiet_note(t)}, Owners: {_owner_names(t)}"
                     f", Tags: {tags_str}{arc_str}, {scene_count} scene(s)"
                     f"{_thread_counts(t, caller)}"
                 )
@@ -965,7 +1009,7 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             lines.append(
                 f"  |w#{t.plot_number}|n {t.name}"
                 f" |lu{_plot_web_path(t.pk)}|lt[↗]|le {tags_str}\n"
-                f"       {status_color}{t.get_status_display()}|n"
+                f"       {status_color}{t.get_status_display()}|n{_quiet_note(t)}"
                 f" | {_owner_names(t)}{arc_str} | {scene_count} scene(s)"
                 f"{_thread_counts(t, caller)}"
             )
@@ -1660,10 +1704,17 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         if err:
             caller.msg(err)
             return
+        # An importable package that isn't in INSTALLED_APPS raises RuntimeError
+        # when its models load, so check the registry first.
         try:
+            if not apps.is_installed("evennia_jobs"):
+                raise ImportError
             from evennia_jobs.models import Job, JobType
         except ImportError:
-            caller.msg("Job ticket submission requires the evennia_jobs app to be installed.")
+            caller.msg(
+                f"This game has no request queue. Contact staff to ask for plot "
+                f"#{thread.plot_number} to be concluded or archived."
+            )
             return
         job = Job.create_job(
             job_type=JobType.REQUEST,
@@ -1862,10 +1913,16 @@ class CmdThread(StrictSwitchMixin, MuxCommand):
                     caller.msg("Usage: |w+thread/resolve <#N.T>=<summary>|n")
                     return
                 svc.resolve(thread, caller, rhs, reveal_answer=False)
-                caller.msg(f"|gResolved {thread.ref}: {thread.title}|n{_seal_note(thread)}")
+                caller.msg(
+                    f"|gResolved {thread.ref}: {thread.title}|n{_seal_note(thread)}"
+                    f"{_last_thread_note(thread.plot, caller)}"
+                )
             elif action == "drop":
                 svc.drop(thread, caller, reveal_answer=False)
-                caller.msg(f"Dropped {thread.ref}: {thread.title}{_seal_note(thread)}")
+                caller.msg(
+                    f"Dropped {thread.ref}: {thread.title}{_seal_note(thread)}"
+                    f"{_last_thread_note(thread.plot, caller)}"
+                )
             elif action == "reveal":
                 svc.reveal(thread, caller)
                 caller.msg(f"|gRevealed the planned answer to {thread.ref}.|n")
@@ -2311,6 +2368,8 @@ class CmdArc(StrictSwitchMixin, MuxCommand):
             return
 
         if "conclude" in sw:
+            from evennia_plots.quiet import mark_quiet
+
             arc, err = _resolve_arc(lhs or args, caller)
             if err:
                 caller.msg(err)
@@ -2319,7 +2378,13 @@ class CmdArc(StrictSwitchMixin, MuxCommand):
                 caller.msg(f"Arc #{arc.arc_number} is already concluded.")
                 return
             arc.conclude()
-            caller.msg(f"|gArc #{arc.arc_number} '{arc.name}' concluded.|n")
+            lines = [f"|gArc #{arc.arc_number} '{arc.name}' concluded.|n"]
+            active = arc.threads.filter(status="active").order_by("plot_number")
+            for plot in mark_quiet(active):
+                lines.append(f"  #{plot.plot_number} {plot.name}{_quiet_note(plot)}")
+            if len(lines) > 1:
+                lines.insert(1, "Plots in this arc that are still active:")
+            caller.msg("\n".join(lines))
             return
 
         if "award" in sw:
@@ -2469,19 +2534,19 @@ class CmdArc(StrictSwitchMixin, MuxCommand):
                 if u.update_type == "ooc" and not show_ooc:
                     continue
                 label = "OOC Note" if u.update_type == "ooc" else "IC Update"
-                date_str = u.created_at.strftime("%Y-%m-%d")
-                edited = (
-                    f" |y[Last edited: {u.edited_at.strftime('%Y-%m-%d')}]|n" if u.edited_at else ""
-                )
+                date_str = _day(u.created_at)
+                edited = f" |y[Last edited: {_day(u.edited_at)}]|n" if u.edited_at else ""
                 lines.append(
                     f"|n--- {label} (Block {u.block_number}) by {u.author_name} — {date_str} ---{edited}"
                 )
                 lines.append(u.content)
 
-        threads = list(arc.threads.order_by("status", "-created_at"))
+        from evennia_plots.quiet import mark_quiet
+
+        threads = mark_quiet(arc.threads.order_by("status", "-created_at"))
         lines.append(f"\n|wPlots ({len(threads)}):|n")
         for t in threads:
-            lines.append(f"  #{t.plot_number} {t.name} [{t.get_status_display()}]")
+            lines.append(f"  #{t.plot_number} {t.name} [{t.get_status_display()}]{_quiet_note(t)}")
         if not threads:
             lines.append("  (none)")
 
