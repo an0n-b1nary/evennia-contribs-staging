@@ -259,6 +259,7 @@ def _add_thread_locked(plot, actor, title, detail):
         created_by=actor,
         created_by_name=_name(actor),
     )
+    plot.record_activity()
     if status == StoryThread.Status.REQUESTED:
         owners = plot.owners.exclude(character=None).select_related("character")
         record(
@@ -311,6 +312,8 @@ def _decide(thread, actor, status, reason=""):
             current.decline_reason = _clean(reason, DECLINE_REASON_MAX, "reason", required=False)
             fields.append("decline_reason")
         current.save(update_fields=fields)
+        if accepted:
+            plot.record_activity()
         _note_staff(plot, actor, f"{action} thread request", f"{current.ref} {current.title}")
         kind = PlotNoticeReceipt.Kind.ACCEPT if accepted else PlotNoticeReceipt.Kind.DECLINE
         from evennia_plots.activity import Kind, occurrence, stage
@@ -476,6 +479,7 @@ def _resolve_locked(thread, actor, summary, reveal_answer=False):
         thread.sealed_answer_revealed = True
         fields.append("sealed_answer_revealed")
     thread.save(update_fields=[*fields, "updated_at"])
+    plot.record_activity()
     if thread.is_held:
         _note_staff(plot, actor, "resolved held thread", thread.ref)
     from evennia_plots.activity import Kind, occurrence, stage
@@ -501,6 +505,7 @@ def _drop_locked(thread, actor, reveal_answer=False):
         thread.sealed_answer_revealed = True
         fields.append("sealed_answer_revealed")
     thread.save(update_fields=[*fields, "updated_at"])
+    plot.record_activity()
     _note_staff(plot, actor, "dropped thread", thread.ref)
     from evennia_plots.activity import Kind, occurrence, stage
 
@@ -538,6 +543,7 @@ def _reopen_locked(thread, actor):
             "updated_at",
         ]
     )
+    plot.record_activity()
     _note_staff(plot, actor, "reopened thread", thread.ref)
     from evennia_plots.activity import Kind, occurrence, stage
 
@@ -669,6 +675,7 @@ def _carry_locked(thread, actor, target):
         thread.status = StoryThread.Status.CARRIED
         thread.carried_to = new
         thread.save(update_fields=["status", "carried_to", "updated_at"])
+        target.record_activity()
     _note_staff(source, actor, "carried thread", f"{thread.ref} → {new.ref}")
     stage(
         occurrence(Kind.CARRIED, source, actor, thread=thread, subject_id=new.pk),

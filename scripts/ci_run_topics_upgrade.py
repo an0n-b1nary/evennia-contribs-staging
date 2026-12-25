@@ -445,8 +445,10 @@ def worker(game, phase):
     if phase in {"before", "after"}:
         call_command("migrate", interactive=False, verbosity=0)
     elif phase == "pre-schema":
-        # Only the Topics and Notices tables are meant to be old here. This phase
-        # creates a scene, so Scenes' own columns must match its installed code.
+        # Only the Topics and Notices tables are meant to be old here. Current Plots
+        # code can't read plots until its own migrations run, and this phase creates
+        # a scene, so Scenes' columns must match its installed code too.
+        call_command("migrate", "evennia_plots", interactive=False, verbosity=0)
         call_command("migrate", "evennia_scenes", interactive=False, verbosity=0)
     elif phase == "notices-only":
         call_command("migrate", "evennia_notices", interactive=False, verbosity=0)
@@ -506,7 +508,7 @@ def worker(game, phase):
             DeliveryReceipt.objects.order_by("pk").values_list("pk", flat=True)
         )
         state_path.write_text(json.dumps(state))
-        print(f"Native writers and projection survived {phase}")
+        print(f"Native writers and projection survived {phase} with Plots and Scenes migrated")
         return
     if phase in {"old-notices", "old-plots", "managed-restored"}:
         from evennia_notices.models import DeliveryReceipt

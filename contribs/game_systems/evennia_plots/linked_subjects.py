@@ -251,6 +251,8 @@ def create_link(kind, subject, plot, linked_by, story_thread, *, legacy_create, 
         else:
             link, created = scoped_model.create_link(scope, value.pk, linked_by=linked_by, **values)
         if created:
+            # Every new link counts, including ones nobody is notified about.
+            current.record_activity()
             if scope is None:
                 signal(plot, subject)
             if enabled() and live is not None and current.status == current.Status.ACTIVE:
@@ -357,6 +359,8 @@ def create_lore_link(plot, story_thread, actor, create):
     def write(current):
         scope = _initial_scope(current, story_thread, actor)
         link, created = create(current, scope)
+        if created:
+            current.record_activity()
         if created and enabled():
             bridge = _model("LORE", "StoryLoreLink" if scope else "PlotLoreLink")
             if (

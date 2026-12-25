@@ -266,14 +266,16 @@ def _recent_activity(request=None):
 
     if apps.is_installed("evennia_plots"):
         from evennia_plots.models import PlotThread
+        from evennia_plots.quiet import exclude_quiet
 
         # evennia_plots.views.PlotListView.get_queryset - INVITE_ONLY is public
         # to *list*, which is the contrib's call and not this page's to revisit.
-        for thread in PlotThread.objects.filter(
+        plots = PlotThread.objects.filter(
             status=PlotThread.Status.ACTIVE,
             privacy__in=[PlotThread.Privacy.PUBLIC, PlotThread.Privacy.INVITE_ONLY],
             created_at__gte=cutoff,
-        ).order_by("-created_at")[:ACTIVITY_LIMIT]:
+        )
+        for thread in exclude_quiet(plots).order_by("-created_at")[:ACTIVITY_LIMIT]:
             rows.append(
                 {
                     "kind": "Plot",

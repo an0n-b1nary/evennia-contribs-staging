@@ -36,8 +36,9 @@ def _form_values(form):
     return data
 
 
-@override_settings(ROOT_URLCONF=__name__)
-class FollowAdminTests(EvenniaTest):
+class AdminFormMixin:
+    """Submit an admin change form with every current value plus some changes."""
+
     def setUp(self):
         super().setUp()
         self.account.is_staff = self.account.is_superuser = True
@@ -45,7 +46,13 @@ class FollowAdminTests(EvenniaTest):
         self.factory = RequestFactory()
 
     def _change(self, obj, changes):
-        result = self._post(obj, changes)
+        self._save(obj._meta.model, obj, changes)
+
+    def _add(self, model, changes):
+        self._save(model, None, changes)
+
+    def _save(self, model, obj, changes):
+        result = self._post(obj, changes, model)
         if result.status_code != 302:
             self.fail(
                 str(result.context_data["adminform"].form.errors)
@@ -54,13 +61,15 @@ class FollowAdminTests(EvenniaTest):
                 )
             )
 
-    def _post(self, obj, changes):
-        model = obj._meta.model
+    def _post(self, obj, changes, model=None):
+        model = model or obj._meta.model
         view = admin.site._registry[model]
-        uri = f"/admin/{model._meta.app_label}/{model._meta.model_name}/{obj.pk}/change/"
+        object_id = str(obj.pk) if obj else None
+        page = f"{object_id}/change" if obj else "add"
+        uri = f"/admin/{model._meta.app_label}/{model._meta.model_name}/{page}/"
         request = self.factory.get(uri)
         request.user = self.account
-        form = view.changeform_view(request, str(obj.pk)).context_data
+        form = view.changeform_view(request, object_id).context_data
         data = _form_values(form["adminform"].form)
         for inline in form["inline_admin_formsets"]:
             formset = inline.formset
@@ -73,8 +82,11 @@ class FollowAdminTests(EvenniaTest):
         request.user = self.account
         request._dont_enforce_csrf_checks = True
         with patch.object(view, "message_user"):
-            return view.changeform_view(request, str(obj.pk))
+            return view.changeform_view(request, object_id)
 
+
+@override_settings(ROOT_URLCONF=__name__)
+class FollowAdminTests(AdminFormMixin, EvenniaTest):
     def test_admin_story_visibility_round_trip_prunes_lost_follows(self):
         plot = PlotThread.create_thread("Story administration", self.char1)
         plot.activate()

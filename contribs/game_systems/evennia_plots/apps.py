@@ -14,8 +14,12 @@ class PlotsConfig(AppConfig):
     verbose_name = "Evennia Plots"
 
     def ready(self):
+        from django.core.checks import register
+
+        from .checks import check_quiet_setting
         from .integrations import topics
 
+        register(check_quiet_setting)
         topics.register()
 
         from importlib.util import find_spec

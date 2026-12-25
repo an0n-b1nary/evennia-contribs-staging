@@ -927,6 +927,16 @@ PLOT_PRELUDE = {
     "loose_end": "[Placeholder] Where did the first lanterns go?",
 }
 
+# An active plot in the sandbox arc with nothing recorded for 90 days, so it is
+# quiet: absent from /plots/, and listed by its tag and the quiet filter.
+PLOT_QUIET = {
+    "slug": "lighthouse",
+    "name": "The Unlit Lighthouse",
+    "description": "[Placeholder] One line: a plot nobody has touched in a while.",
+    "tag": "Lighthouse",
+    "days": 90,
+}
+
 # Two events, and the second one demonstrates public lottery mode:
 # is_staff_event controls RSVP selection, not visibility. Both events appear
 # on the map for players and staff; only the RSVP behavior differs.

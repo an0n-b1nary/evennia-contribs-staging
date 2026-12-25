@@ -17,6 +17,12 @@ A **plot** is a storyline that players run, anything from a feud between two fam
 - `+plot/scene <number>=<scene>` ties a scene to the plot. `/event` and `/post` do the same for calendar events and board posts.
 - `+plot/conclude <number>` ends it.
 
+## Quiet plots
+
+A plot that hasn't moved in a while goes **quiet**: it drops out of the main plot lists so they show what people are playing now. Nobody is told, and nothing else changes. `+plot/list quiet` shows quiet plots, as does "Quiet plots only" on the website. You can still open one by number or name, or find it by tag.
+
+Anything that moves the story brings a plot back: an update or note, a linked scene, event, post or lore entry, or a thread opened, resolved or carried in. An upcoming event keeps a plot listed. Downtime doesn't count against it, so take the break.
+
 ## Owners
 
 Whoever starts a plot is its first **owner**. Owners run the plot: its tagline, privacy, invitations and threads. `+plot/owner <number>=<name>` adds another owner, so a plot can be run by a group. Owning a plot doesn't earn anything by itself.
@@ -90,7 +96,7 @@ When a plot concludes, everyone who took part gets a small XP bonus, if your gam
 
 A plot concluded very soon after it was started earns no bonus.
 
-Only a plot's owners and staff can conclude it. If a plot has stalled and its owners have moved on, `+plot/request-conclude <number>` asks staff to conclude or archive it, when your game takes requests to staff.
+Only a plot's owners and staff can conclude it. If a plot has stalled and its owners have moved on, `+plot/request-conclude <number>` asks staff to conclude or archive it. If your game doesn't take requests that way, the command tells you to contact staff.
 
 :::insight[Rewarding the habits that include people]
 The bonus doesn't reward winning, or even finishing quickly. It rewards things that let other people join in: notice, more than one session, and a written account anyone can read.

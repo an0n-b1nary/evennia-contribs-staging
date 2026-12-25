@@ -116,7 +116,10 @@
 {% endif %}
 
 <!-- Member plots -->
-<h2>Plots ({{ threads.count }})</h2>
+<h2>{% if quiet_only %}Quiet plots{% else %}Plots{% endif %} ({{ threads|length }})</h2>
+{% if quiet_only %}
+<p><a href="{% url 'evennia_plots:plot-arc-detail' arc.pk %}">Back to the arc's other plots</a></p>
+{% endif %}
 {% if threads %}
 <div class="evennia-plots-table-scroll" role="region" aria-label="Member plots" tabindex="0">
 <table role="table" class="evennia-plots-table-stack table table-striped">
@@ -138,6 +141,9 @@
         {% if thread.description %}
         <br><small class="text-muted">{{ thread.description }}</small>
         {% endif %}
+        {% if thread.quiet_since %}
+        <br><small><span class="badge badge-secondary">Quiet</span> No activity since {{ thread.quiet_since|date:"Y-m-d" }}</small>
+        {% endif %}
       </td>
       <td role="cell"><span class="evennia-plots-cell-label" aria-hidden="true">Tags</span>
         {% for tag in thread.tags.all %}
@@ -157,7 +163,14 @@
 </table>
 </div>
 {% else %}
+{% if quiet_only %}
+{% include "evennia_plots/_empty_state.html" with message="No quiet plots in this arc." %}
+{% elif not quiet_count %}
 {% include "evennia_plots/_empty_state.html" with message="No plots in this arc yet." %}
+{% endif %}
+{% endif %}
+{% if quiet_count and not quiet_only %}
+<p>{% if threads %}and {% endif %}<a href="?quiet=1">{{ quiet_count }} quiet plot{{ quiet_count|pluralize }}</a></p>
 {% endif %}
 
 {% endblock %}
