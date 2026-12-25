@@ -35,6 +35,7 @@ from django.urls import include, path
 from evennia.utils.test_resources import EvenniaCommandTest, EvenniaTest
 from evennia.web.urls import urlpatterns as evennia_default_urlpatterns
 
+from evennia_lore import queues
 from evennia_lore.commands import CmdForget, CmdHint, CmdInvestigate, CmdLore, CmdShare
 from evennia_lore.integrations import maps as maps_overlays
 from evennia_lore.models import (
@@ -639,6 +640,18 @@ class TestCmdLoreApproveReject(EvenniaCommandTest):
         self.assertIn("staff", result)
 
 
+class TestCmdLoreQueue(EvenniaCommandTest):
+    def test_queue_lists_leftover_submissions_with_approval_off(self):
+        with override_settings(LORE_REQUIRE_APPROVAL=True):
+            _make_entry("Leftover submission", author=self.char2)
+        with override_settings(LORE_REQUIRE_APPROVAL=False):
+            entry = _make_entry("Please affirm", author=self.char2)
+            entry.request_affirmation(requested_by=self.char2)
+            result = self.call(CmdLore(), "/queue", caller=self.char1)
+        self.assertIn("Leftover submission", result)
+        self.assertIn("Please affirm", result)
+
+
 class TestCmdShare(EvenniaCommandTest):
     def test_share_creates_acquisition(self):
         entry = _make_entry("Shareable", author=self.char1)
@@ -1027,6 +1040,26 @@ class TestLoreQueueRenders(LoreWebRenderTestCase):
         self.assertIn("Affirmation requests", html)
         self.assertIn(submitted.title, html)
         self.assertIn(entry.title, html)
+
+    def test_count_matches_the_rows_on_the_page(self):
+        with override_settings(LORE_REQUIRE_APPROVAL=True):
+            _make_entry(title="Submitted", author=self.char2)
+        with override_settings(LORE_REQUIRE_APPROVAL=False):
+            _make_entry(title="Published", author=self.char2)
+            entry = _make_entry(title="Please affirm", author=self.char2)
+        entry.request_affirmation(requested_by=self.char2)
+        for approval, expected in ((True, 2), (False, 1)):
+            with (
+                self.subTest(approval=approval),
+                override_settings(LORE_REQUIRE_APPROVAL=approval),
+            ):
+                view = LoreApprovalQueueView()
+                view.setup(self._request("/lore/queue/", self.account))
+                view.object_list = view.get_queryset()
+                context = view.get_context_data()
+                rows = len(context["entries"]) + len(context["affirmation_requests"])
+                self.assertEqual(rows, expected)
+                self.assertEqual(queues.review_count(), expected)
 
     def test_review_queue_remains_staff_only(self):
         from django.core.exceptions import PermissionDenied

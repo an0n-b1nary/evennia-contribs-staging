@@ -9,6 +9,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.9] - 2026-12-24
+
+- Add `evennia_lore.queues`: `submissions()`, `affirmation_requests()`, `review_submissions()` and `review_count()`. `/lore/queue/` and `+lore/queue` list from them, and the count matches the page.
+
 ## [0.10.8] - 2026-12-23
 
 - Lore inspiration pays only a linked scene's seated participants (role participant), not observers who walked into the room. The RP-tracker partner source is unchanged.
