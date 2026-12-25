@@ -6,7 +6,6 @@ from uuid import uuid4
 
 from django.apps import apps
 from django.core.exceptions import ValidationError
-from django.db.models import OuterRef, Subquery
 from evennia.objects.models import ObjectDB
 from evennia.utils.dbserialize import deserialize
 
@@ -517,17 +516,7 @@ def run_staff(command):
             actor.msg(
                 "\n".join(
                     f"{row.pk}: {row.project.name}; revision {row.revision}"
-                    for row in BuildSubmission.objects.filter(
-                        project__state="submitted",
-                        review__isnull=True,
-                        pk=Subquery(
-                            BuildSubmission.objects.filter(project_id=OuterRef("project_id"))
-                            .order_by("-revision")
-                            .values("pk")[:1]
-                        ),
-                    )
-                    .select_related("project")
-                    .order_by("pk")
+                    for row in services.pending_submissions()
                 )
                 or "No Building submissions await review."
             )

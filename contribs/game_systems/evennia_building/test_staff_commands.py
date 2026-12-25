@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from django.apps import apps
 from django.core.exceptions import ValidationError
-from django.test import override_settings
+from django.test import RequestFactory, override_settings
 from evennia.objects.models import ObjectDB
 from evennia.utils.create import create_object
 from evennia.utils.test_resources import EvenniaCommandTestMixin, EvenniaTest
@@ -416,6 +416,25 @@ class StaffCommandTests(EvenniaCommandTestMixin, EvenniaTest):
         current = self.submit()
         self.assertEqual(self.command(), f"{current.pk}: The Bakery; revision {current.revision}")
         self.assertNotEqual(previous.pk, current.pk)
+
+    def test_page_command_and_count_ignore_an_older_revision_without_a_review(self):
+        from . import views
+
+        previous = self.submit()
+        services.withdraw(
+            self.char2, previous, expected_revision=previous.revision, reason="Correct it"
+        )
+        current = self.submit()
+        BuildReview.objects.filter(submission=previous).delete()
+        self.assertEqual(services.pending_submission_count(), 1)
+        self.assertEqual(self.command(), f"{current.pk}: The Bakery; revision {current.revision}")
+        request = RequestFactory().get("/building/")
+        request.user = self.account
+        request.session = {}
+        with patch("evennia_building.views.web_character", return_value=self.char1):
+            html = views.index(request).content.decode()
+        self.assertIn(f"revision {current.revision}</a>", html)
+        self.assertNotIn(f"revision {previous.revision}</a>", html)
 
     def test_jobs_review_permission_remains_authoritative(self):
         if not apps.is_installed("evennia_jobs"):
