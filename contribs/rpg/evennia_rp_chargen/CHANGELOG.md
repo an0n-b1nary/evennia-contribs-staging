@@ -7,8 +7,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [Unreleased]
+## [0.6.2] - 2026-12-24
 
+- Allow XP 0.7 in the optional `xp` extra; its award and spending services are unchanged.
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.
 - Keep invalid Signature Power and Accuracy values readable.
 - Keep tag names unique across kinds at runtime: `+chargen/tag` and the admin
