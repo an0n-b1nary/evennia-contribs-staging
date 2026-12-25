@@ -13,6 +13,8 @@ XP is paid once a week, automatically, for the things your game rewards: rolepla
 
 The website has the same on its XP page, with a breakdown by source.
 
+Staff can see any character's XP with `+xp <character>` and `+xp/log <character>`. Other players can't see yours.
+
 ## When it's paid
 
 The weekly payout adds up everything you did since the last one. Look in `+notices` for a breakdown of what each source paid. In Notices preferences you can also choose an immediate alert or turn XP alerts off. Games without XP Inbox alerts show the latest payout the first time you play that character after it is paid. A week with nothing to pay shows nothing.

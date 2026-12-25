@@ -20,8 +20,9 @@ aggregation, scheduling, and the web/API surface.
   scaling.
 - **`XPBatchScript`** — Evennia Script that runs the batch every Monday at
   00:00 UTC; idempotent across server restarts.
-- **`CmdXp`** — `+xp`, `+xp/log`, `+xp/sources`,
-  `+xp/grant <character>=<amount> # <reason>` with
+- **`CmdXp`** — `+xp`, `+xp/log`, `+xp/sources`, and for staff
+  `+xp <character>`, `+xp/log <character>=<number>` and
+  `+xp/grant <character>=<amount> # <reason>`, with
   `XP_STAFF_LOCK` and optional `evennia-accessibility` screen-reader support.
 - **Weekly XP summary** — a routine alert in the optional Inbox, or a one-time
   summary at first puppet through `XPSummaryCharacterMixin`.
@@ -73,7 +74,7 @@ ensure_xp_batch_script_running()
 ### 5. Add the command
 
 ```python
-# In your CharacterCmdSet or AccountCmdSet
+# In your CharacterCmdSet
 from evennia_xp.commands import CmdXp
 self.add(CmdXp)
 ```
@@ -127,7 +128,7 @@ rows via `record_xp()`.
 | `XP_ANTIGAMING_SWEEPS` | `[]` | List of dotted paths. Each: `sweep(window_end)`. Called before collectors. |
 | `XP_POST_BATCH_HOOKS` | `[]` | List of dotted paths. Each: `hook(window_end, awards, week_label)`. Called after writes. |
 | `XP_MULTIPLIER_RESOLVER` | `None` | Dotted path to `fn(source, *, thread, room, character) → Decimal`. Returns 1.0 when unset. |
-| `XP_STAFF_LOCK` | `"cmd:perm(Builder)"` | Evennia lock expression for `+xp/grant`; HTTP staff checks use `EVENNIA_WEB_STAFF_LOCK`. |
+| `XP_STAFF_LOCK` | `"cmd:perm(Builder)"` | Evennia lock expression for `+xp/grant` and for viewing another character with `+xp` and `+xp/log`; HTTP staff checks use `EVENNIA_WEB_STAFF_LOCK`. |
 
 ---
 

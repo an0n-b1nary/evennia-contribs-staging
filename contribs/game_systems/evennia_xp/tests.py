@@ -30,6 +30,8 @@ from django.db import close_old_connections, connections, transaction
 from django.db.backends.sqlite3.base import DatabaseWrapper
 from django.test import RequestFactory, TestCase, TransactionTestCase, override_settings
 from django.urls import include, path
+from evennia.objects.objects import DefaultCharacter
+from evennia.utils.create import create_object
 from evennia.utils.test_resources import EvenniaCommandTest, EvenniaTest
 from evennia.web.urls import urlpatterns as evennia_default_urlpatterns
 
@@ -629,6 +631,156 @@ class TestCmdXpBalance(EvenniaCommandTest):
         self.assertIn("XP RATES MODIFIED", result)
 
 
+@override_settings(XP_COLLECTORS=[], XP_MULTIPLIER_RESOLVER=None)
+class TestCmdXpOtherCharacter(EvenniaCommandTest):
+    """``+xp <character>`` and ``+xp/log <character>``. char1 is staff, char2 isn't."""
+
+    def setUp(self):
+        super().setUp()
+        self.award(self.char1, 40)
+
+    def award(self, char, amount):
+        return record_xp(char.pk, amount, XPLog.SourceType.MANUAL_GRANT, 0, character_name=char.key)
+
+    def character(self, key):
+        return create_object(DefaultCharacter, key=key)
+
+    def run_xp(self, args, caller=None):
+        from evennia_xp.commands import CmdXp
+
+        return self.call(CmdXp(), args, None, caller=caller or self.char1)
+
+    def test_staff_see_another_characters_balance(self):
+        self.award(self.char2, 7)
+        for screenreader in (False, True):
+            with (
+                self.subTest(screenreader=screenreader),
+                patch("evennia_xp.commands.uses_screenreader", return_value=screenreader),
+            ):
+                output = self.run_xp(" Char2")
+                self.assertIn(self.char2.key, output)
+                self.assertIn("7.00", output)
+                self.assertNotIn("40.00", output)
+                self.assertNotRegex(output.lower(), r"\byou")
+                self.assertIn(f"+xp/log #{self.char2.pk}", output)
+
+    def test_staff_view_of_a_character_without_xp(self):
+        self.assertIn("0.00", self.run_xp(" Char2"))
+        self.assertEqual(self.run_xp("/log Char2"), "No XP awards or spends found for Char2.")
+
+    def test_staff_see_another_characters_log(self):
+        self.award(self.char2, 7)
+        spend_xp(self.char2.pk, 3, ref_key="log")
+        for screenreader in (False, True):
+            with (
+                self.subTest(screenreader=screenreader),
+                patch("evennia_xp.commands.uses_screenreader", return_value=screenreader),
+            ):
+                output = self.run_xp("/log Char2")
+                self.assertIn(self.char2.key, output)
+                self.assertIn("+7.00", output)
+                self.assertIn("-3.00", output)
+                self.assertNotIn("40.00", output)
+                self.assertNotRegex(output.lower(), r"\byou")
+        self.assertIn("Showing 2 most recent entries for Char2.", self.run_xp("/log Char2"))
+
+    def test_naming_yourself_is_your_own_view(self):
+        for name in ("me", self.char1.key, f"#{self.char1.pk}"):
+            with self.subTest(name=name):
+                self.assertIn("Showing your 1 most recent entries.", self.run_xp(f"/log {name}"))
+                self.assertIn("+xp/sources", self.run_xp(f" {name}"))
+
+    def test_bare_number_is_a_count_even_when_a_character_has_that_name(self):
+        self.award(self.character("5"), 9)
+        for args in ("/log 5", "/log  5 ", "/log 0", "/log -3", "/log 999"):
+            with self.subTest(args=args):
+                output = self.run_xp(args)
+                self.assertIn("+40.00", output)
+                self.assertNotIn("+9.00", output)
+
+    def test_log_character_equals_count(self):
+        numeric = self.character("5")
+        for char, args in ((self.char2, " Char2 = 1 "), (numeric, "5=1")):
+            with self.subTest(args=args):
+                self.award(char, 7)
+                self.award(char, 9)
+                output = self.run_xp(f"/log {args}")
+                self.assertIn("+9.00", output)
+                self.assertNotIn("+7.00", output)
+
+    def test_malformed_log_arguments_show_usage(self):
+        for args in ("=5", "Char2=", "Char2=x", "="):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_xp(f"/log {args}"), "Usage: +xp/log <character>=<number>")
+
+    def test_non_staff_get_one_refusal_without_a_lookup(self):
+        refusal = (
+            "Only staff can view another character's XP. Use +xp for your balance, "
+            "or +xp/log <number> for your history."
+        )
+        names = ("Char", "Nobody", "Char2", "me", f"#{self.char1.pk}", "#987654", "abc", "Char=5")
+        log_only = ("=5", "Char=", "Char=x", "=")
+        with (
+            patch.object(self.char2, "search", side_effect=AssertionError("looked up a name")),
+            patch("evennia_xp.history.find_subject", side_effect=AssertionError("looked up an id")),
+        ):
+            for args in (
+                " 20",
+                *(f" {name}" for name in names),
+                *(f"/log {name}" for name in names + log_only),
+            ):
+                with self.subTest(args=args):
+                    self.assertEqual(self.run_xp(args, caller=self.char2), refusal)
+
+    @override_settings(EVENNIA_WEB_STAFF_LOCK="cmd:all()")
+    def test_the_web_staff_policy_does_not_open_the_command(self):
+        self.assertIn("Only staff", self.run_xp(" Char", caller=self.char2))
+
+    @override_settings(XP_STAFF_LOCK="cmd:all()")
+    def test_the_command_uses_the_xp_staff_lock(self):
+        self.assertIn("40.00", self.run_xp(" Char", caller=self.char2))
+
+    def test_unknown_names_and_ids(self):
+        for text in (
+            "Nobody",
+            self.obj1.key,
+            "here",
+            "Char2=5",
+            "#987654",
+            f"#{self.room1.pk}",
+            "#0",
+            "#²",
+            f"#{10**30}",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.run_xp(f" {text}"), f"No character found for '{text}'.")
+
+    def test_same_named_characters_are_listed_by_id(self):
+        twins = [self.character("Twin") for _ in range(2)]
+        output = self.run_xp(" Twin")
+        for twin in twins:
+            self.assertIn(f"Twin (#{twin.pk})", output)
+        self.assertIn("Use the #number.", output)
+        for _ in range(10):
+            self.character("Twin")
+        self.assertIn(", and 2 more.", self.run_xp(" Twin"))
+
+    def test_an_item_sharing_the_name_is_ignored(self):
+        self.obj1.key = "Char2"
+        self.award(self.char2, 7)
+        self.assertIn("7.00", self.run_xp(" Char2"))
+
+    def test_deleted_character_opens_by_dbref(self):
+        self.award(self.char2, 7)
+        dbref = f"#{self.char2.pk}"
+        self.char2.delete()
+        self.assertIn("Char2 (deleted)", self.run_xp(f" {dbref}"))
+        self.assertIn("+7.00", self.run_xp(f"/log {dbref}"))
+
+    def test_sources_still_ignores_its_argument(self):
+        self.assertIn("XP Sources", self.run_xp("/sources Char", caller=self.char2))
+
+
 # ---------------------------------------------------------------------------
 # Projected XP (projection.py, +xp, the +activity hook)
 # ---------------------------------------------------------------------------
@@ -792,6 +944,13 @@ class TestCmdXpProjected(_ProjectionFixture, EvenniaCommandTest):
         self.assertRegex(result, r"RP Session\s+1\.50")
         self.assertRegex(result, r"Lore Authored\s+0\.00")
         self.assertRegex(result, r"Total\s+1\.50 XP")
+
+    def test_staff_see_the_other_characters_projection(self):
+        from evennia_xp.commands import CmdXp
+
+        result = self.call(CmdXp(), "Char2", None, caller=self.char1)
+        self.assertRegex(result, r"Total\s+3\.00 XP")
+        self.assertNotIn("1.50", result)
 
     def test_screenreader_balance(self):
         from evennia_xp.commands import CmdXp
