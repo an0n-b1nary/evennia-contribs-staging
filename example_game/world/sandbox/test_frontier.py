@@ -4,6 +4,7 @@ from datetime import timedelta
 
 from django.test import override_settings
 from django.utils import timezone
+from rest_framework.test import APIClient
 from typeclasses.characters import Character
 from typeclasses.exits import Exit
 from typeclasses.rooms import Room
@@ -78,3 +79,36 @@ class FrontierSeams(test_frontier.TestFrontier):
         self.assertEqual(result.rooms.get().steward_id, self.char2.pk)
         self.char2.db.sandbox_last_seen = now
         self.assertEqual(frontier_lifecycle.check_quiet(now=now), [])
+
+    @override_settings(
+        MAPS_TERRAIN_PRECEDENCE=["water", "forest"], MAPS_TERRAIN_BLEND=["water", "forest"]
+    )
+    def test_promotion_blends_into_the_neighbours_next_feed(self):
+        from evennia_maps.models import RoomTile
+
+        self.room1.set_terrain({"water"})
+        self.room2.set_terrain({"forest"})
+        # Two cells east of room1, so the new room fills the gap between them.
+        RoomTile.objects.filter(room=self.room2).update(x=2)
+        client = APIClient()
+        client.force_authenticate(self.account)
+
+        def feed():
+            url = f"/api/v1/planes/{self.plane.pk}/tiles/"
+            return {tile["room_id"]: tile for tile in client.get(url).data["results"]}
+
+        def ranks(tile, corner):
+            return {rank for rank, _ in tile["blend"]["corners"][corner]}
+
+        before = feed()[self.room2.pk]
+        self.approve()
+        tiles = feed()
+        after, added = tiles[self.room2.pk], tiles[self.entry.room_id]
+        self.assertEqual((added["x"], added["terrain"]), (1, "water"))
+        self.assertEqual(after["terrain"], "forest")
+        # Its western corners now meet the new room's water; the eastern ones don't.
+        for corner in (0, 3):
+            self.assertEqual(ranks(before, corner), {1})
+            self.assertEqual(ranks(after, corner), {0, 1})
+        for corner in (1, 2):
+            self.assertEqual(after["blend"]["corners"][corner], before["blend"]["corners"][corner])

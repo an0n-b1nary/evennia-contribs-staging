@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+## [0.5.4] - 2026-12-24
+
+- Add `review.unreviewed_flags()` and `review.unreviewed_count()`. `+economy/flags` says how many flags there are when it shows only the latest 50.
+
 ## [0.5.3] - 2026-12-21
 
 - Add `+offer/decline <number>`: the recipient turns down an open, unexpired offer, which gets its own `declined` status, and its sender is told privately if connected, once the decline commits. An offer that expires while the decline waits on another write is refused. It works while frozen. `+offer/cancel` stays a quiet close for either party. New-offer lines name `+offer/decline`. Migration 0005 changes only the status field's choices; run `evennia migrate`.

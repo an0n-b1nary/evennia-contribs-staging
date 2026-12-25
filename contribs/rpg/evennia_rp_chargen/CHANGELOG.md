@@ -9,6 +9,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-24
+
+- Add `services.awaiting_review_count()`: how many finalized sheets await staff, or `None` when approval isn't required. `+chargen/list` says how many sheets match when it shows only the first 50.
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.
 - Keep invalid Signature Power and Accuracy values readable.
 - Keep tag names unique across kinds at runtime: `+chargen/tag` and the admin

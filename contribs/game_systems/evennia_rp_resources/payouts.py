@@ -18,6 +18,32 @@ from .services import ResourceError, _quantity, definition, grant
 logger = logging.getLogger("evennia")
 
 
+EDITABLE_STATUSES = ("proposed", "active")
+
+
+def awaiting_approval():
+    """Return the plots whose payout budget staff can approve now, or None without Plots.
+
+    A plot is listed once however many of its resources wait. This only reads and
+    does not check permissions: call it for staff.
+    """
+    if not apps.is_installed("evennia_plots"):
+        return None
+    waiting = PlotThreadResourcePayout.objects.filter(approved_by_id__isnull=True)
+    return (
+        apps.get_model("evennia_plots", "PlotThread")
+        .objects.filter(pk__in=waiting.values("thread_id"), status__in=EDITABLE_STATUSES)
+        .exclude(pk__in=PlotPayoutRun.objects.values("thread_id"))
+        .order_by("plot_number")
+    )
+
+
+def awaiting_approval_count():
+    """Return how many plots have a payout awaiting approval, or None without Plots."""
+    plots = awaiting_approval()
+    return None if plots is None else plots.count()
+
+
 def plot_for(actor, plot_id, *, staff=False, mutable=False):
     if is_guest(actor):
         raise ResourceError("Guests cannot manage plot rewards.")
@@ -28,7 +54,7 @@ def plot_for(actor, plot_id, *, staff=False, mutable=False):
     if not plot or not (conf.is_staff(actor) or (not staff and plot.is_owner(actor))):
         raise ResourceError("Only plot owners or staff may manage this payout.")
     if mutable and (
-        plot.status not in {"proposed", "active"}
+        plot.status not in EDITABLE_STATUSES
         or PlotPayoutRun.objects.filter(thread_id=plot.pk).exists()
     ):
         raise ResourceError("The plot award is frozen; use logged staff adjustments.")

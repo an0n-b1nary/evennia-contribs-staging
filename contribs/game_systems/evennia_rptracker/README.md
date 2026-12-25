@@ -229,7 +229,7 @@ already confirmed by an accepted table-talk capture. Passing an integer links
 that activity to that Scene even if the room's pointer changes afterward;
 passing `None` explicitly records no Scene link. Omitting `scene_id` preserves
 the older behavior of reading `room.active_scene_id`. This context-aware
-keyword is available from RP Tracker 0.4.1.
+keyword is available from RP Tracker 0.4.2.
 
 `+activity/detail` lists a session's scenes by their public `scene_number`, the
 number players use with `+scene` and `+log`, falling back to the stored key if

@@ -25,7 +25,7 @@ from django.contrib.auth.models import AnonymousUser
 from django.core.management import call_command
 from django.test import RequestFactory, override_settings
 from django.urls import include, path
-from evennia.utils.test_resources import EvenniaTest, EvenniaTestCase
+from evennia.utils.test_resources import EvenniaCommandTest, EvenniaTest, EvenniaTestCase
 from typeclasses.characters import Character
 from typeclasses.rooms import Room
 
@@ -629,12 +629,12 @@ class TestSeededMapWorld(SeededSandboxMixin, EvenniaTest):
         self.assertEqual(RoomTile.objects.get(room_name="Harbor Steps").terrain, "water")
 
     def test_a_valid_terrain_can_still_have_no_sprite(self):
-        # Two different absences that look identical on a rendered grid unless
-        # you know to tell them apart, so they are asserted apart here:
+        # Two different absences, asserted apart:
         #
         #   The Causeway has a terrain ("scrub") with no entry in
-        #   MAPS_TERRAIN_TILESET, so the tile draws the fallback swatch.
-        #   The Warren has no terrain at all, which is what +map/check lints.
+        #   MAPS_TERRAIN_TILESET, so the tile draws its terrain's colour.
+        #   The Warren has no terrain at all, so it draws the plain
+        #   default swatch, and +map/check lints it.
         from evennia_maps.models import RoomTile
         from evennia_maps.views import tile_sprite
 
@@ -1799,6 +1799,55 @@ class TestBoardsPostPageSeam(EvenniaTest):
             self.post.post_number,
         )
 
+    def test_new_and_edit_board_routes_are_mounted_and_need_csrf_and_staff(self):
+        from django.test import Client
+        from django.urls import reverse
+
+        from evennia_boards.models import Board
+
+        new_url = reverse("evennia_boards:board-create")
+        edit_url = reverse("evennia_boards:board-edit", args=[self.board.pk])
+        self.assertEqual(new_url, "/boards/new/")
+        self.assertEqual(edit_url, f"/boards/{self.board.pk}/edit/")
+        data = {"name": "Web board", "description": "", "board_type": "ooc", "position": ""}
+        strict = Client(enforce_csrf_checks=True)
+        strict.force_login(self.account)
+        self.assertEqual(strict.post(new_url, data).status_code, 403)
+
+        self.account2.permissions.clear()
+        self.client.force_login(self.account2)
+        for url in (new_url, edit_url):
+            self.assertEqual(self.client.post(url, data).status_code, 403)
+        self.assertEqual(Board.objects.count(), 1)
+
+        self.client.force_login(self.account)
+        response = self.client.post(new_url, data)
+        board = Board.objects.get(name="Web board")
+        self.assertRedirects(response, f"/boards/{board.pk}/", fetch_redirect_response=False)
+        self.assertEqual(board.order, 2)
+
+
+class TestBoardsManageSeam(EvenniaCommandTest):
+    """Staff make a board in character and from character select."""
+
+    character_typeclass = Character
+    room_typeclass = Room
+
+    def test_both_command_sets_create_a_board(self):
+        from commands.default_cmdsets import AccountCmdSet, CharacterCmdSet
+
+        for number, (cmdset, caller) in enumerate(
+            ((CharacterCmdSet, self.char1), (AccountCmdSet, self.account)), start=1
+        ):
+            with self.subTest(cmdset=cmdset.__name__):
+                command = next(cmd for cmd in cmdset().commands if cmd.key == "+bb")
+                self.call(
+                    type(command)(),
+                    f"/create Board {number}x=",
+                    f"Created Board {number}x as board {number}.",
+                    caller=caller,
+                )
+
 
 class TestLoreReviewSurface(EvenniaTest):
     """The shared review page renders under the reference game's real web shell."""
@@ -1914,7 +1963,7 @@ class TestNavCoversEveryWebSurface(EvenniaTest):
 
         self.assertEqual(
             [item["label"] for item in menu["account"]["staff"]],
-            ["Lore Queue", "All Jobs", "Plot Arcs"],
+            ["Staff dashboard", "Lore Queue", "All Jobs", "Plot Arcs"],
         )
 
     def test_nav_marks_the_active_group(self):
@@ -2376,7 +2425,8 @@ class TestPhaseOneWebUi(SeededSandboxMixin, EvenniaTest):
         request.user = self.account
         staff_links = build_menu(request)["account"]["staff"]
         self.assertEqual(
-            [link["label"] for link in staff_links], ["Lore Queue", "All Jobs", "Plot Arcs"]
+            [link["label"] for link in staff_links],
+            ["Staff dashboard", "Lore Queue", "All Jobs", "Plot Arcs"],
         )
 
         html = self._render(SandboxIndexView, reverse("index"), user=self.account)
@@ -2393,7 +2443,8 @@ class TestPhaseOneWebUi(SeededSandboxMixin, EvenniaTest):
 
         staff_links = build_menu(self._request("/", user=self.account))["account"]["staff"]
         self.assertEqual(
-            [link["label"] for link in staff_links], ["Lore Queue", "All Jobs", "Plot Arcs"]
+            [link["label"] for link in staff_links],
+            ["Staff dashboard", "Lore Queue", "All Jobs", "Plot Arcs"],
         )
 
     def test_channel_list_filters_mudinfo_even_when_its_case_differs(self):

@@ -252,7 +252,7 @@ class NPC(NPCCharacterMixin, Character):  # Character already has PosingCharacte
     ...
 ```
 
-Use `evennia-npcs[posing]` 0.3.3 or later to install the Places adapters.
+Use `evennia-npcs[posing]` 0.3.4 or later to install the Places adapters.
 
 ---
 

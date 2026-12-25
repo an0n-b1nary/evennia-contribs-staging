@@ -119,6 +119,11 @@ class RoomTileSerializer(serializers.Serializer):
     terrain_label = serializers.CharField(allow_blank=True)
     terrain_color = serializers.CharField(allow_blank=True)
     sprite_url = serializers.CharField()
+    # Terrain edges (blending.blend_tiles). null: blending is off.
+    # {"rank": null, "corners": []}: a crisp square. Otherwise the terrain's
+    # rank and, per corner from the north-west clockwise, the [rank, shape
+    # index] pieces drawn there. Plain JSON: nested serializers are slow here.
+    blend = serializers.JSONField(allow_null=True)
     # Geometry-inferred portals: one per destination room placed on another
     # coordinate space (any other plane except a floor of this stack). There
     # is no in-game portal concept — this is a rendering-layer

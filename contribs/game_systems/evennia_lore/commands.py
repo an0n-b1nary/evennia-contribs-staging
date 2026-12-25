@@ -24,7 +24,7 @@ from evennia.utils.eveditor import EvEditor
 
 from evennia_links import EditingMixin
 from evennia_links.command_syntax import StrictSwitchMixin
-from evennia_lore import layers
+from evennia_lore import layers, queues
 from evennia_lore.item_commands import CmdLoreCraft as CmdLoreCraft
 from evennia_lore.item_commands import CmdReadTome as CmdReadTome
 from evennia_lore.item_commands import CmdTome as CmdTome
@@ -1124,10 +1124,8 @@ class CmdLore(StrictSwitchMixin, EditingMixin, MuxCommand):
         caller.msg("\n".join(lines))
 
     def _do_queue(self):
-        entries = LoreEntry.objects.filter(status=LoreEntry.Status.SUBMITTED).order_by("created_at")
-        requests = LoreEntry.objects.filter(
-            status=LoreEntry.Status.PUBLISHED, affirmation=LoreEntry.Affirmation.REQUESTED
-        ).order_by("entry_number")
+        entries = queues.submissions()
+        requests = queues.affirmation_requests()
         if not entries.exists() and not requests.exists():
             self.caller.msg("No entries awaiting approval or affirmation.")
             return

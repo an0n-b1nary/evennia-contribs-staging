@@ -12,7 +12,7 @@ from django.conf import settings
 from django.core import signing
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import F
+from django.db.models import F, OuterRef, Subquery
 from evennia.objects.models import ObjectDB
 from evennia.utils.create import create_object
 
@@ -885,6 +885,28 @@ def submit(actor, project, *, expected_version, acknowledgement):
         fingerprint=submission.fingerprint,
     )
     return submission
+
+
+def pending_submissions():
+    """Return the submissions staff can review now: each submitted project's latest revision.
+
+    This only reads and does not check permissions: call it for staff.
+    """
+    latest = BuildSubmission.objects.filter(project_id=OuterRef("project_id")).order_by("-revision")
+    return (
+        BuildSubmission.objects.filter(
+            project__state="submitted",
+            review__isnull=True,
+            pk=Subquery(latest.values("pk")[:1]),
+        )
+        .select_related("project")
+        .order_by("pk")
+    )
+
+
+def pending_submission_count():
+    """Return how many submissions await review."""
+    return pending_submissions().count()
 
 
 def _current(submission):

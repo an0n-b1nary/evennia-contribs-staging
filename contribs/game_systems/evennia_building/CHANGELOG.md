@@ -2,9 +2,13 @@
 
 ## [Unreleased]
 
-## [0.7.2] - 2026-12-24
+## [0.7.3] - 2026-12-25
 
 - Add a resident's separate Places-management grant, with independent in-game and property-form grant/revoke actions. Changing fixture-install rights preserves the Places grant.
+
+## [0.7.2] - 2026-12-24
+
+- Add `services.pending_submissions()` and `services.pending_submission_count()`, shared by `/building/` and `+buildadmin`. The page now lists only each submitted project's latest revision, oldest first, as the command already did.
 
 ## [0.7.1] - 2026-12-13
 

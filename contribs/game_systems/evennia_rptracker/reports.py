@@ -12,6 +12,21 @@ from django.db.models import Q
 from django.utils import timezone
 
 
+def flagged_sessions():
+    """Return every session flagged for staff review, most recently flagged first.
+
+    This only reads and does not check permissions: call it for staff.
+    """
+    from evennia_rptracker.models import RPSession
+
+    return RPSession.objects.filter(status=RPSession.Status.FLAGGED).order_by("-flagged_at")
+
+
+def flagged_count():
+    """Return how many sessions are flagged for staff review."""
+    return flagged_sessions().count()
+
+
 def activity_report(days=7, *, now=None):
     """Return aggregate rows for activated sessions overlapping a rolling window.
 

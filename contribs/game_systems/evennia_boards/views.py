@@ -14,6 +14,10 @@ Authoring (login + active puppet required):
     /boards/<pk>/posts/<post_id>/reply/ PostReplyView
     /boards/<pk>/posts/<post_id>/edit/  PostEditView
 
+Managing boards (staff, no character needed):
+    /boards/new/                        BoardCreateView
+    /boards/<pk>/edit/                  BoardEditView
+
 Read state follows ``+bb``: listing a board marks nothing read but the
 placeholders it shows, opening a post marks that post read, and Mark board
 read does what ``+bb/catchup <board>`` does. Every write goes through
@@ -22,6 +26,7 @@ read does what ``+bb/catchup <board>`` does. Every write goes through
 Permission rules:
     - Read-only boards: non-staff cannot post or reply.
     - PostEditView: author or staff (BOARDS_STAFF_LOCK) may edit.
+    - BoardCreateView and BoardEditView: web staff only.
     - Edit snapshots old content via PostVersion before mutating.
 
 Wire into your game's URLconf::
@@ -39,8 +44,8 @@ from django.urls import reverse
 from django.views.generic import DetailView, FormView, ListView, TemplateView, View
 from evennia.objects.models import ObjectDB
 
-from evennia_boards.authoring import BoardsAuthoringMixin
-from evennia_boards.forms import PostEditForm, PostForm
+from evennia_boards.authoring import BoardsAuthoringMixin, BoardStaffMixin
+from evennia_boards.forms import BoardEditForm, BoardForm, PostEditForm, PostForm
 from evennia_boards.models import Board, Post, PostVersion
 from evennia_boards.permissions import get_character_id, is_staff_user
 from evennia_boards.presentation import (
@@ -51,6 +56,13 @@ from evennia_boards.presentation import (
     unread_on_board,
     web_policy,
 )
+from evennia_boards.services import (
+    BoardError,
+    TypeChangeUnconfirmed,
+    board_position,
+    create_board,
+    update_board,
+)
 
 
 def _records_reads(request):
@@ -60,6 +72,11 @@ def _records_reads(request):
     the visitor saw nothing and nothing is marked read.
     """
     return request.method == "GET" and getattr(request.user, "is_authenticated", False)
+
+
+def _board_url(board):
+    """The page for one board."""
+    return reverse("evennia_boards:board-detail", kwargs={"pk": board.pk})
 
 
 def _post_url(post):
@@ -288,6 +305,79 @@ class BoardMarkReadView(View):
         catch_up(request.user, [board.pk])
         messages.success(request, f"Marked {board.name} read.", fail_silently=True)
         return HttpResponseRedirect(board_url)
+
+
+class BoardCreateView(BoardStaffMixin, FormView):
+    """Create a board."""
+
+    form_class = BoardForm
+    template_name = "evennia_boards/board_form.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["page_title"] = "New board"
+        context["cancel_url"] = reverse("evennia_boards:board-list")
+        return context
+
+    def form_valid(self, form):
+        try:
+            board = create_board(**form.cleaned_data)
+        except BoardError as error:
+            form.add_error(error.field, str(error))
+            return self.form_invalid(form)
+        messages.success(self.request, f"Created {board.name}.", fail_silently=True)
+        return HttpResponseRedirect(_board_url(board))
+
+
+class BoardEditView(BoardStaffMixin, FormView):
+    """Edit a board, saving only the fields changed on the page.
+
+    A type change that affects recent posts shows the form again with a
+    warning and a confirmation token. Nothing is saved until that is sent.
+    """
+
+    form_class = BoardEditForm
+    template_name = "evennia_boards/board_form.html"
+
+    def _get_board(self):
+        if not hasattr(self, "_board"):
+            self._board = get_object_or_404(Board, pk=self.kwargs["pk"])
+        return self._board
+
+    def get_initial(self):
+        board = self._get_board()
+        return {
+            "name": board.name,
+            "description": board.description,
+            "board_type": board.board_type,
+            "is_read_only": board.is_read_only,
+            "position": board_position(board),
+        }
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        board = self._get_board()
+        context["board"] = board
+        context["page_title"] = f"Edit {board.name}"
+        context["cancel_url"] = _board_url(board)
+        return context
+
+    def form_valid(self, form):
+        try:
+            change = update_board(
+                self._get_board(),
+                {field: form.cleaned_data[field] for field in form.changed_data},
+                account_id=self.request.user.pk,
+                token=self.request.POST.get("type_token", ""),
+            )
+        except TypeChangeUnconfirmed as preview:
+            return self.render_to_response(self.get_context_data(form=form, preview=preview))
+        except BoardError as error:
+            form.add_error(error.field, str(error))
+            return self.form_invalid(form)
+        text = f"Saved {change.board.name}." if change.changed else "No changes to save."
+        messages.success(self.request, text, fail_silently=True)
+        return HttpResponseRedirect(_board_url(change.board))
 
 
 class PostCreateView(BoardsAuthoringMixin, FormView):

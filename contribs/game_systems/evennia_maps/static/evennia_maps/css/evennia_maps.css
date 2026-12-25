@@ -58,6 +58,26 @@
   stroke: var(--evennia-maps-hover, #ffffff);
 }
 
+/* With MAPS_TERRAIN_BLEND set, terrain is drawn as layers beneath the cells and
+   each cell is an outline, which still takes the pointer. The stroke rule stays
+   inside the static map: on the live map it would override a live scene's
+   border, which Leaflet sets as an attribute. */
+.evennia-maps-art-fill:not([fill]) {
+  fill: var(--evennia-color-muted, #6c757d);
+}
+
+.evennia-maps-svg .evennia-maps-outline {
+  pointer-events: all;
+  stroke: var(--evennia-maps-edge, rgba(255, 255, 255, 0.25));
+  stroke-width: 1;
+}
+
+.evennia-maps-svg .evennia-maps-tile:hover .evennia-maps-outline {
+  fill: var(--evennia-maps-hover, #ffffff);
+  fill-opacity: 0.25;
+  stroke: var(--evennia-maps-hover, #ffffff);
+}
+
 .evennia-maps-terrain-legend-item {
   display: inline-flex;
   align-items: center;
@@ -122,6 +142,18 @@
    from here. Only the corner rounding is CSS. */
 .evennia-maps-tile-blank {
   stroke-linejoin: round;
+}
+
+/* With blending on, a cell is a transparent path above the terrain layer. Its
+   colours are Leaflet's inline attributes too. */
+path.evennia-maps-outline {
+  stroke-linejoin: round;
+}
+
+/* leaflet.css protects only its own panes from a host's svg rules. */
+.leaflet-evennia-maps-art-pane svg {
+  max-width: none;
+  max-height: none;
 }
 
 .evennia-maps-portal-cell {

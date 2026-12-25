@@ -74,6 +74,20 @@ def guest_typeclass_paths():
     return paths
 
 
+def pending_applications():
+    """Return the unexpired applications awaiting a decision.
+
+    This only reads, and leaves an application past its deadline for
+    `expire_applications` to clear. It does not check permissions: call it for staff.
+    """
+    return Application.objects.filter(status="pending", expires_at__gt=timezone.now())
+
+
+def pending_count():
+    """Return how many applications await a decision."""
+    return pending_applications().count()
+
+
 def seat_count():
     """Approved seats plus live reservations, in a fixed number of queries."""
     approved = (
@@ -82,10 +96,7 @@ def seat_count():
         .exclude(pk__in=staff_accounts().values("pk"))
         .count()
     )
-    return (
-        approved
-        + Application.objects.filter(status="pending", expires_at__gt=timezone.now()).count()
-    )
+    return approved + pending_count()
 
 
 def check_intake():

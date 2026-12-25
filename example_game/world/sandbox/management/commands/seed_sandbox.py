@@ -260,7 +260,16 @@ class Command(BaseCommand):
 
         from evennia_boards.models import Board
 
-        boards = Board.objects.filter(name__in=BOARD_NAMES)
+        # Board names are unique whatever their case, so a seeded board renamed
+        # only by case would block the rebuild.
+        names = {name.casefold() for name in BOARD_NAMES}
+        boards = Board.objects.filter(
+            pk__in=[
+                pk
+                for pk, name in Board.objects.values_list("pk", "name")
+                if name.casefold() in names
+            ]
+        )
         counts["boards"] = boards.count()
         if not dry_run:
             boards.delete()  # cascades to Post/PostVersion
@@ -1234,15 +1243,16 @@ class Command(BaseCommand):
         # below) has no Evennia tag handler, so it's purged by name/title in
         # _purge() rather than by the sandbox_default tag.
         from evennia_boards.models import Board, Post
+        from evennia_boards.services import create_board
 
         by_slug = {}
         board_types = {"general": Board.BoardType.OOC, "cutscenes": Board.BoardType.IC}
-        for order, spec in enumerate(content.BOARDS):
-            by_slug[spec["slug"]] = Board.objects.create(
-                name=spec["name"],
-                description=spec["description"],
+        for position, spec in enumerate(content.BOARDS, start=1):
+            by_slug[spec["slug"]] = create_board(
+                spec["name"],
+                spec["description"],
                 board_type=board_types.get(spec["slug"], Board.BoardType.OOC),
-                order=order,
+                position=position,
             )
 
         for index, post in enumerate(content.BOARD_POSTS):
