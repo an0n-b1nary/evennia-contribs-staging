@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.8.12] - 2026-12-25
+
+- Page links on the scene archive, live list, scene log and edit history come from the shared `evennia_links/_pagination.html`. They are numbered, keep every other query parameter, show the total ("Page 2 of 5 · 93 entries"), and a wrong or out-of-range page number shows the first or last page instead of a 404. The web pages need `evennia_links` in `INSTALLED_APPS`.
+- `LINKS_WEB_PAGE_SIZE` changes how many scenes and saved versions a page shows (20). Scene logs stay at 25 entries, and a live scene still opens on its latest page and refreshes itself.
+
 ## [0.8.11] - 2026-12-24
 
 - Log private Place table talk with a durable Place-name label. Guard capture with the accepted scene run revision so delayed lines cannot append to a resumed run.
