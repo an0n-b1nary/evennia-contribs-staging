@@ -40,6 +40,7 @@ from evennia_jobs.authoring import AuthoringMixin
 from evennia_jobs.forms import JobCommentForm, JobCreateForm
 from evennia_jobs.models import Job, JobComment, JobStatus, JobType
 from evennia_jobs.permissions import get_character_id, is_staff_user
+from evennia_jobs.queues import open_jobs
 from evennia_jobs.requests import request_forms
 
 _VALID_JOB_TYPES = frozenset({JobType.REQUEST.value, JobType.BUG.value, JobType.ISSUE.value})
@@ -62,7 +63,7 @@ class JobListView(LoginRequiredMixin, ListView):
         character_id = get_character_id(user)
 
         if staff:
-            qs = Job.objects.exclude(status=JobStatus.CLOSED)
+            qs = open_jobs()
         else:
             if character_id:
                 qs = (
@@ -100,7 +101,7 @@ class JobAllView(LoginRequiredMixin, ListView):
         return super().get(request, *args, **kwargs)
 
     def get_queryset(self):
-        return Job.objects.by_priority().exclude(status=JobStatus.CLOSED)
+        return open_jobs()
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)

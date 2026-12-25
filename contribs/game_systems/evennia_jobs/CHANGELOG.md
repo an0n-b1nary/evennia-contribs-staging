@@ -9,6 +9,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-24
+
+- Add `evennia_jobs.queues`: read-only functions for the staff ticket queue. `open_jobs()` is the list `/jobs/all/` and `+jobs` now share, and `pending_requests(form_key=None)` returns the request forms staff can decide now. `open_count()`, `unassigned_count()`, `assigned_count(character)` and `pending_request_count()` count them for a staff dashboard.
 - Preserve editor buffers and their save context across reloads and restarts.
 
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.
