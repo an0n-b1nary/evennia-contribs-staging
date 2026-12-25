@@ -171,6 +171,6 @@
 {% endif %}
 {% else %}
 {% url 'character-manage' as manage_characters_url %}
-{% include "evennia_xp/_empty_state.html" with message="No playable character is linked to this account yet. Link a character to view its XP balance and award history." action_url=manage_characters_url action_label="Manage Characters" %}
+{% include "evennia_xp/_empty_state.html" with message="No playable character is linked to this account yet. Link a character to view its balance and XP history." action_url=manage_characters_url action_label="Manage Characters" %}
 {% endif %}
 {% endblock %}

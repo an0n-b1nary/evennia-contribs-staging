@@ -12,7 +12,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.
 - **Added:** `+xp/log` and the XP page list spends beside awards, newest first, and mark refunded spends with the refund date.
 - **Added:** staff see another character's balance with `+xp <character>` and history with `+xp/log <character>` or `+xp/log <character>=<number>`. `#<number>` also reaches a deleted character. `XP_STAFF_LOCK` governs both.
-- **Added:** a staff page for one character at `character/<id>/` (`xp-character`), and a staff-only search by name on the XP page. Both use `evennia_links.is_staff_user`.
+- **Added:** a staff page for one character at `character/<id>/` (`xp-character`), and a staff-only search by name on the XP page. Both use `evennia_links.is_staff_user`. Include `evennia_xp.urls` without a namespace: the pages link to `xp-summary` and `xp-character` by bare name.
 - **Changed:** an argument to `+xp`, or one to `+xp/log` that isn't a number, is refused for players instead of ignored.
 - **Changed:** rows in the `logs` template context are `evennia_xp.history.XPEntry` objects. A game that overrides `xp_summary.html` must use their fields (`at`, `label`, `amount`, `week`, `reason`, `granted_by`, `refunded_at`).
 - **Changed:** evennia-links 0.8.13 or later is required, not only by the `[web]` extra. `+xp` already failed to load without it. It needn't be in `INSTALLED_APPS`.

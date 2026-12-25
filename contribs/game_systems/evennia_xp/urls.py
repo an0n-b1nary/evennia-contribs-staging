@@ -2,7 +2,8 @@
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
 """Website URL patterns for evennia_xp.
 
-Include at a path of your choice::
+Include at a path of your choice, without a namespace. The pages link to each
+other by the bare names below::
 
     from django.urls import include, path
     urlpatterns += [path("xp/", include("evennia_xp.urls"))]

@@ -32,7 +32,7 @@ Projected XP (unawarded, from the registered collectors):
 
 Web/API surface (requires [web] extra):
 
-    from evennia_xp.views import XPSummaryView
+    from evennia_xp.views import XPCharacterView, XPSummaryView
     from evennia_xp.api.views import XPLogViewSet
 """
 

@@ -332,10 +332,15 @@ class CmdXp(StrictSwitchMixin, MuxCommand):
                     f"{granted}{reason}{refunded}"
                 )
             lines.append(sep)
+            count = len(entries)
             if own:
-                lines.append(f"  Showing your {len(entries)} most recent entries.")
+                shown = (
+                    "your most recent entry" if count == 1 else f"your {count} most recent entries"
+                )
             else:
-                lines.append(f"  Showing {len(entries)} most recent entries for {title}.")
+                shown = "the most recent entry" if count == 1 else f"{count} most recent entries"
+                shown += f" for {title}"
+            lines.append(f"  Showing {shown}.")
 
         caller.msg("\n".join(lines))
 

@@ -690,11 +690,12 @@ class TestCmdXpOtherCharacter(EvenniaCommandTest):
                 self.assertNotIn("40.00", output)
                 self.assertNotRegex(output.lower(), r"\byou")
         self.assertIn("Showing 2 most recent entries for Char2.", self.run_xp("/log Char2"))
+        self.assertIn("Showing the most recent entry for Char2.", self.run_xp("/log Char2=1"))
 
     def test_naming_yourself_is_your_own_view(self):
         for name in ("me", self.char1.key, f"#{self.char1.pk}"):
             with self.subTest(name=name):
-                self.assertIn("Showing your 1 most recent entries.", self.run_xp(f"/log {name}"))
+                self.assertIn("Showing your most recent entry.", self.run_xp(f"/log {name}"))
                 self.assertIn("+xp/sources", self.run_xp(f" {name}"))
 
     def test_bare_number_is_a_count_even_when_a_character_has_that_name(self):

@@ -290,6 +290,9 @@ title-casing the key (`tavern_tales` → "Tavern Tales").
 
 ## Web / API (requires `[web]` extra)
 
+Add the URL patterns to your game's URL config (no namespace: the pages link to
+`xp-summary` and `xp-character` by bare name):
+
 ```python
 # urls.py
 from django.urls import include, path
