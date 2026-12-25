@@ -1383,45 +1383,27 @@ class MapSuite:
 
     def keyboard(self):
         page = self.player
-        # A drag that starts on an outline leaves no focus ring.
+        # A drag that starts on a cell leaves focus on the map, so its arrow
+        # keys still work.
         x, y = self.centres(["Sandbox Plaza"])[0]
         page.mouse.move(x, y)
+        assert page.evaluate(
+            "([x, y]) => document.elementFromPoint(x, y).matches('path.evennia-maps-outline')",
+            [x, y],
+        )
         page.mouse.down()
         page.mouse.move(x + 60, y, steps=5)
         page.wait_for_timeout(200)
         page.mouse.up()
-        page.wait_for_timeout(400)
-        # This game's other stylesheets hide focus rings too, which a host's may
-        # not, so ask with only the contrib's own in force.
-        dragged = page.evaluate(
-            """([x, y]) => {
-              const node = document.elementFromPoint(x, y);
-              const others = [...document.styleSheets].filter(
-                (sheet) => !sheet.disabled && !(sheet.href || '').includes('/evennia_maps/'));
-              others.forEach((sheet) => { sheet.disabled = true; });
-              const ring = getComputedStyle(node).outlineStyle;
-              others.forEach((sheet) => { sheet.disabled = false; });
-              return {cls: node.getAttribute('class'), ring,
-                      focused: node === document.activeElement};
-            }""",
-            [x + 60, y],
-        )
-        assert "evennia-maps-outline" in dragged["cls"] and dragged["focused"], dragged
-        assert dragged["ring"] == "none", dragged
-        # The cell keeps focus. Coming back to the window must not bring its
-        # tooltip back with the pointer elsewhere.
-        page.mouse.move(1, 1)
-        expect(page.locator(".leaflet-tooltip")).to_have_count(0)
-        tooltips = page.evaluate(
-            """() => {
-              const cell = document.activeElement;
-              cell.blur();
-              cell.focus();
-              return [cell === document.activeElement,
-                      document.querySelectorAll('.leaflet-tooltip').length];
-            }"""
-        )
-        assert tooltips == [True, 0], tooltips
+        page.evaluate(SETTLED_JS)
+        focused = page.evaluate("document.activeElement.id || document.activeElement.outerHTML")
+        assert focused == "evennia-maps-live", focused
+        position = "document.querySelector('.leaflet-map-pane').style.transform"
+        dragged_to = page.evaluate(position)
+        page.keyboard.press("ArrowRight")
+        page.evaluate(SETTLED_JS)
+        panned_to = page.evaluate(position)
+        assert panned_to != dragged_to, ("the arrow key did not move the map", dragged_to)
         self.live(page, self.ids[OVERWORLD])
         toggle = page.locator("#evennia-maps-list-toggle")
         for _ in range(120):
@@ -1467,7 +1449,11 @@ class MapSuite:
         assert page.evaluate("document.activeElement.textContent") == "Market Row"
         self.note(
             "keyboard",
-            {"centre_offset_px": offset, "panel": contents["title"], "dragged_cell": dragged},
+            {
+                "centre_offset_px": offset,
+                "panel": contents["title"],
+                "arrow_key": [dragged_to, panned_to],
+            },
         )
         page.mouse.move(1, 1)
         assert max(offset) <= 24, (
