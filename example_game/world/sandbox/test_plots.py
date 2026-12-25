@@ -9,12 +9,14 @@ its prequel, The Quiet Before. Pages render through the game's own URLconf and
 website/base.html, so a broken reverse or include fails here.
 """
 
+from datetime import timedelta
 from importlib import import_module
 from unittest import mock
 
 from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
-from django.test import RequestFactory
+from django.test import RequestFactory, override_settings
+from django.utils import timezone
 from evennia.utils.test_resources import EvenniaTest
 from typeclasses.characters import Character
 from typeclasses.rooms import Room
@@ -269,3 +271,86 @@ class TestSeededPlotThreads(SeededSandboxMixin, EvenniaTest):
         html = self._render(PlotDetailView, user=self.account2, puppet=self.owner, pk=public.pk)
         self.assertIn("Private continuation", html)
         self.assertNotIn(f"/plots/{private.pk}/", html)
+
+
+class TestSeededQuietPlot(SeededSandboxMixin, EvenniaTest):
+    """The seeded Unlit Lighthouse has been still for 90 days."""
+
+    character_typeclass = Character
+    room_typeclass = Room
+
+    def setUp(self):
+        super().setUp()
+        from evennia_plots.models import PlotThread
+
+        self.name = content.PLOT_QUIET["name"]
+        self.plot = PlotThread.objects.get(name=self.name)
+
+    def _page(self, path):
+        response = self.client.get(path)
+        self.assertEqual(response.status_code, 200)
+        return response.content.decode()
+
+    def test_the_site_leaves_it_out_until_asked(self):
+        storm = content.PLOT_THREAD["name"]
+        page = self._page("/plots/")
+        self.assertIn(storm, page)
+        self.assertNotIn(self.name, page)
+        for query in ("?quiet=1", f"?tag={content.PLOT_QUIET['tag']}"):
+            page = self._page(f"/plots/{query}")
+            self.assertIn(self.name, page)
+            self.assertNotIn(storm, page)
+        self.assertIn("No activity since", self._page(f"/plots/{self.plot.pk}/"))
+
+    def test_the_front_page_leaves_it_out(self):
+        # The front page shows plots created in the last 30 days, so quiet
+        # matters there only when a game's quiet period is shorter.
+        recent = timezone.now() - timedelta(days=20)
+        type(self.plot).objects.filter(pk=self.plot.pk).update(
+            created_at=recent, last_activity_at=recent
+        )
+        # Newer seeded activity would otherwise push it past the row limit.
+        with mock.patch("web.website.views.index.ACTIVITY_LIMIT", 1000):
+            with override_settings(PLOTS_QUIET_AFTER_DAYS=25):
+                self.assertIn(self.name, self._page("/"))
+            with override_settings(PLOTS_QUIET_AFTER_DAYS=10):
+                self.assertNotIn(self.name, self._page("/"))
+
+    def test_the_arc_page_counts_it(self):
+        path = f"/plots/arc/{self.plot.arc_id}/"
+        page = self._page(path)
+        self.assertNotIn(self.name, page)
+        self.assertIn('<a href="?quiet=1">1 quiet plot</a>', page)
+        self.assertIn(self.name, self._page(f"{path}?quiet=1"))
+
+    def test_an_upcoming_event_brings_it_back(self):
+        from evennia_calendar.models import CalendarEvent
+        from evennia_plots.models import PlotCalendarLink
+        from evennia_plots.quiet import mark_quiet
+
+        event = CalendarEvent.objects.create(
+            title="Relighting", scheduled_time=timezone.now() + timedelta(days=3)
+        )
+        PlotCalendarLink.objects.create(thread=self.plot, event_id=event.pk)
+        self.assertIn(self.name, self._page("/plots/"))
+        event.cancel()
+        self.assertNotIn(self.name, self._page("/plots/"))
+        self.assertIsNotNone(mark_quiet([self.plot])[0].quiet_since)
+
+    def test_lore_links_wake_it(self):
+        from evennia_lore.models import LoreEntry
+        from evennia_lore.plot_links import create_link
+
+        create_link(LoreEntry.objects.first(), self.plot, self.char1)
+        self.assertIn(self.name, self._page("/plots/"))
+
+    def test_seeding_again_keeps_one_quiet_plot(self):
+        from django.core.management import call_command
+
+        from evennia_plots.models import ArcCurrencyPeriod, PlotThread
+        from evennia_plots.quiet import only_quiet
+
+        call_command("seed_sandbox", verbosity=0)
+        quiet = only_quiet(PlotThread.objects.all())
+        self.assertEqual([plot.name for plot in quiet], [self.name])
+        self.assertEqual(ArcCurrencyPeriod.objects.filter(ended_at=None).count(), 1)

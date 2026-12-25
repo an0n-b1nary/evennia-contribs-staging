@@ -1045,6 +1045,8 @@ database or changes an existing account. Keep production password hashers.
 **The golden snapshot is generated locally, not on the droplet, and the droplet
 never pushes.** It is committed as `server/evennia_default.db3`; the droplet only
 ever pulls it. Re-snapshot after every `evennia migrate` and commit the result.
+The Founding Storm goes quiet 60 days after a snapshot is built, so an older
+snapshot shows it only in the quiet list.
 
 Why local rather than from the deployed sandbox, which is the more obvious choice:
 a snapshot taken from the droplet carries that server's real `accounts_accountdb`
@@ -1617,6 +1619,11 @@ Its prequel, The Quiet Before, is concluded, and its loose end has been carried
 into the Storm. `world/sandbox/test_plots.py` renders these pages through the
 site and checks that the sealed answer and the request stay hidden from
 visitors.
+
+The Unlit Lighthouse is seeded as active with nothing recorded for 90 days, so it
+is a quiet plot (evennia-plots 0.8.8). `/plots/` and `+plot` leave it out.
+`+plot/list quiet`, "Quiet plots only" and its Lighthouse tag show it, and the
+Sandbox Genesis arc page counts it.
 
 Browser check: open The Founding Storm as a visitor and as its owner (puppet
 the first demo speaker). Only the owner sees the request, the accept and
