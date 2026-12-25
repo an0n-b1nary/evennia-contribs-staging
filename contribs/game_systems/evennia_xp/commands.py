@@ -25,6 +25,7 @@ commands and document them alongside +xp.
 from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
+from django.urls import NoReverseMatch, reverse
 from evennia.commands.default.muxcommand import MuxCommand
 
 from evennia_links.command_syntax import StrictSwitchMixin
@@ -64,6 +65,15 @@ def _count(text):
         return max(1, min(int(text), _MAX_COUNT))
     except ValueError:
         return None
+
+
+def _has_web_history():
+    """Whether this game mounts the XP web pages."""
+    try:
+        reverse("xp-summary")
+    except NoReverseMatch:
+        return False
+    return True
 
 
 def _own_subject(caller):
@@ -301,11 +311,20 @@ class CmdXp(StrictSwitchMixin, MuxCommand):
         title = _title(subject)
         own = subject.character_id == caller.pk
 
-        entries = load_entries(history_keys(subject.character_id)[:limit])
+        history = history_keys(subject.character_id)
+        keys = list(history[:limit])
+        entries = load_entries(keys)
         if not entries:
             whose = "" if own else f" for {title}"
             caller.msg(f"|wNo XP awards or spends found{whose}.|n")
             return
+
+        left_out = ""
+        # Only a full page can leave entries out.
+        if len(keys) == limit and (total := history.count()) > limit:
+            left_out = f"Showing {len(entries)} of {total}."
+            if _has_web_history():
+                left_out += " The full history is on the website."
 
         if uses_screenreader(caller):
             lines = [f"XP log for {title} (last {limit})"]
@@ -318,6 +337,8 @@ class CmdXp(StrictSwitchMixin, MuxCommand):
                     f"  {entry.at:%Y-%m-%d} | {entry.amount} | {entry.label}"
                     f"{granted}{reason}{week}{refunded}"
                 )
+            if left_out:
+                lines.append(left_out)
         else:
             sep = "-" * 60
             lines = [f"|wXP Log — {title}|n (last {limit})", sep]
@@ -333,14 +354,18 @@ class CmdXp(StrictSwitchMixin, MuxCommand):
                 )
             lines.append(sep)
             count = len(entries)
-            if own:
-                shown = (
-                    "your most recent entry" if count == 1 else f"your {count} most recent entries"
+            if left_out:
+                closing = left_out
+            elif own:
+                closing = (
+                    "Showing your most recent entry."
+                    if count == 1
+                    else f"Showing your {count} most recent entries."
                 )
             else:
                 shown = "the most recent entry" if count == 1 else f"{count} most recent entries"
-                shown += f" for {title}"
-            lines.append(f"  Showing {shown}.")
+                closing = f"Showing {shown} for {title}."
+            lines.append(f"  {closing}")
 
         caller.msg("\n".join(lines))
 

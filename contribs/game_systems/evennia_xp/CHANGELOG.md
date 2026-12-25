@@ -7,6 +7,12 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.7.1] - 2026-12-25
+
+- `+xp/log` says when it leaves entries out: "Showing 100 of 240. The full history is on the website." A game that doesn't mount the XP pages gets the first sentence only.
+- Page links on the XP pages come from the shared `evennia_links/_pagination.html`, and `evennia_xp/_pagination.html` is gone. They keep every other query parameter, show the total ("Page 2 of 5 · 93 entries"), and a wrong or out-of-range page number shows the first or last page instead of a 404.
+- **Changed:** the XP web pages need `evennia_links` in `INSTALLED_APPS`. The rest of XP still doesn't.
+
 ## [0.7.0] - 2026-12-24
 
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.
