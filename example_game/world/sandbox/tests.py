@@ -629,12 +629,12 @@ class TestSeededMapWorld(SeededSandboxMixin, EvenniaTest):
         self.assertEqual(RoomTile.objects.get(room_name="Harbor Steps").terrain, "water")
 
     def test_a_valid_terrain_can_still_have_no_sprite(self):
-        # Two different absences that look identical on a rendered grid unless
-        # you know to tell them apart, so they are asserted apart here:
+        # Two different absences, asserted apart:
         #
         #   The Causeway has a terrain ("scrub") with no entry in
-        #   MAPS_TERRAIN_TILESET, so the tile draws the fallback swatch.
-        #   The Warren has no terrain at all, which is what +map/check lints.
+        #   MAPS_TERRAIN_TILESET, so the tile draws its terrain's colour.
+        #   The Warren has no terrain at all, so it draws the plain
+        #   default swatch, and +map/check lints it.
         from evennia_maps.models import RoomTile
         from evennia_maps.views import tile_sprite
 
