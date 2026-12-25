@@ -387,14 +387,14 @@ class CmdRPTrackerStaff(StrictSwitchMixin, MuxCommand):
 
         from evennia_rptracker.channel_tracker import _active_channel_sessions
         from evennia_rptracker.models import RPSession
+        from evennia_rptracker.reports import flagged_count, flagged_sessions
         from evennia_rptracker.tracker import _active_sessions
 
         now = timezone.now()
         cutoff = now - timedelta(days=7)
 
-        flagged = RPSession.objects.filter(status=RPSession.Status.FLAGGED).order_by("-flagged_at")[
-            :20
-        ]
+        flagged = flagged_sessions()[:20]
+        flagged_total = flagged_count()
         recent = RPSession.objects.filter(
             status=RPSession.Status.COMPLETED,
             ended_at__gte=cutoff,
@@ -418,6 +418,8 @@ class CmdRPTrackerStaff(StrictSwitchMixin, MuxCommand):
                     f"  #{s.pk} {s.character_name} — {s.flag_reason[:60]}"
                     f" (flagged {flagged_at} by {s.flagged_by_name})"
                 )
+            if flagged_total > len(flagged):
+                lines.append(f"Showing {len(flagged)} of {flagged_total}.")
             lines.append("")
         else:
             lines.append("|gNo flagged sessions.|n")
