@@ -9,6 +9,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-24
+
+- Add `reports.flagged_sessions()` and `reports.flagged_count()`. `+rptracker/review` says how many sessions are flagged when it shows only the latest 20.
+
 ## [0.4.0] - 2026-12-11
 
 ### Added

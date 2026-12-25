@@ -37,7 +37,7 @@ from django.urls import reverse
 from django.views.generic import DetailView, FormView, ListView, TemplateView, View
 from evennia.objects.models import ObjectDB
 
-from evennia_lore import layers
+from evennia_lore import layers, queues
 from evennia_lore.authoring import AuthoringMixin
 from evennia_lore.forms import (
     LoreAffirmationDeclineForm,
@@ -286,18 +286,14 @@ class LoreApprovalQueueView(LoginRequiredMixin, ListView):
     def get_queryset(self):
         if not is_staff_user(self.request):
             raise PermissionDenied
-        if not getattr(settings, "LORE_REQUIRE_APPROVAL", False):
-            return LoreEntry.objects.none()
-        return LoreEntry.objects.filter(status=LoreEntry.Status.SUBMITTED).order_by("created_at")
+        return queues.review_submissions()
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["page_title"] = "Lore Review"
         context["approval_required"] = getattr(settings, "LORE_REQUIRE_APPROVAL", False)
         context["is_staff"] = True
-        context["affirmation_requests"] = LoreEntry.objects.filter(
-            status=LoreEntry.Status.PUBLISHED, affirmation=LoreEntry.Affirmation.REQUESTED
-        ).order_by("entry_number")
+        context["affirmation_requests"] = queues.affirmation_requests()
         return context
 
 

@@ -162,6 +162,20 @@ class TestAdmissions(AdmissionFixture, EvenniaTest):
         self.assertEqual(application.status, "lapsed")
         self.assertEqual(application.password_hash, "")
 
+    def test_expired_application_is_neither_counted_nor_changed_by_counting(self):
+        application = self.apply()
+        self.assertEqual(admissions.pending_count(), 1)
+        Application.objects.filter(pk=application.pk).update(
+            expires_at=timezone.now() - timedelta(seconds=1)
+        )
+        self.assertEqual(admissions.pending_count(), 0)
+        application.refresh_from_db()
+        self.assertEqual(application.status, "pending")
+
+    def test_decided_application_is_not_counted(self):
+        self.review(self.apply(), "declined")
+        self.assertEqual(admissions.pending_count(), 0)
+
     def test_guest_logout_keeps_job_and_application(self):
         application = self.apply()
         self.guest.delete()
@@ -529,6 +543,18 @@ class TestCommands(AdmissionFixture, EvenniaCommandTest):
             "You paged",
             caller=self.account2,
         )
+
+    def test_admissions_lists_the_applications_it_counts(self):
+        expired = self.apply("LatePlayer")
+        Application.objects.filter(pk=expired.pk).update(
+            expires_at=timezone.now() - timedelta(seconds=1)
+        )
+        self.apply("NewPlayer")
+        self.assertEqual(admissions.pending_count(), 1)
+        output = self.call(CmdAdmissions(), "", caller=self.char1)
+        self.assertIn("NewPlayer", output)
+        self.assertNotIn("LatePlayer", output)
+        self.assertEqual(output.count("expires"), admissions.pending_count())
 
     def test_invalid_duration_preserves_existing_restriction(self):
         services.restrict(self.char1, kind="softban", account=self.account2, reason="Stop")

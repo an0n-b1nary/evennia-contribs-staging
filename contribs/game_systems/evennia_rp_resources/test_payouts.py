@@ -251,6 +251,81 @@ class PayoutTests(EvenniaCommandTestMixin, EvenniaTest):
             caller=self.char1,
         )
 
+    def waiting(self):
+        plots = payouts.awaiting_approval()
+        self.assertEqual(payouts.awaiting_approval_count(), len(plots))
+        return list(plots)
+
+    def test_a_plot_waits_once_until_every_resource_is_approved(self):
+        self.assertEqual(self.waiting(), [])
+        payouts.propose(self.char2, self.plot.pk, "rare", 4)
+        payouts.propose(self.char2, self.plot.pk, "wood", 2)
+        self.assertEqual(self.waiting(), [self.plot])
+        payouts.approve(self.char1, self.plot.pk)
+        self.assertEqual(self.waiting(), [])
+        payouts.propose(self.char2, self.plot.pk, "wood", 3)
+        self.assertEqual(self.waiting(), [self.plot])
+
+    def test_active_plots_and_archived_resources_still_wait(self):
+        payouts.propose(self.char2, self.plot.pk, "rare", 4)
+        type(self.plot).objects.filter(pk=self.plot.pk).update(status="active")
+        ResourceDefinition.objects.filter(key="rare").update(archived=True)
+        self.assertEqual([plot.pk for plot in self.waiting()], [self.plot.pk])
+
+    def test_plots_staff_cannot_approve_do_not_wait(self):
+        payouts.propose(self.char2, self.plot.pk, "rare", 4)
+        plots = type(self.plot).objects.filter(pk=self.plot.pk)
+        for status in ("concluded", "archived"):
+            with self.subTest(status=status):
+                plots.update(status=status)
+                self.assertEqual(self.waiting(), [])
+        plots.update(status="active")
+        self.assertEqual(len(self.waiting()), 1)
+        run = PlotPayoutRun.objects.create(
+            thread_id=self.plot.pk, plot_name="Frozen", amounts={}, approvals={}, recipients=[]
+        )
+        self.assertEqual(self.waiting(), [])
+        run.delete()
+        PlotThreadResourcePayout.objects.update(thread_id=2**31)
+        self.assertEqual(self.waiting(), [])
+
+    def test_payouts_without_a_plot_lists_the_waiting_plots_for_staff(self):
+        from evennia_plots.models import PlotThread
+
+        other = PlotThread.create_thread("No budget", self.char2)
+        self.call(CmdResources(), "/payouts", "No plot payouts await approval.", caller=self.char1)
+        payouts.propose(self.char2, self.plot.pk, "rare", 4)
+        output = self.call(CmdResources(), "/payouts", caller=self.char1)
+        self.assertEqual(
+            output.splitlines(),
+            [
+                "Plots awaiting payout approval:",
+                f"#{self.plot.plot_number} {self.plot.name}",
+                "Inspect with +resources/payouts <plot>; "
+                "approve with +resources/payoutapprove <plot>.",
+            ],
+        )
+        self.assertNotIn(other.name, output)
+        with override_settings(RP_RESOURCES_REVEALED=False):
+            self.assertIn(self.plot.name, self.call(CmdResources(), "/payouts", caller=self.char1))
+        for waiting in (True, False):
+            with self.subTest(waiting=waiting):
+                self.assertEqual(
+                    self.call(CmdResources(), "/payouts", caller=self.char2),
+                    "Usage: +resources/payouts <plot>",
+                )
+            payouts.approve(self.char1, self.plot.pk)
+
+    def test_payouts_with_a_plot_still_shows_its_budget_to_owner_and_staff(self):
+        payouts.propose(self.char2, self.plot.pk, "rare", 4)
+        for caller in (self.char1, self.char2):
+            self.call(
+                CmdResources(),
+                f"/payouts #{self.plot.plot_number}",
+                "rare: 4 each; awaiting approval",
+                caller=caller,
+            )
+
     def test_deleted_frozen_recipient_is_skipped_without_reallocation(self):
         self.budget()
         with patch.object(payouts, "deliver"):
@@ -263,3 +338,11 @@ class PayoutTests(EvenniaCommandTestMixin, EvenniaTest):
         self.assertEqual(result["skipped"], [2**31])
         self.assertEqual(total_held(self.char2), 0)
         self.assertEqual(PlotPayoutRun.objects.get().recipients[0]["character_id"], recipient_id)
+
+
+class PayoutListWithoutPlotsTests(EvenniaCommandTestMixin, EvenniaTest):
+    def test_the_list_does_not_apply_without_plots(self):
+        with patch.object(apps, "is_installed", return_value=False):
+            self.assertIsNone(payouts.awaiting_approval())
+            self.assertIsNone(payouts.awaiting_approval_count())
+            self.call(CmdResources(), "/payouts", "Plots is not installed.", caller=self.char1)

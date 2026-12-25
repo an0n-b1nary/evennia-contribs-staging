@@ -17,6 +17,7 @@ from .commands import CmdAccept, CmdBalance, CmdEconomy, CmdGive, CmdOffer
 from .exchange import accept_offer, cancel_offer, create_offer
 from .models import LedgerEntry, Offer, Purse, ReviewFlag, StipendPayment, UBIPayment
 from .reports import account_accrual, reconciliation
+from .review import unreviewed_count
 from .services import EconomyError, balance, charge_fee, credit, debit, same_account
 
 
@@ -681,6 +682,22 @@ class EconomyCommandTests(BaseEvenniaCommandTest):
         self.assertEqual(balance(self.char2), 10)
         self.call(CmdEconomy(), "/debit Char2=2 # Test")
         self.assertEqual(balance(self.char2), 8)
+
+    def test_flags_lists_unreviewed_rows_and_says_when_cut_off(self):
+        self.assertIn("No review flags.", self.call(CmdEconomy(), "/flags"))
+        ReviewFlag.objects.create(title="Seen", description="Done", reviewed=True)
+        ReviewFlag.objects.bulk_create(
+            ReviewFlag(title=f"Flag {number}", description="Look") for number in range(50)
+        )
+        self.assertEqual(unreviewed_count(), 50)
+        output = self.call(CmdEconomy(), "/flags")
+        self.assertIn("Flag 0:", output)
+        self.assertNotIn("Seen", output)
+        self.assertNotIn("Showing", output)
+        ReviewFlag.objects.create(title="Newest", description="Look")
+        output = self.call(CmdEconomy(), "/flags")
+        self.assertIn("Newest", output)
+        self.assertIn("Showing 50 of 51.", output)
 
     def test_offer_accept_list_cancel(self):
         credit(self.char1, 10)

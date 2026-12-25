@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from django.apps import apps
 from django.core.exceptions import ValidationError
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 from evennia.utils.create import create_object
 
 from . import patterns, proposals
@@ -66,6 +66,18 @@ class ProposalTests(PatternFixture):
         self.assertLessEqual(
             set(proposals.REQUIRED), {question["key"] for question in form["questions"]}
         )
+
+    def test_only_undecided_pattern_forms_are_counted(self):
+        self.assertEqual(proposals.pending_count(), 0)
+        submission = self.submit()
+        self.submit(form="other")
+        self.assertEqual(proposals.pending_count(), 1)
+        with override_settings(RP_CRAFTING_PATTERN_FORM="other"):
+            self.assertEqual(proposals.pending_count(), 1)
+            self.submit(form="other")
+            self.assertEqual(proposals.pending_count(), 2)
+        self.review(submission, outcome="changes_requested")
+        self.assertEqual(proposals.pending_count(), 0)
 
     def test_approval_creates_a_spreading_pattern_the_proposer_knows(self):
         submission = self.submit()
@@ -171,3 +183,9 @@ class ProposalTests(PatternFixture):
             CmdPattern(), "", "Verse Embroidery (verse-embroidery) — Spreading", caller=self.char1
         )
         self.call(CmdPattern(), "/info verse-embroidery", "Verse Embroidery", caller=self.char2)
+
+
+class ProposalCountWithoutJobsTests(SimpleTestCase):
+    def test_the_count_does_not_apply_without_jobs(self):
+        with patch.object(apps, "is_installed", return_value=False):
+            self.assertIsNone(proposals.pending_count())

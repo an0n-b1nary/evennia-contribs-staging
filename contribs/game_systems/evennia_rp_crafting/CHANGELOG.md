@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+## [0.12.2] - 2026-12-24
+
+- Add `proposals.pending_count()`: how many Pattern proposals await a decision, or `None` without Jobs. The `jobs` extra now requires Jobs 0.8.1.
 - Use Social's shared character/full/exception ignore levels for Companion visibility. Exceptions show posts and Companions but block contact. Check both players' contact boundaries before proposing and accepting modifier services; preserve operation without Social.
 
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.

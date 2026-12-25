@@ -294,6 +294,12 @@ JobComment.create_comment(
 )
 ```
 
+`evennia_jobs.queues` holds the staff queue for a dashboard of your own. `open_jobs()`
+returns the tickets `/jobs/all/` and `+jobs` list, and `pending_requests(form_key=None)`
+returns the request forms staff can decide now. `open_count()`, `unassigned_count()`,
+`assigned_count(character)` and `pending_request_count()` count them. None of these check
+permissions, so call them for staff only.
+
 ### Staff review of automated flags
 
 evennia-rptracker and evennia-boards flag suspicious activity and then call a

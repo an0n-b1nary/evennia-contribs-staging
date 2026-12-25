@@ -1,0 +1,53 @@
+{% extends "website/base.html" %}
+
+{% block titleblock %}Staff dashboard{% endblock %}
+
+{% block content %}
+{% comment %}
+Rows come from web/website/staff_dashboard.py, which leaves out any queue it
+cannot count. That is why an all-zero group speaks only for the queues listed.
+{% endcomment %}
+<section aria-labelledby="staff-dashboard-heading">
+  <h1 id="staff-dashboard-heading">Staff dashboard</h1>
+  <p class="text-muted">What is waiting in each staff queue right now. Each line counts its own queue, so one item can appear on more than one line.</p>
+
+  {% for group in dashboard.groups %}
+  <h2 class="h4 mt-4">{{ group.label }}</h2>
+  {% if not group.waiting %}
+  <p class="text-muted">Nothing is waiting in the queues listed here.</p>
+  {% endif %}
+  <div class="widget-table-scroll" role="region" aria-label="{{ group.label }} queues" tabindex="0">
+    <table role="table" class="sandbox-table-stack table">
+      <caption class="sr-only">{{ group.label }} queues</caption>
+      <thead role="rowgroup">
+        <tr role="row">
+          <th role="columnheader" scope="col" class="w-50">Queue</th>
+          <th role="columnheader" scope="col" class="w-25">Waiting</th>
+          <th role="columnheader" scope="col" class="w-25">Where</th>
+        </tr>
+      </thead>
+      <tbody role="rowgroup">
+        {% for row in group.rows %}
+        <tr role="row">
+          <th role="rowheader" scope="row"{% if row.part %} class="pl-4 font-weight-normal"{% endif %}><span class="sandbox-cell-label" aria-hidden="true">Queue</span>{{ row.label }}{% if row.note %}<br><small class="text-muted font-weight-normal">{{ row.note }}</small>{% endif %}</th>
+          <td role="cell"><span class="sandbox-cell-label" aria-hidden="true">Waiting</span>{% if row.count %}<span class="badge badge-primary">{{ row.count }} waiting</span>{% else %}None waiting{% endif %}</td>
+          <td role="cell"><span class="sandbox-cell-label" aria-hidden="true">Where</span>{% if row.url %}<a href="{{ row.url }}" aria-label="Open the queue: {{ row.label }}">Open the queue</a>{% else %}<code>{{ row.command }}</code>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% empty %}
+  <p class="text-muted" role="status">No staff queues are available.</p>
+  {% endfor %}
+
+  {% if dashboard.admin %}
+  <h2 class="h4 mt-4">Administration</h2>
+  <ul>
+    {% for label, url in dashboard.admin %}
+    <li><a href="{{ url }}">{{ label }}</a></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+{% endblock %}

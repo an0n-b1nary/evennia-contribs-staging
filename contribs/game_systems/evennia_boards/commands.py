@@ -15,7 +15,8 @@ Add to your CharacterCmdSet and AccountCmdSet::
 Write operations (+bb/post, /reply, /edit) are guarded to require a
 puppeted Character. Bare reads (+bb, +bb <board>, +bb <board>/<post>),
 +bb/new, +bb/catchup and subscriptions work from Account-level sessions too,
-and share one account-wide read state with the website.
+and share one account-wide read state with the website. So do the staff
+switches that create and change boards, which go through evennia_boards.services.
 """
 
 from django.conf import settings
@@ -53,6 +54,18 @@ def is_staff(character):
 # ---------------------------------------------------------------------------
 
 
+def _whole_number(text):
+    """Return a typed whole number, or None if it isn't one.
+
+    ``isdigit`` accepts characters like ``²`` that ``int`` refuses, and
+    ``int`` refuses numbers thousands of digits long.
+    """
+    try:
+        return int(text) if text.isdecimal() else None
+    except ValueError:
+        return None
+
+
 def _lookup_board(arg):
     """Resolve a board by 1-indexed position or case-insensitive name.
 
@@ -63,8 +76,9 @@ def _lookup_board(arg):
     from evennia_boards.models import Board
 
     arg = arg.strip()
-    if arg.isdigit():
-        idx = int(arg) - 1
+    position = _whole_number(arg)
+    if position is not None:
+        idx = position - 1
         boards = list(Board.objects.all())
         if 0 <= idx < len(boards):
             return boards[idx], None
@@ -74,7 +88,7 @@ def _lookup_board(arg):
     except Board.DoesNotExist:
         return None, f"No board named '{arg}'. Use |w+bb|n to list boards."
     except Board.MultipleObjectsReturned:
-        return None, f"Multiple boards match '{arg}'. Be more specific."
+        return None, f"Multiple boards match '{arg}'. Use the board's number instead."
 
 
 def _lookup_post(board, arg):
@@ -86,12 +100,12 @@ def _lookup_post(board, arg):
     """
     from evennia_boards.models import Post
 
-    if not arg.isdigit():
+    post_num = _whole_number(arg)
+    if post_num is None:
         return (
             None,
             f"Post number must be an integer. Usage: |w+bb {board.name}/<number>|n",
         )
-    post_num = int(arg)
     try:
         return Post.objects.get(board=board, post_number=post_num), None
     except Post.DoesNotExist:
@@ -106,6 +120,11 @@ def _resolve_account(caller):
 def _requires_character(caller):
     """Return True if caller is a puppeted Character (has an .account attr)."""
     return hasattr(caller, "account")
+
+
+def _closed_to(caller, board):
+    """Return True if *board* is read-only and *caller* isn't staff."""
+    return board.is_read_only and not is_staff(caller)
 
 
 # ---------------------------------------------------------------------------
@@ -127,6 +146,21 @@ def _bb_load(caller):
             caller.msg("|rError: the post no longer exists.|n")
             return ""
     return ""
+
+
+def _refuse_closed(caller, board, buffer):
+    """Refuse a save on a board that became read-only while the editor was open.
+
+    ``:wq`` drops the buffer even when the save is refused, so the text goes
+    back to the player.
+    """
+    if not _closed_to(caller, board):
+        return False
+    text = buffer.replace("|", "||")  # show markup as typed, so it can be pasted back
+    caller.msg(
+        f"{board.name} is read-only. Only staff can post on it. Your text was not posted:\n{text}"
+    )
+    return True
 
 
 def _bb_save(caller, buffer):
@@ -157,6 +191,8 @@ def _bb_save(caller, buffer):
         except Board.DoesNotExist:
             caller.msg("|rError: the board no longer exists.|n")
             return False
+        if _refuse_closed(caller, board, buffer):
+            return False
         Post.create_post(board=board, author=caller, title=ctx["title"], content=content)
         caller.msg(f"|gPost created on {board.name}.|n")
         return True
@@ -170,6 +206,8 @@ def _bb_save(caller, buffer):
             parent = Post.all_objects.get(pk=ctx["parent_post_pk"])
         except (Board.DoesNotExist, Post.DoesNotExist):
             caller.msg("|rError: the board or parent post no longer exists.|n")
+            return False
+        if _refuse_closed(caller, board, buffer):
             return False
         policy = PolicyContext(caller, staff=is_staff(caller))
         parent_view = policy.project(parent)
@@ -238,6 +276,14 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
         +bb/new                     - Read your next unread post on your subscribed boards
         +bb/catchup [<board>]       - Mark a board read, or all your subscribed boards
 
+    Staff usage:
+        +bb/create <name>=<description>  - Make an OOC board, last in the list
+        +bb/name <board>=<name>          - Rename a board
+        +bb/desc <board>=<description>   - Change or clear a board's description
+        +bb/type <board>=<ic or ooc>     - Change a board's type
+        +bb/order <board>=<position>     - Move a board to that number in +bb
+        +bb/readonly <board>=<on or off> - Choose whether only staff can post
+
     Boards can be referenced by number (1, 2, 3…) or by name.
     Post numbers are per-board (e.g. +bb General/1).
 
@@ -250,6 +296,9 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
 
     Subscribing turns on account alerts for new board activity.
     IC boards (marked [IC]) hold narrative posts that may earn XP.
+
+    Changing a board's type also affects its posts from the past 7 days. If it
+    has any, +bb/type shows how many and gives you a token to confirm with.
     """
 
     switch_options = (
@@ -261,6 +310,12 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
         "archive",
         "new",
         "catchup",
+        "create",
+        "name",
+        "desc",
+        "type",
+        "order",
+        "readonly",
     )
 
     key = "+bb"
@@ -311,6 +366,12 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
             "archive": self._archive,
             "new": self._read_next,
             "catchup": self._catch_up,
+            "create": self._create,
+            "name": self._name,
+            "desc": self._desc,
+            "type": self._type,
+            "order": self._order,
+            "readonly": self._readonly,
         }
         handler = dispatch.get(switch)
         if handler:
@@ -329,7 +390,8 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
         caller = self.caller
         boards = list(Board.objects.all())
         if not boards:
-            caller.msg("No bulletin boards configured.")
+            hint = " Add one with |w+bb/create <name>=<description>|n." if is_staff(caller) else ""
+            caller.msg(f"No bulletin boards configured.{hint}")
             return
 
         account = _resolve_account(caller)
@@ -623,7 +685,7 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
         if err:
             caller.msg(err)
             return
-        if board.is_read_only and not is_staff(caller):
+        if _closed_to(caller, board):
             caller.msg(f"|r{board.name} is read-only.|n Staff only.")
             return
         title = self.rhs.strip()
@@ -661,7 +723,7 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
         if err:
             caller.msg(err)
             return
-        if board.is_read_only and not is_staff(caller):
+        if _closed_to(caller, board):
             caller.msg(f"|r{board.name} is read-only.|n Staff only.")
             return
         post, err = _lookup_post(board, post_arg.strip())
@@ -790,3 +852,139 @@ class CmdBoard(StrictSwitchMixin, MuxCommand):
             return
         post.archive(editor=caller)
         caller.msg(f"|yPost #{post.post_number} on {board.name} archived.|n")
+
+    def _can_manage(self, usage):
+        """Return True if the caller may manage boards and gave a target and a value."""
+        if not is_staff(self.caller):
+            self.caller.msg("|rOnly staff can manage boards.|n")
+            return False
+        if not self.lhs or self.rhs is None:
+            self.caller.msg(f"Usage: |w+bb/{usage}|n")
+            return False
+        return True
+
+    def _board_to_manage(self, usage):
+        """Return the board named before the ``=``, or None after saying why not."""
+        if not self._can_manage(usage):
+            return None
+        board, err = _lookup_board(self.lhs)
+        if err:
+            self.caller.msg(err)
+        return board
+
+    def _update(self, board, field, value, **kwargs):
+        """Save one value and return the BoardChange, or None after a refusal."""
+        from evennia_boards.services import BoardError, update_board
+
+        try:
+            return update_board(board, {field: value}, **kwargs)
+        except BoardError as error:
+            self.caller.msg(str(error))
+            return None
+
+    def _create(self):
+        from evennia_boards.services import BoardError, create_board
+
+        if not self._can_manage("create <name>=<description>"):
+            return
+        try:
+            board = create_board(self.lhs, self.rhs)
+        except BoardError as error:
+            self.caller.msg(str(error))
+            return
+        self.caller.msg(
+            f"Created {board.name} as board {board.order}. It's an OOC board players can "
+            "post on. Change that with |w+bb/type|n and |w+bb/readonly|n."
+        )
+
+    def _name(self):
+        board = self._board_to_manage("name <board>=<name>")
+        change = board and self._update(board, "name", self.rhs)
+        if not change:
+            return
+        if change.changed:
+            self.caller.msg(f"Renamed {board.name} to {change.board.name}.")
+        else:
+            self.caller.msg(f"{change.board.name} already has that name.")
+
+    def _desc(self):
+        board = self._board_to_manage("desc <board>=<description>")
+        change = board and self._update(board, "description", self.rhs)
+        if not change:
+            return
+        name = change.board.name
+        if not change.changed:
+            self.caller.msg(f"{name} already has that description.")
+        elif change.board.description:
+            self.caller.msg(f"Updated the description of {name}.")
+        else:
+            self.caller.msg(f"Cleared the description of {name}.")
+
+    def _type(self):
+        from evennia_boards.services import (
+            BoardError,
+            TypeChangeUnconfirmed,
+            token_target,
+            update_board,
+        )
+
+        caller = self.caller
+        board = self._board_to_manage("type <board>=<ic or ooc>")
+        if not board:
+            return
+        token = self.rhs if ":" in self.rhs else ""
+        try:
+            target = token_target(token) if token else self.rhs.lower()
+            change = update_board(
+                board,
+                {"board_type": target},
+                account_id=getattr(_resolve_account(caller), "pk", None),
+                token=token,
+            )
+        except TypeChangeUnconfirmed as preview:
+            lines = [
+                str(preview),
+                f"Nothing has changed yet. To confirm: |w+bb/type {self.lhs}={preview.token}|n",
+                "The token lasts 15 minutes.",
+            ]
+            if preview.stale:
+                lines.insert(0, "The number of recent posts changed, so nothing was changed.")
+            caller.msg("\n".join(lines))
+            return
+        except BoardError as error:
+            caller.msg(str(error))
+            return
+        now = "now" if change.changed else "already"
+        caller.msg(
+            f"{change.board.name} is {now} an {change.board.get_board_type_display()} board."
+        )
+
+    def _order(self):
+        board = self._board_to_manage("order <board>=<position>")
+        # The service refuses 0 and names the positions there are.
+        position = _whole_number(self.rhs or "") or 0
+        change = board and self._update(board, "position", position)
+        if change:
+            now = "now" if change.changed else "already"
+            self.caller.msg(f"{change.board.name} is {now} board {position}.")
+
+    def _readonly(self):
+        board = self._board_to_manage("readonly <board>=<on or off>")
+        if not board:
+            return
+        value = {"on": True, "off": False}.get(self.rhs.lower())
+        if value is None:
+            self.caller.msg("Choose on or off.")
+            return
+        change = self._update(board, "is_read_only", value)
+        if not change:
+            return
+        name = change.board.name
+        if value and change.changed:
+            text = f"{name} is now read-only. Only staff can post on it."
+        elif value:
+            text = f"{name} is already read-only."
+        else:
+            now = "now" if change.changed else "already"
+            text = f"Players can {now} post on {name}."
+        self.caller.msg(text)

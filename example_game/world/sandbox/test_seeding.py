@@ -3,6 +3,7 @@
 import unittest
 
 from django.conf import settings
+from django.core.management import call_command
 from evennia.utils.search import search_object
 from evennia.utils.test_resources import EvenniaTest
 
@@ -41,6 +42,14 @@ class TestSeededSandbox(SeededSandboxMixin, EvenniaTest):
         self.assertIsNone(self.room1.db.visited)
         self.assertIsNone(self.room1.ndb.crowd)
         self.assertTrue(search_object("Proving Grounds"))
+
+    def test_reseeding_replaces_a_board_renamed_only_by_case(self):
+        from evennia_boards.models import Board
+
+        seeded = [board["name"] for board in content.BOARDS]
+        Board.objects.filter(name=seeded[0]).update(name=seeded[0].swapcase())
+        call_command("seed_sandbox", verbosity=0)
+        self.assertEqual(list(Board.objects.values_list("name", flat=True)), seeded)
 
 
 class TestSeededClassTimers(unittest.TestCase):

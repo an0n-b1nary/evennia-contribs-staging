@@ -136,7 +136,7 @@ create review flags without blocking pickup. The room's `MarketRoomMixin` comes
 before the host room class and cooperatively adds the roster; the login hook
 calls `stalls.note_login`. These hooks are gated in absent-partner profiles.
 
-`evennia-rp-resources` 0.3.1 is wired with a generic Materials / Provisions /
+`evennia-rp-resources` 0.3.2 is wired with a generic Materials / Provisions /
 Essences catalogue. The IC rooms already carry forest, hills, urban and water
 terrains; these define the open trickle pool, while Grain is always common.
 The demonstration characters have Timber holdings and the Proving Grounds
@@ -166,8 +166,9 @@ The **Supply Court** off the market holds **Sample Supply Shop**, with a timber
 lot available through `+browse` and `+buy`. `The Supply Expedition` demonstrates
 a staff-approved rare-crystal payout budget. Eligible active participants
 receive rewards when the Plot concludes. Owners propose with
-`+resources/payout #<plot>=quantity resource`; staff use `/payoutapprove` and
-`/payoutretry` for authorization and recovery.
+`+resources/payout #<plot>=quantity resource`; staff list the plots awaiting
+approval with `+resources/payouts`, and use `/payoutapprove` and `/payoutretry`
+for authorization and recovery.
 
 The market also has a system seller, switched off by default. Staff may enable
 `RP_ECONOMY_SYSTEM_SELLER` through `+runtime`, then use `+browse/system` and
@@ -263,7 +264,7 @@ nine; `web/urls.py` mounts the two DRF routers:
 | `/scenes/…` | `evennia_scenes` | Scene list, detail, logs |
 | `/calendar/…` | `evennia_calendar` | Event list and detail |
 | `/plots/…` | `evennia_plots` | Plot list, detail, updates, tags |
-| `/boards/…` | `evennia_boards` | Board list, board pages, post pages, mark board read |
+| `/boards/…` | `evennia_boards` | Board list, board pages, post pages, mark board read, and staff's new board and edit board |
 | `/lore/…` | `evennia_lore` | Compendium, approval queue, version diffs |
 | `/jobs/…` | `evennia_jobs` | The queue you triage `+bug` and `+request` from |
 | `/xp/`, `/xp/character/<id>/` | `evennia_xp` | XP summary; staff view of one character |
@@ -414,6 +415,13 @@ terms, and staff pages: guides' own `writing-guides` and the contribs'
 `combat-staff`, `party-staff`, `economy-staff`, `resources-staff` and
 `crafting-staff`. A page here with the same
 key as a contrib's page replaces it.
+
+The account menu's **Staff dashboard** (`/staff/`) shows what is waiting in each
+staff queue, under the same groups as `staff-start-here`. Each line gives a count
+and either links the queue's page or names its command. The table is in
+`web/website/staff_dashboard.py`, and every count comes from the contrib that owns
+the queue. A queue that is not installed, does not apply or cannot be counted is
+left out rather than shown as empty.
 
 The navbar's **Guide** dropdown links Start here, the full index, the design
 principles and the glossary. Staff also get **Staff guides**, which opens
@@ -631,9 +639,9 @@ things wrong with maps. Four things are wrong with this one on purpose, and
   map, and it is what `+map/check`'s unmapped-neighbour lint is for.
 - **The Warren has no terrain**, which is the other thing `+map/check` lints.
   The Causeway has a terrain (`scrub`) with no sprite in
-  `MAPS_TERRAIN_TILESET`, so it draws the plain fallback swatch beside real
-  sprites. Those two absences look identical on a rendered grid unless you know
-  to tell them apart, so the tests assert them apart.
+  `MAPS_TERRAIN_TILESET`, so it is drawn in its `MAPS_TERRAINS` colour beside
+  real sprites. The Warren has neither, so it is a plain grey square. The tests
+  assert the two apart.
 - **The Undercity region is archived**, and the undercroft rooms' *flagged*
   primary membership is in it. `RegionMembership.primary_for()` still answers
   "the Undercity"; the map's overlay deliberately diverges, skips archived
@@ -677,14 +685,21 @@ number still reads zero on an untouched sandbox.
 
 `web/static/sandbox/terrain/` holds four 32×32 flat-colour PNGs, ~100 bytes
 each, named by `MAPS_TERRAIN_TILESET` in `server/conf/settings.py`. **They are
-placeholders, not art** — they exist so the map has something to draw that is
-visibly *not* the fallback swatch, which is the only way to demonstrate the
-tileset does anything. Replace them with real tile art of the same dimensions
-and nothing else changes. Deleting the setting entirely is also supported: the
-map then draws every tile as a fallback swatch.
+placeholders, not art** — they exist so the map has something to draw besides
+plain terrain colours, which is the only way to demonstrate the tileset does
+anything. Replace them with real tile art of the same dimensions and nothing
+else changes. Deleting the setting entirely is also supported: the map then
+fills every terrain with its `MAPS_TERRAINS` colour.
 
-There is deliberately no `scrub.png`, so one tile on the grid always renders
-the fallback. Adding one would remove that demonstration.
+There is deliberately no `scrub.png`, so the Causeway is always drawn in its
+colour, a light sand kept well apart from all four sprites (an RGB distance of at
+least 48, which a test checks). Adding one would remove that demonstration.
+
+`MAPS_TERRAIN_BLEND` lists `water`, `scrub`, `hills` and `forest`, lowest first,
+so those terrains meet along a drawn edge: see the shore between Harbor Steps and
+the Causeway. `urban` is left out, so the town keeps crisp square edges and its
+neighbours don't spill onto it. Empty the list to see the map with every cell
+square.
 
 ### Structured staff requests
 
@@ -1493,7 +1508,8 @@ Three mechanisms, for three different needs:
     building previews. `/map/<pk>/` for the overworld draws eight tiles as an
     SVG plus grid (nine rooms, less the staff-only Warren), with the Archive
     north of the Plaza, sprites from the four terrain swatches on seven of them
-    and the plain fallback swatch on the Causeway. The whole OOC wing is deliberately absent, and doubly so:
+    and the plain sand colour on the Causeway, which meets the water of Harbor
+    Steps along a drawn edge. The whole OOC wing is deliberately absent, and doubly so:
     its exits carry no direction aliases, and
     `MAPS_UNMAPPABLE_ROOM_TYPES = ("ooc",)` stops the auto-placer mapping those
     rooms even if somebody digs a real direction into one. `/map/<pk>/live/`

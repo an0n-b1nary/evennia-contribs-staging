@@ -312,11 +312,7 @@ def index(request):
         "evennia_building/index.html",
         {
             "projects": projects,
-            "pending_reviews": BuildSubmission.objects.filter(
-                project__state="submitted", review__isnull=True
-            )
-            if is_staff(actor)
-            else (),
+            "pending_reviews": services.pending_submissions() if is_staff(actor) else (),
             "properties": properties,
             "invitations": GuestInvitation.objects.filter(character=actor, state="pending"),
             "form": form,

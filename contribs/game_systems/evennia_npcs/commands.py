@@ -15,7 +15,7 @@ from evennia.commands.default.muxcommand import MuxCommand
 from evennia_links.command_syntax import StrictSwitchMixin
 
 from . import services as svc
-from .models import NPCBlueprint, NPCPermissionRequest
+from .models import NPCBlueprint
 
 
 class CmdNPC(StrictSwitchMixin, MuxCommand):
@@ -117,18 +117,19 @@ class CmdNPC(StrictSwitchMixin, MuxCommand):
             self.msg(f"Request #{request.pk}: {request.status}.")
             return
         if switch == "requests":
-            requests = NPCPermissionRequest.objects.filter(status="pending")
+            requests = svc.pending_requests()
             if not svc.is_staff(actor):
                 requests = requests.filter(
                     blueprint__permissions__holder=actor, blueprint__permissions__level="owner"
                 )
-            self.msg(
-                "\n".join(
-                    f"#{r.pk}: {r.blueprint.name}, requested by {r.requester_name}: {r.reason}"
-                    for r in requests[:50]
-                )
-                or "No pending NPC requests."
-            )
+            lines = [
+                f"#{r.pk}: {r.blueprint.name}, requested by {r.requester_name}: {r.reason}"
+                for r in requests[:50]
+            ]
+            total = requests.count()
+            if total > len(lines):
+                lines.append(f"Showing {len(lines)} of {total}.")
+            self.msg("\n".join(lines) or "No pending NPC requests.")
             return
         if switch == "create":
             blueprint = svc.create_blueprint(actor, self.lhs, self.rhs or "unique")

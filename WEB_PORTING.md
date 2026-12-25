@@ -35,6 +35,29 @@ does not require a selected character. Game-specific named-plane shortcuts belon
 in the host's menu composition. The reference menu labels the plane list **All
 Maps** and puts **Happening Now** before **All Scenes** under Events.
 
+## Staff dashboard
+
+`example_game/web/website/staff_dashboard.py`, `views/staff.py` and
+`website/staff_dashboard.html` show what is waiting in each staff queue. They are
+newer than the revision pinned above, so take them from a later one, along with
+`nav.py`'s `DJANGO_STAFF` gate. They need these contrib versions or later: Jobs
+0.8.1, Crafting 0.12.2, Moderation 0.2.2, Lore 0.10.9, Building 0.7.2, NPCs 0.3.3,
+RP tracker 0.4.1, Economy 0.5.4, Chargen 0.6.2 and Resources 0.3.2. An older
+contrib without its count function logs an error on every load and its line is
+left out.
+
+To add a line, add an `Entry` to a group in `QUEUE_GROUPS`: a label, the dotted
+path of a count function, and either a route name or, for a queue with no page, a
+command. The function must count the same queryset the page or command lists, and
+must not write. An entry marked `part` is indented and counts a subset of that
+list. Return `None` when the queue does not apply in the host game: the line is
+left out quietly. An exception also leaves the line out, but logs it. Zero
+means the queue is empty and is shown.
+
+The page and its lines use the staff predicate from the navigation, not Django's
+`is_staff` flag. That flag separately decides whether the admin links appear, so
+test accounts with only one of the two.
+
 ## Viewer policy and template conventions
 
 The reference web staff policy is mirrored in the sandbox and contrib permission
