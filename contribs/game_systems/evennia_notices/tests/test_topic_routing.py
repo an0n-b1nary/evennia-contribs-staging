@@ -2494,6 +2494,35 @@ class ArchivedBoardTopicTests(EvenniaTest):
         drain()
         self.assertEqual([len(items) for items in self.alerts()], [1, 1, 1])
 
+    def test_an_archive_between_two_deliveries_undoes_both(self):
+        from evennia_notices import topics
+
+        self.link()
+        deliver = topics._create_scoped_topic_delivery
+        calls = []
+
+        def archive_on_the_second(*args, **kwargs):
+            calls.append(args)
+            if len(calls) == 2:
+                self.board.archive()
+            return deliver(*args, **kwargs)
+
+        with patch.object(
+            topics, "_create_scoped_topic_delivery", side_effect=archive_on_the_second
+        ):
+            topics._dispatch(TopicOutbox.objects.first().pk, "default")
+        self.assertGreaterEqual(len(calls), 2)
+        self.assertEqual(self.waiting(), 3)
+        self.assertFalse(TopicItemReceipt.objects.exists())
+        # The retry rolled the archive back too. Archive for good, then restore.
+        self.board.refresh_from_db()
+        self.board.archive()
+        drain()
+        self.assertEqual(self.waiting(), 3)
+        self.board.unarchive()
+        drain()
+        self.assertEqual([len(items) for items in self.alerts()], [1, 1, 1])
+
     def test_an_archive_just_before_a_fresh_dispatch_waits_without_an_error(self):
         with self.captureOnCommitCallbacks() as callbacks:
             self.link()

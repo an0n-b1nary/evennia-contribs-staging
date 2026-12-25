@@ -1766,10 +1766,6 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=(), _reconciled=False):
                         (character_id, outbox, path, visible[1], visible[0])
                     )
 
-        # Again, for an archive that committed since. Nothing is saved yet.
-        if _board_archived(board_id, using):
-            raise RetryRouting
-
         native_info = {}
         for outbox in outboxes.values():
             if not outbox.occurrence or outbox.settled_at is not None:
@@ -2170,6 +2166,10 @@ def _dispatch_board_subject(subject, using, *, fresh_ids=(), _reconciled=False):
                 if info["row"].state != info["row"].State.MANAGED_PENDING:
                     info["row"].claim = None
                     info["row"].save(update_fields=("state", "claim"))
+
+        # Again, for an archive that committed since. This undoes the whole dispatch.
+        if _board_archived(board_id, using):
+            raise RetryRouting
 
         settled_at = timezone.now()
         TopicOutbox.objects.using(using).filter(
