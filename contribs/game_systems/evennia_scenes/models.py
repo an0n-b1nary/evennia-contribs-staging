@@ -86,8 +86,9 @@ class Scene(AbstractArchived):
         default=Status.OPEN,
         db_index=True,
     )
-    # Changes only when a closed scene is resumed. An action accepted before
-    # a close cannot be appended to the next run of the same scene id.
+    # Changes only when a closed scene runs again, however it was reopened. An
+    # action accepted before a close cannot be appended to the next run of the
+    # same scene id. ``save`` owns the value; a stale copy cannot rewind it.
     run_revision = models.PositiveIntegerField(default=1)
     privacy = models.CharField(
         max_length=13,
@@ -153,6 +154,8 @@ class Scene(AbstractArchived):
             and (
                 self.status == self.Status.CLOSED
                 or self.is_archived
+                # A full save, such as Django admin's, may reopen the scene.
+                or (update_fields is None and self.scene_number is not None)
                 or (
                     update_fields is not None
                     and {"status", "is_archived"}.intersection(update_fields)
@@ -171,13 +174,13 @@ class Scene(AbstractArchived):
                     .values("status", "run_revision")
                     .first()
                 )
-                if (
-                    previous
-                    and previous["status"] == self.Status.CLOSED
-                    and self.status in (self.Status.OPEN, self.Status.ACTIVE)
-                ):
-                    self.run_revision = previous["run_revision"] + 1
-                    if update_fields is not None:
+                if previous:
+                    reopened = previous["status"] == self.Status.CLOSED and self.status in (
+                        self.Status.OPEN,
+                        self.Status.ACTIVE,
+                    )
+                    self.run_revision = previous["run_revision"] + int(reopened)
+                    if reopened and update_fields is not None:
                         kwargs["update_fields"] = set(update_fields) | {"run_revision"}
                 self._check_scene_number()
                 return super().save(*args, **kwargs)

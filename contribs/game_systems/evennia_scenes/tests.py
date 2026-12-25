@@ -556,6 +556,37 @@ class TestCaptureHooks(EvenniaTest):
         self.assertIsNone(entry)
         self.assertFalse(self.scene.log_entries.exists())
 
+    def test_a_full_save_that_reopens_a_scene_starts_a_new_run(self):
+        """Django admin reopens a scene with a plain save, not resume()."""
+        accepted = (self.scene.pk, self.scene.run_revision)
+        for status in (Scene.Status.CLOSED, Scene.Status.ACTIVE):
+            scene = Scene.all_objects.get(pk=self.scene.pk)
+            scene.status = status
+            scene.save()
+
+        entry = capture_table_talk(
+            self.char1,
+            self.room1,
+            'Char says, "Do not redirect this."',
+            place_name="Corner Table",
+            scene_context=accepted,
+        )
+
+        self.assertIsNone(entry)
+        self.assertFalse(self.scene.log_entries.exists())
+
+    def test_a_stale_full_save_cannot_rewind_the_scene_run(self):
+        stale = Scene.all_objects.get(pk=self.scene.pk)
+        self.scene.close()
+        self.scene.resume()
+        current = Scene.all_objects.get(pk=self.scene.pk).run_revision
+        self.assertGreater(current, stale.run_revision)
+
+        stale.title = "Renamed"
+        stale.save()
+
+        self.assertEqual(Scene.all_objects.get(pk=self.scene.pk).run_revision, current)
+
     def test_table_talk_needs_the_same_room_scene_and_an_allowed_npc(self):
         def capture(**kwargs):
             return capture_table_talk(
