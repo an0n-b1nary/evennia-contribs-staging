@@ -44,6 +44,7 @@ from django.http import Http404, HttpResponseBadRequest, HttpResponseRedirect
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
 from django.utils.http import urlencode
+from django.utils.text import normalize_newlines
 from django.views import View
 from django.views.generic import DetailView, FormView, ListView, TemplateView
 from evennia.objects.models import ObjectDB
@@ -776,8 +777,8 @@ class PlotUpdateDiffView(TemplateView):
             version_number=self.kwargs["version_number"],
         )
 
-        old_lines = version.content.splitlines(keepends=True)
-        new_lines = update.content.splitlines(keepends=True)
+        old_lines = normalize_newlines(version.content).splitlines(keepends=True)
+        new_lines = normalize_newlines(update.content).splitlines(keepends=True)
         raw_diff = list(
             difflib.unified_diff(
                 old_lines,

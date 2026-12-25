@@ -53,6 +53,7 @@ from django.db.models import F, Max, Q
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
 from django.utils import timezone
+from django.utils.text import normalize_newlines
 
 from evennia_links import AbstractAuthoredLink, AbstractVersion
 from evennia_plots import signals as plot_signals
@@ -1433,6 +1434,9 @@ class PlotUpdate(models.Model):
     def edit(self, content, *, update_type=None, snapshot_editor=None):
         """Replace this block's text, and optionally its type.
 
+        Line endings and surrounding space don't count as a change: browsers
+        send CRLF where the in-game editor stores LF.
+
         Args:
             content: The new text.
             update_type: "ic" or "ooc"; ``None`` keeps the current type.
@@ -1442,11 +1446,13 @@ class PlotUpdate(models.Model):
         Returns:
             bool: False if nothing changed, in which case nothing is written.
         """
+        content = normalize_newlines(content)
 
         def write(plot=None):
             current = type(self).objects.select_for_update().get(pk=self.pk)
             new_type = update_type or current.update_type
-            changed = content.strip() != current.content.strip() or new_type != current.update_type
+            old_content = normalize_newlines(current.content)
+            changed = content.strip() != old_content.strip() or new_type != current.update_type
             if changed:
                 if snapshot_editor is not None:
                     PlotUpdateVersion.create_version(

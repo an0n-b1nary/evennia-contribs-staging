@@ -294,6 +294,11 @@ def _format_thread_header(thread, caller):
     )
 
 
+def _day(moment):
+    """Return the date of *moment* in the game's time zone."""
+    return f"{timezone.localdate(moment):%Y-%m-%d}"
+
+
 def _quiet_note(plot):
     """Status suffix for a plot marked by quiet.mark_quiet; empty unless it's quiet."""
     if plot.quiet_since is None:
@@ -535,8 +540,8 @@ def _display_thread(thread, caller):
                 if u.update_type == "ooc" and not show_ooc:
                     continue
                 label = "OOC Note" if u.update_type == "ooc" else "IC Update"
-                date_str = u.created_at.strftime("%Y-%m-%d")
-                edited = f" (edited {u.edited_at.strftime('%Y-%m-%d')})" if u.edited_at else ""
+                date_str = _day(u.created_at)
+                edited = f" (edited {_day(u.edited_at)})" if u.edited_at else ""
                 lines.append(
                     f"  {label} block {u.block_number} by {u.author_name}, {date_str}{edited}:"
                 )
@@ -586,10 +591,8 @@ def _display_thread(thread, caller):
             if u.update_type == "ooc" and not show_ooc:
                 continue
             label = "OOC Note" if u.update_type == "ooc" else "IC Update"
-            date_str = u.created_at.strftime("%Y-%m-%d")
-            edited = (
-                f" |y[Last edited: {u.edited_at.strftime('%Y-%m-%d')}]|n" if u.edited_at else ""
-            )
+            date_str = _day(u.created_at)
+            edited = f" |y[Last edited: {_day(u.edited_at)}]|n" if u.edited_at else ""
             lines.append(
                 f"|n--- {label} (Block {u.block_number}) by {u.author_name} — {date_str} ---{edited}"
             )
@@ -2531,10 +2534,8 @@ class CmdArc(StrictSwitchMixin, MuxCommand):
                 if u.update_type == "ooc" and not show_ooc:
                     continue
                 label = "OOC Note" if u.update_type == "ooc" else "IC Update"
-                date_str = u.created_at.strftime("%Y-%m-%d")
-                edited = (
-                    f" |y[Last edited: {u.edited_at.strftime('%Y-%m-%d')}]|n" if u.edited_at else ""
-                )
+                date_str = _day(u.created_at)
+                edited = f" |y[Last edited: {_day(u.edited_at)}]|n" if u.edited_at else ""
                 lines.append(
                     f"|n--- {label} (Block {u.block_number}) by {u.author_name} — {date_str} ---{edited}"
                 )

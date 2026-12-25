@@ -25,6 +25,8 @@ from django.utils import timezone
 from evennia.utils.test_resources import EvenniaCommandTest, EvenniaTest
 
 from evennia_plots import commands, follows, quiet, signals, threads
+from evennia_plots import models as plot_models
+from evennia_plots.admin import PlotUpdateInline
 from evennia_plots.checks import check_quiet_setting
 from evennia_plots.commands import CmdArc, CmdPlot, CmdThread
 from evennia_plots.models import (
@@ -42,12 +44,15 @@ from evennia_plots.models import (
     StoryCalendarLink,
     StoryThread,
     ThreadLink,
+    lock_plot_parents,
 )
 from evennia_plots.test_follow_admin import AdminFormMixin
 
 # The plot pages reverse their own routes. Named, not imported: a game without
 # the web extra still runs QuietWithoutPartnersTests.
 URLS = "evennia_plots.tests"
+
+PLOT_TABLE = PlotThread._meta.db_table
 
 
 def make_plot(creator=None, name="The Drowned Bell", days=None, **kwargs):
@@ -389,6 +394,38 @@ class RecordActivityTests(WebMixin, EvenniaCommandTest):
         self.assertIsNone(block.edited_at)
         self.assertFalse(PlotUpdateVersion.objects.exists())
 
+    def test_line_endings_are_not_a_change(self):
+        """Browsers send CRLF; the in-game editor stores LF."""
+        block = PlotUpdate.create_update(self.plot, self.char1, "One\nTwo")
+        self.assertAsleep(lambda: self.edit_on_web(block, "One\r\nTwo"))
+        block.refresh_from_db()
+        self.assertEqual((block.content, block.edited_at), ("One\nTwo", None))
+        self.assertFalse(PlotUpdateVersion.objects.exists())
+
+        self.assertWakes(lambda: self.edit_on_web(block, "One\r\nThree"))
+        block.refresh_from_db()
+        self.assertEqual(block.content, "One\nThree")
+
+        # Updates written on the web keep the browser's line endings until edited.
+        block = PlotUpdate.create_update(self.plot, self.char1, "One\r\nTwo")
+        self.assertAsleep(lambda: self.edit_in_game(block, "One\nTwo"))
+
+    def test_a_diff_ignores_line_endings(self):
+        from evennia_plots.views import PlotUpdateDiffView
+
+        block = PlotUpdate.create_update(self.plot, self.char1, "One\r\nTwo")
+        self.edit_on_web(block, "One\r\nThree")
+        page = self.web(
+            PlotUpdateDiffView,
+            user=self.account,
+            puppet=self.char1,
+            pk=self.plot.pk,
+            update_id=block.pk,
+            version_number=1,
+        )
+        lines = [line for _, line in page.context_data["diff_lines"]]
+        self.assertEqual([line.strip() for line in lines[-3:]], ["One", "-Two", "+Three"])
+
     def test_arc_updates_do_not_wake_member_plots(self):
         arc = PlotArc.create_arc("Winter", self.char1)
         self.plot.arc = arc
@@ -544,9 +581,11 @@ class ActivityAdminTests(AdminFormMixin, EvenniaTest):
         self.plot = make_plot(self.char1, days=100)
 
     def change(self, obj, changes, *, wakes):
+        """Save *obj*'s page, or the add page when *obj* is a model."""
         backdate(self.plot, 100)
+        save = self._add if isinstance(obj, type) else self._change
         with override_settings(ROOT_URLCONF="evennia_plots.test_follow_admin"):
-            self._change(obj, changes)
+            save(obj, changes)
         self.plot.refresh_from_db()
         woke = timezone.now() - self.plot.last_activity_at < timedelta(minutes=1)
         self.assertEqual(woke, wakes, changes)
@@ -561,6 +600,82 @@ class ActivityAdminTests(AdminFormMixin, EvenniaTest):
         self.change(self.plot, {"story_threads-0-status": "declined"}, wakes=False)
         thread.refresh_from_db()
         self.assertEqual(thread.status, "declined")
+
+    def test_line_endings_are_not_a_change(self):
+        update = PlotUpdate.create_update(self.plot, self.char1, "One\nTwo")
+        text = "One\r\nTwo"
+        self.change(self.plot, {"name": "Renamed", "updates-0-content": text}, wakes=False)
+        self.change(update, {"author_name": "Someone", "content": text}, wakes=False)
+        update.refresh_from_db()
+        self.assertEqual((update.author_name, update.content), ("Someone", "One\nTwo"))
+        self.change(self.plot, {"updates-0-content": "One\r\nThree"}, wakes=True)
+        self.change(update, {"content": "One\r\nFour"}, wakes=True)
+        update.refresh_from_db()
+        self.assertEqual(update.content, "One\nFour")
+
+    def test_added_links(self):
+        for model, field in (
+            (ScenePlotLink, "scene_id"),
+            (PlotCalendarLink, "event_id"),
+            (PlotBoardLink, "post_id"),
+        ):
+            with self.subTest(model.__name__):
+                self.change(model, {field: 5, "thread": self.plot.pk}, wakes=True)
+                self.assertTrue(model.objects.filter(**{field: 5}, thread=self.plot).exists())
+
+    def test_an_added_inline_row(self):
+        # The stock inline leaves out the required block number, so only a game
+        # that makes it editable can add a row there.
+        with (
+            patch.object(PlotUpdateInline, "fields", ["block_number", "update_type", "content"]),
+            patch.object(PlotUpdateInline, "readonly_fields", []),
+        ):
+            row = {"block_number": 1, "update_type": "ic", "content": "New"}
+            data = {f"updates-0-{name}": value for name, value in row.items()}
+            self.change(self.plot, {"updates-TOTAL_FORMS": 1, **data}, wakes=True)
+        self.assertEqual(self.plot.updates.get().content, "New")
+
+    def assertPlotsLockedFirst(self, obj, changes, *plots):
+        """Saving writes the row only after these plots are locked in key order."""
+        model = obj if isinstance(obj, type) else type(obj)
+        writes = (f'UPDATE "{model._meta.db_table}"', f'INSERT INTO "{model._meta.db_table}"')
+        with (
+            CaptureQueriesContext(connection) as queries,
+            patch.object(plot_models, "lock_plot_parents", wraps=lock_plot_parents) as lock,
+            override_settings(ROOT_URLCONF="evennia_plots.test_follow_admin"),
+        ):
+            (self._add if isinstance(obj, type) else self._change)(obj, changes)
+        lock.assert_called()
+        self.assertEqual(sorted(lock.call_args_list[0].args[0]), sorted(p.pk for p in plots))
+        statements = [query["sql"] for query in queries]
+        locked = next(
+            i for i, sql in enumerate(statements) if sql.startswith(f'UPDATE "{PLOT_TABLE}"')
+        )
+        written = next(i for i, sql in enumerate(statements) if sql.startswith(writes))
+        self.assertLess(locked, written)
+
+    def test_plots_are_locked_before_the_row_is_written(self):
+        other = make_plot(self.char1, "Other")
+        update = PlotUpdate.create_update(self.plot, self.char1, "First")
+        self.assertPlotsLockedFirst(update, {"content": "Second"}, self.plot)
+        self.assertPlotsLockedFirst(update, {"thread": other.pk}, self.plot, other)
+        for model, field in (
+            (ScenePlotLink, "scene_id"),
+            (PlotCalendarLink, "event_id"),
+            (PlotBoardLink, "post_id"),
+        ):
+            with self.subTest(model.__name__):
+                self.assertPlotsLockedFirst(model, {field: 5, "thread": self.plot.pk}, self.plot)
+                link = model.objects.get(**{field: 5})
+                self.assertPlotsLockedFirst(link, {field: 6}, self.plot)
+                self.assertPlotsLockedFirst(link, {"thread": other.pk}, self.plot, other)
+
+    def test_a_missing_plot_is_a_form_error(self):
+        link = PlotCalendarLink.objects.create(thread=self.plot, event_id=5)
+        with override_settings(ROOT_URLCONF="evennia_plots.test_follow_admin"):
+            for value in ("", "x", self.plot.pk + 100):
+                with self.subTest(value):
+                    self.assertEqual(self._post(link, {"thread": value}).status_code, 200)
 
     def test_plot_status(self):
         self.change(self.plot, {"status": "proposed"}, wakes=False)
@@ -579,7 +694,11 @@ class ActivityAdminTests(AdminFormMixin, EvenniaTest):
 
     def test_arc_updates_have_no_plot_to_wake(self):
         update = PlotUpdate.create_update(PlotArc.create_arc("Arc", self.char1), self.char1, "x")
-        self.change(update, {"content": "Second"}, wakes=False)
+        with patch.object(plot_models, "lock_plot_parents") as lock:
+            self.change(update, {"content": "Second"}, wakes=False)
+        lock.assert_not_called()
+        update.refresh_from_db()
+        self.assertEqual(update.content, "Second")
 
     def test_periods_are_read_only(self):
         from django.contrib import admin
@@ -937,6 +1056,32 @@ class QuietDateTests(QuietAssertions, WebMixin, EvenniaCommandTest):
                 self.assertRegex(output.lower(), "no activity since 2026-01-03")
         [row] = api_get(self.account2, "?quiet=true").data["results"]
         self.assertEqual(row["quiet_since"], "2026-01-03")
+
+    @override_settings(TIME_ZONE="America/New_York")
+    def test_update_dates_use_the_same_time_zone(self):
+        plot = make_plot(self.char1)
+        arc = PlotArc.create_arc("Winter", self.char1)
+        for parent in (plot, arc):
+            block = PlotUpdate.create_update(parent, self.char1, "Snow")
+            PlotUpdate.objects.filter(pk=block.pk).update(
+                created_at=datetime(2026, 1, 4, 2, 30, tzinfo=UTC),
+                edited_at=datetime(2026, 1, 6, 2, 30, tzinfo=UTC),
+            )
+        for screenreader in (False, True):
+            for command, args in (
+                (CmdPlot(), f"#{plot.plot_number}"),
+                (CmdArc(), f"#{arc.arc_number}"),
+            ):
+                with (
+                    self.subTest(command=command.key, screenreader=screenreader),
+                    patch.object(commands, "uses_screenreader", return_value=screenreader),
+                ):
+                    output = self.call(command, args, caller=self.char1)
+                    self.assertIn("2026-01-03", output)
+                    self.assertIn(
+                        "edited: 2026-01-05" if "Last" in output else "edited 2026-01-05", output
+                    )
+                    self.assertNotRegex(output, "2026-01-0[46]")
 
 
 class DowntimeQuietTests(QuietAssertions, EvenniaTest):

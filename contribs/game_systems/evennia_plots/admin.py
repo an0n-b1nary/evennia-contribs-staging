@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
+from django import forms
 from django.contrib import admin
 from django.contrib.admin.utils import unquote
-from django.db import router
+from django.db import models, router
+from django.utils.text import normalize_newlines
 
 from evennia_links.topic_writers import TopicWriterAdmin
 from evennia_plots.follows import reconcile, reconcile_mutes
@@ -23,6 +25,7 @@ from evennia_plots.models import (
     StoryThreadInterest,
     ThreadLink,
     with_plot_writer,
+    with_plot_writers,
 )
 
 
@@ -65,6 +68,19 @@ class PlotActivityAdmin:
             _record_activity(obj, changed)
 
 
+class UpdateTextField(forms.CharField):
+    """Update text whose line endings don't count as a change, as in PlotUpdate.edit()."""
+
+    def to_python(self, value):
+        return normalize_newlines(super().to_python(value))
+
+    def has_changed(self, initial, data):
+        return super().has_changed(self.to_python(initial), data)
+
+
+UPDATE_TEXT = {models.TextField: {"form_class": UpdateTextField}}
+
+
 class PlotOwnerInline(admin.TabularInline):
     model = PlotOwner
     extra = 0
@@ -87,6 +103,7 @@ class StoryThreadInline(admin.TabularInline):
 class PlotUpdateInline(admin.TabularInline):
     model = PlotUpdate
     extra = 0
+    formfield_overrides = UPDATE_TEXT
     readonly_fields = ["block_number", "author_name", "created_at", "edited_at"]  # noqa: RUF012
     fields = ["block_number", "update_type", "content", "author_name", "created_at", "edited_at"]  # noqa: RUF012
 
@@ -172,6 +189,34 @@ class PlotWriterAdmin(admin.ModelAdmin):
         super().save_model(request, obj, form, change)
 
 
+class PlotRowAdmin(admin.ModelAdmin):
+    """Lock the plots a row belongs to before Django reads or writes the row.
+
+    Play locks the plot first, so saving in the other order could deadlock. Both
+    plots are locked when a row moves. A row with no plot takes no lock.
+    """
+
+    def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
+        render = super().changeform_view
+        if request.method != "POST":
+            return render(request, object_id, form_url, extra_context)
+        using = router.db_for_write(PlotThread)
+        plot_ids = set()
+        posted = request.POST.get("thread", "")
+        if posted.isdecimal() and PlotThread.objects.using(using).filter(pk=posted).exists():
+            plot_ids.add(int(posted))
+        obj = self.get_object(request, unquote(object_id)) if object_id is not None else None
+        if obj is not None and obj.thread_id is not None:
+            plot_ids.add(obj.thread_id)
+        if not plot_ids:
+            return render(request, object_id, form_url, extra_context)
+        return with_plot_writers(
+            plot_ids,
+            lambda plots: render(request, object_id, form_url, extra_context),
+            using=using,
+        )
+
+
 @admin.register(PlotThread)
 class PlotThreadAdmin(PlotActivityAdmin, TopicWriterAdmin, PlotWriterAdmin):
     list_display = [  # noqa: RUF012
@@ -245,7 +290,8 @@ class PlotParticipantAdmin(admin.ModelAdmin):
 
 
 @admin.register(PlotUpdate)
-class PlotUpdateAdmin(PlotActivityAdmin, admin.ModelAdmin):
+class PlotUpdateAdmin(PlotActivityAdmin, PlotRowAdmin):
+    formfield_overrides = UPDATE_TEXT
     list_display = ["block_number", "update_type", "author_name", "thread", "arc", "created_at"]  # noqa: RUF012
     list_filter = ["update_type"]  # noqa: RUF012
     search_fields = ["author_name", "content"]  # noqa: RUF012
@@ -267,20 +313,20 @@ class ThreadLinkAdmin(admin.ModelAdmin):
 
 
 @admin.register(ScenePlotLink)
-class ScenePlotLinkAdmin(PlotActivityAdmin, TopicWriterAdmin, admin.ModelAdmin):
+class ScenePlotLinkAdmin(PlotActivityAdmin, TopicWriterAdmin, PlotRowAdmin):
     list_display = ["scene_id", "thread", "created_by_name", "created_at"]  # noqa: RUF012
     readonly_fields = ["created_at"]  # noqa: RUF012
 
 
 @admin.register(PlotCalendarLink)
-class PlotCalendarLinkAdmin(PlotActivityAdmin, admin.ModelAdmin):
+class PlotCalendarLinkAdmin(PlotActivityAdmin, PlotRowAdmin):
     list_display = ["thread", "event_id", "advance_notice_met", "created_at"]  # noqa: RUF012
     list_filter = ["advance_notice_met"]  # noqa: RUF012
     readonly_fields = ["created_at"]  # noqa: RUF012
 
 
 @admin.register(PlotBoardLink)
-class PlotBoardLinkAdmin(PlotActivityAdmin, TopicWriterAdmin, admin.ModelAdmin):
+class PlotBoardLinkAdmin(PlotActivityAdmin, TopicWriterAdmin, PlotRowAdmin):
     list_display = ["thread", "post_id", "is_ic_post", "created_by_name", "created_at"]  # noqa: RUF012
     list_filter = ["is_ic_post"]  # noqa: RUF012
     readonly_fields = ["created_at"]  # noqa: RUF012

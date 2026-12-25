@@ -39,12 +39,16 @@ without them.
   `+plot/list proposed`, `concluded`, `archived` or `quiet` for the rest.
 - `status=active` in the API means active and not quiet.
 - Without evennia-jobs, `+plot/request-conclude` tells the caller to contact staff.
-- `PlotThread.activate()` runs under the plot's writer lock.
+- `PlotThread.activate()` runs under the plot's writer lock. The admin pages for
+  updates and for scene, event and post links take that lock before saving.
 
 ### Fixed
 
 - Saving an update on the web without changing it no longer marks it as edited or
-  stores a version.
+  stores a version. Different line endings don't count as a change, in the admin
+  either, and a diff between versions no longer shows them.
+- `+plot #N` and `+arc #N` show update dates in the game's time zone, as the web
+  pages do.
 - The arc page heading shows its number of plots.
 
 ### Upgrading
