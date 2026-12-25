@@ -2,8 +2,10 @@
 
 Groups follow the ``staff-start-here`` guide page. Each line names a contrib's
 own count function, so this file holds no filters: a line's number is the number
-of rows on the page or command it sends staff to. One item can be in two queues,
-so the lines are not meant to add up and there is no page total.
+of rows on the page or command it sends staff to. The indented lines
+(``part=True``) are the exception: each counts some of the tickets on the page it
+links to. One item can be in two queues, so the lines are not meant to add up and
+there is no page total.
 
 Like ``nav.py``, a missing contrib costs one line and not the page. A line is
 left out when:

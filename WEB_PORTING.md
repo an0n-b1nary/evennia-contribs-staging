@@ -49,8 +49,9 @@ left out.
 To add a line, add an `Entry` to a group in `QUEUE_GROUPS`: a label, the dotted
 path of a count function, and either a route name or, for a queue with no page, a
 command. The function must count the same queryset the page or command lists, and
-must not write. Return `None` when the queue does not apply in the host game: the
-line is left out quietly. An exception also leaves the line out, but logs it. Zero
+must not write. An entry marked `part` is indented and counts a subset of that
+list. Return `None` when the queue does not apply in the host game: the line is
+left out quietly. An exception also leaves the line out, but logs it. Zero
 means the queue is empty and is shown.
 
 The page and its lines use the staff predicate from the navigation, not Django's
