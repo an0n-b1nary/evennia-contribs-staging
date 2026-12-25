@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-24
+
+- Add `admissions.pending_applications()` and `admissions.pending_count()`, the unexpired applications awaiting a decision. `+admissions` and the seat count use them. Counting never expires an application.
+
 ## [0.2.1] - 2026-11-16
 
 ### Breaking
