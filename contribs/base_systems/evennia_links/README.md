@@ -376,8 +376,9 @@ and crafted books can share the same numbering.
 
 ## Paging lists
 
-Every web list in these contribs gets its pages and page links from here. (For
-the pages of an in-game book, see "Authored pages" above.)
+Every web list with numbered pages in these contribs gets its page links from
+here. The Notices inbox uses a cursor instead. (For the pages of an in-game book,
+see "Authored pages" above.)
 
 ```python
 from django.views.generic import ListView
@@ -424,8 +425,9 @@ page_list(
 - Pages have a fixed number of rows, whatever the reader's screen height. Each
   is loaded when it is asked for, so give a queryset an ordering that never ties.
 - While the list is open, `n`, `p`, `t`, `e` and `q` go to the next, previous,
-  first and last page and quit. Enter also shows the next page. Any other command
-  closes the list and runs.
+  first and last page and quit. The whole words work too, so `quit` on its own
+  closes only the list. Enter also shows the next page. Any other command closes
+  the list and runs.
 - The list closes by itself on the last page. A list that fits on one page never
   opens the pager.
 - With `evennia-accessibility` installed and screen-reader mode on, `plain` is
