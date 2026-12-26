@@ -20,7 +20,7 @@ from evennia_rp_rules.testing import RulesetTestMixin
 
 from . import boss, boss_services, rules, services, subjects, synergy
 from .boss_commands import CmdBossCheck
-from .tests import REGISTRY, build, declare, teams
+from .tests import REGISTRY, build, declare, emitted, teams
 
 
 def stat_block_adapter(subject):
@@ -215,8 +215,18 @@ class TestBossRules(SimpleTestCase):
             change(self.state["participants"]["1"])
             self.assertEqual(
                 boss.reconcile(self.state),
-                [f"Boss Check {ident} canceled without consequences: {reason}."],
+                (
+                    [f"Boss Check {ident} canceled without consequences: {reason}."],
+                    ["4", "5", "6", "1"],
+                ),
             )
+            self.assertEqual(boss.reconcile(self.state), ([], []))
+
+    def test_pending_concerns_do_not_change_a_preview_token(self):
+        ident = check(self.state, self.party)
+        before = boss.fingerprint(self.state, ident, None)
+        self.state.update(notices=["News."], concerns=["4"])
+        self.assertEqual(boss.fingerprint(self.state, ident, None), before)
 
     def test_incapacitation_recovery_scales_only_original_cohort(self):
         self.state["participants"]["6"]["hp"] = 0
@@ -472,6 +482,42 @@ class TestBossCoordinator(EvenniaCommandTest):
             ident = boss_services.issue(self.char1, [self.party], "tank")[0]
             boss_services.cancel(self.char2, ident)
 
+    def about(self, action):
+        [(_, (_, about))] = emitted(self, action)
+        return about
+
+    def test_check_lines_concern_the_cohort_and_the_boss(self):
+        def issue():
+            ids.extend(
+                boss_services.issue(self.char1, [self.party], "support", options={"value": "0"})
+            )
+
+        ids = []
+        self.assertIn(self.char2.pk, self.about(issue))
+        view = boss_services.preview(self.char1, ids[0])
+        # A pass costs the cohort nothing, so nothing else says it concerns them.
+        self.assertIn(
+            self.char2.pk,
+            self.about(
+                lambda: boss_services.resolve(
+                    self.char1, ids[0], view["token"], acknowledgment="Easy"
+                )
+            ),
+        )
+        combat.execute(
+            self.char1,
+            "test next turn",
+            lambda state: engine.participant(state, self.char1.pk).update(turns=1),
+        )
+        issue()
+        self.assertIn(self.char2.pk, self.about(lambda: boss_services.cancel(self.char1, ids[1])))
+
+    def test_a_check_canceled_by_the_boss_leaving_concerns_the_cohort(self):
+        boss_services.issue(self.char1, [self.party], "tank")
+        [(text, (_, about)), *_] = emitted(self, lambda: combat.control(self.char1, "withdraw"))
+        self.assertIn("canceled without consequences", text)
+        self.assertIn(self.char2.pk, about)
+
     def latest(self):
         return combat.current_fight(self.char1.location).entries.order_by("-sequence")[0].summary
 
@@ -655,6 +701,19 @@ class TestBoundContest(RulesetTestMixin, EvenniaCommandTest):
         boss_services.roll(self.char2, ident, "brawn", roller=ScriptedRoller([0]))
         with self.assertRaisesRegex(CombatError, "before rolling"):
             boss_services.allow(self.char1, ident, self.char2, "charm")
+
+    def test_approval_concerns_the_member_and_a_response_the_boss(self):
+        ident = self.offer()
+        [(_, (_, about))] = emitted(
+            self, lambda: boss_services.allow(self.char1, ident, self.char2, "brawn")
+        )
+        self.assertIn(self.char2.pk, about)
+        [(_, (by, about))] = emitted(
+            self,
+            lambda: boss_services.roll(self.char2, ident, "brawn", roller=ScriptedRoller([0])),
+        )
+        self.assertEqual(by, {self.char2.pk})
+        self.assertIn(self.char1.pk, about)
 
     def test_default_middle_alternative_uses_its_own_stat_scale(self):
         from evennia_rp_rules.ruleset import reset_ruleset_cache

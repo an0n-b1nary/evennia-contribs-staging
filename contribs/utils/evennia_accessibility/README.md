@@ -1,6 +1,6 @@
 # evennia-accessibility
 
-Screen-reader helpers, accessible Django form base classes, and MXP URL utilities for [Evennia](https://www.evennia.com/).
+Reading at your own pace, screen-reader helpers, accessible Django form base classes, and MXP URL utilities for [Evennia](https://www.evennia.com/).
 
 > ⚠️ This is a preview contrib in active development. APIs may change. Pin to specific commits if you depend on it.
 
@@ -21,6 +21,7 @@ Screen-reader helpers, accessible Django form base classes, and MXP URL utilitie
   - `_acting_as.html` — "Posting as **Name**" for the character a form writes as, which the submit button's `aria-describedby` points at
 - **An accessibility-focused stylesheet** (`accessibility.css`) with `.sr-only` utilities, focus-visible rings, `prefers-reduced-motion` + `prefers-color-scheme: dark` overrides, and the form rules that pair with the partials
 - **The shared theme tokens:** the `--evennia-color-*` list every web contrib's stylesheet reads, so one host stylesheet rethemes all of their pages (see [Theme tokens](#theme-tokens))
+- **`+readmode`, `+next` and `+catchup`**, so players can hold a busy room's lines and read them at their own pace (see [Read mode](#read-mode))
 - **A `+screenreader` command** (alias `+sr`) so players can toggle the option without knowing `@option`
 - **Two MXP URL helpers**:
   - `absolute_web_url(path)` — promote site-relative paths to absolute URLs via `SITE_URL`
@@ -45,6 +46,62 @@ fails closed for remote consumers and the command reports the missing wiring.
 NPCs without accounts have no preference. Consumers must apply this helper only
 to ambient effects: an item used in the viewer's current room is scene content.
 Crafting 0.2 is the first consumer; this package does not emit effects itself.
+
+## Read mode
+
+`+readmode/on` holds room lines for `+next` and `+catchup`. Poses, says, table
+talk, crafted effects, movement, and combat and contest lines wait; every other
+type, and anything untyped, is live. So are the reader's own lines, lines that
+name them, lines aimed at them, and lines by characters they follow.
+
+```python
+# server/conf/settings.py
+OPTIONS_ACCOUNT_DEFAULT["read_mode"] = (
+    "Hold room lines until you read them with +next.", "Boolean", False,
+)
+OPTIONS_ACCOUNT_DEFAULT["read_names_live"] = (
+    "In read mode, lines with your name arrive at once.", "Boolean", True,
+)
+ACCESSIBILITY_READ_QUEUE_LIMIT = 200  # optional; lines kept per queue
+
+# typeclasses/characters.py
+from evennia_accessibility.typeclasses import ReadModeCharacterMixin
+
+class Character(SocialCharacterMixin, PosingCharacterMixin,
+                ReadModeCharacterMixin, ObjectParent, DefaultCharacter):
+    ...
+```
+
+Then run `evennia migrate`, and add `CmdReadMode`, `CmdNext` and `CmdCatchup`
+from `evennia_accessibility.commands` beside `CmdScreenreader`.
+
+- **MRO.** Put the mixin below every mixin whose `msg()` filters or formats
+  text, and above the base character. What waits is then what would have been
+  shown, with ignores, pose headers and highlighting already applied.
+- **The marker.** Others see "(reading at own pace)" where a character's
+  `reading_marker` is shown: evennia-posing's room listing and evennia-rp-combat's
+  status. Without evennia-posing, add `ReadModeRoomMixin` to your room. The marker
+  isn't in `get_display_name`, so it never reaches a pose or say.
+- **Your own room lines.** A line waits only if its type is `pose`, `say`,
+  `crafting_event`, `move`, `traverse` or `teleport`, or if its sender marks it
+  with a kind in `typeclasses.QUEUED_KINDS`. Use
+  `evennia_links.room_lines.marked` to say whose action a line is and whom it
+  concerns; those players get it live. A follow matches only whose action it is, so
+  name everyone who acted, such as both sides of a contest.
+- **Scene links.** With evennia-scenes installed, `+catchup` links a scene's log if the
+  website would open it for the player, by `EVENNIA_WEB_STAFF_LOCK` or
+  `EVENNIA_WEB_STAFF_PREDICATE` and the character the website uses for them.
+- **Storage.** Unread lines and follows are rows that belong to one account
+  playing one character, so the next player of a character or NPC never sees
+  them. They aren't in Django admin. A line is deleted when it's read or dropped
+  by the limit, or with its account or character. Nothing is added while the
+  player is disconnected.
+- **Hooks.** A held line skips `at_msg_receive` when it arrives. The hook runs
+  when the line is read, with `from_obj=None`, so a host that filters by sender
+  there should do it in `msg()` above the mixin instead.
+- **Failures.** If a line can't be queued it's delivered live, and the log gets
+  the error's type but not the text. A held line is lost if the sender's
+  surrounding transaction rolls back, so announce with `transaction.on_commit`.
 
 ## Install
 
@@ -222,6 +279,8 @@ README).
 | Hook | Type | Purpose |
 |---|---|---|
 | `SITE_URL` | Django setting | Base for `absolute_web_url`. Unset → returns the relative path unchanged (works for webclient MXP, fails for external clients/email). |
+| `read_mode`, `read_names_live` | Account options | `+readmode` and `+readmode/names`. Add both to `OPTIONS_ACCOUNT_DEFAULT` as shown in [Read mode](#read-mode). |
+| `ACCESSIBILITY_READ_QUEUE_LIMIT` | Django setting | Most unread lines kept for one account and character. Default 200, minimum 1. |
 | `screenreader_mode` | Account option | Read by `uses_screenreader(caller)`. Add to `OPTIONS_ACCOUNT_DEFAULT` as shown above. |
 | `--evennia-a11y-color-danger` | CSS custom property | Default `#c0392b`. Override in your stylesheet to retheme error messaging. Other `--evennia-a11y-*` tokens follow the same pattern. |
 | `--evennia-color-*` | CSS custom properties | The shared theme tokens; see [Theme tokens](#theme-tokens). The `--evennia-a11y-*` colours default to them. |
@@ -229,7 +288,7 @@ README).
 ## Guide pages
 
 The `guides/` directory holds player guide pages for
-[evennia-guides](../evennia_guides/README.md): `accessibility`. They explain
+[evennia-guides](../evennia_guides/README.md): `accessibility` and `read-mode`. They explain
 the system to players in general terms, without exact numbers, and link only to
 pages this contrib or its required dependencies ship. With evennia-guides
 installed they appear on its web guide; without it they're ignored. To restate
@@ -243,4 +302,4 @@ one for your game, add a page with the same key to `GUIDES_DIRS`.
 
 *Extracted from a source MUSH project at commit `7091d1e` on 2026-05-17.*
 
-Command validation requires `evennia-links>=0.8.13`, installed automatically with this package.
+Command validation and room line marks require `evennia-links>=0.8.23`, installed automatically with this package.

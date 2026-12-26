@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from django.test import override_settings
 
+from evennia_links import room_lines
 from evennia_rp_contest import narration, opposed, services
 from evennia_rp_contest.commands import CmdChallenge, CmdContest, CmdTest, ContestCmdSet
 from evennia_rp_contest.models import Challenge, CheckRecord, OpposedInvitation
@@ -118,6 +119,41 @@ class CommandTests(ContestCommandTest):
         self.assertTrue(
             any(f": {record.opponent_rating_display};" in line for line in private_results)
         )
+
+    def test_room_lines_name_who_they_concern_and_private_results_do_not(self):
+        marks = {"room": [], "private": []}
+
+        def room_line(*args, **kwargs):
+            marks["room"].append(room_lines.current())
+
+        def private(*args, **kwargs):
+            marks["private"].append(room_lines.current())
+
+        with (
+            patch("evennia_rp_contest.opposed._has_live_session", return_value=True),
+            patch("evennia_rp_contest.opposed._send_participant", side_effect=private),
+            patch.object(self.char2, "msg", side_effect=private),
+            patch.object(self.room1, "msg_contents", side_effect=room_line),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            services.perform_test(self.char2, parse_test("brawn"), roller=self.scripted(0))
+            invitation = opposed.issue(self.char1, self.char2, "brawn")
+            opposed.answer(self.char2, invitation.pk, "brains", roller=self.scripted(0))
+            challenge = services.open_challenge(self.char1, parse_challenge("Mid=Climb"))
+            attempt = services.perform_test(
+                self.char2, parse_test(f"#{challenge.number}=brawn"), roller=self.scripted(0)
+            )
+            services.void_attempt(self.char1, challenge, attempt.pk)
+
+        test, _, _, void, contest = marks["room"]  # The contest announces on commit.
+        # The player whose attempt it was, whom the line doesn't name.
+        self.assertEqual((void.by, void.about), ({self.char1.pk}, {self.char2.pk}))
+        self.assertEqual((test.kind, test.by, test.about), ("contest", {self.char2.pk}, set()))
+        # Both rolled, so following either makes it live.
+        self.assertEqual((contest.kind, contest.by), ("contest", {self.char1.pk, self.char2.pk}))
+        self.assertEqual(contest.about, {self.char1.pk, self.char2.pk})
+        self.assertTrue(marks["private"])
+        self.assertEqual(set(marks["private"]), {room_lines.LineMarks()})
 
     def test_player_sets_plain_and_suggested_challenges(self):
         self.call(

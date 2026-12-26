@@ -12,6 +12,7 @@ from evennia.commands.default.general import CmdPose as DefaultPose
 from evennia.commands.default.general import CmdSay as DefaultSay
 from evennia.commands.default.muxcommand import MuxCommand
 
+from evennia_links import room_lines
 from evennia_links.command_syntax import StrictSwitchMixin
 
 from . import services as svc
@@ -233,7 +234,9 @@ class PortrayalMixin(StrictSwitchMixin):
                                 if self.npc_pose_type == "semipose"
                                 else self.args
                             )
-                            self.caller.location.msg_contents(body, from_obj=self.caller)
+                            self.caller.location.msg_contents(
+                                (body, {"type": "pose"}), from_obj=self.caller
+                            )
                         return
                 return super().func()
             svc.portray(
@@ -262,7 +265,9 @@ else:
 
         def func(self):
             if self.caller.location and self.args:
-                self.caller.location.msg_contents(self.args, from_obj=self.caller)
+                self.caller.location.msg_contents(
+                    (self.args, {"type": "pose"}), from_obj=self.caller
+                )
 
     class BaseSemipose(BaseEmit):
         key = "semipose"
@@ -271,7 +276,7 @@ else:
         def func(self):
             if self.caller.location and self.args:
                 self.caller.location.msg_contents(
-                    f"{self.caller.key}{self.args}", from_obj=self.caller
+                    (f"{self.caller.key}{self.args}", {"type": "pose"}), from_obj=self.caller
                 )
 
 
@@ -417,7 +422,7 @@ def contest_command():
 
     class CmdNPCTest(CmdTest):
         def func(self):
-            player = self.caller
+            player, about = self.caller, ()
             try:
                 npc, _ = svc.controlled(player, self.session)
                 if npc is not None:
@@ -428,8 +433,9 @@ def contest_command():
                     require_scene_access(npc, svc.record_for(npc).controller)
                     svc.note_activity(npc, svc.record_for(npc).controller)
                     npc.ndb.npc_feedback_actor = player
-                    self.caller = npc
-                return super().func()
+                    self.caller, about = npc, (player,)
+                with room_lines.marked(about=about):
+                    return super().func()
             except svc.NPCError as exc:
                 self.msg(str(exc))
             finally:

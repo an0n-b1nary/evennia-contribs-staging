@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "evennia-posing"
-version = "0.1.4"
+version = "0.1.5"
 description = "The pose pipeline for Evennia games: pose/emit/say/semipose capture, pose order tracking, pose headers, and name highlighting."
 readme = "README.md"
 license = { text = "BSD-3-Clause" }
@@ -20,7 +20,7 @@ classifiers = [
     "Topic :: Games/Entertainment :: Multi-User Dungeons (MUD)",
 ]
 # evennia-links supplies communication policy and strict command validation.
-dependencies = ["evennia>=6.0", "evennia-links>=0.8.21"]
+dependencies = ["evennia>=6.0", "evennia-links>=0.8.23"]
 
 [project.optional-dependencies]
 # +pot renders a screen-reader-friendly plain list when this is installed

@@ -16,6 +16,7 @@ from evennia.locks.lockhandler import check_lockstring
 from evennia.objects.models import ObjectDB
 from evennia.utils.create import create_object
 
+from evennia_links import room_lines
 from evennia_links.runtime import get as runtime
 from evennia_rp_rules.ruleset import get_ruleset
 
@@ -911,9 +912,10 @@ def portray(actor, body, *, pose_type="pose", session=None):
 
     require_scene_access(npc, player)
     note_activity(npc, player)
-    npc.location.msg_contents(
-        text=("{npc_text}", {"type": "pose"}), mapping={"npc_text": rendered}, from_obj=npc
-    )
+    with room_lines.marked(about=(player,)):
+        npc.location.msg_contents(
+            text=("{npc_text}", {"type": "pose"}), mapping={"npc_text": rendered}, from_obj=npc
+        )
     # NPCs use their own signal, so host PC activity hooks cannot accidentally
     # award RP XP or lock/spend a chargen build for virtual portrayal.
     from .signals import npc_pose_recorded

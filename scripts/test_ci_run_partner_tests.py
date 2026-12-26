@@ -257,6 +257,7 @@ class TestRunnerHosts(unittest.TestCase):
 
     def test_hosts_without_installer_settings_use_the_links_test_runner(self):
         """Hosts ci_install_contribs.py doesn't configure write the runner themselves."""
+        import ci_run_accessibility_tests
         import ci_run_combat_tests
         import ci_run_crafting_core_tests
         import ci_run_lore_item_tests
@@ -264,6 +265,7 @@ class TestRunnerHosts(unittest.TestCase):
         import ci_run_party_tests
 
         for module, argv, init in (
+            (ci_run_accessibility_tests, [], False),
             (ci_run_combat_tests, [], False),
             (ci_run_crafting_core_tests, [], False),
             (ci_run_moderation_tests, [], False),

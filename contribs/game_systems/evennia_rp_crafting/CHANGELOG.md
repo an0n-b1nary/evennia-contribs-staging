@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.12.3] - 2026-12-25
+
+- Allow evennia-accessibility 0.4 in the optional `ambient` extra.
+
 ## [0.12.2] - 2026-12-24
 
 - Add `proposals.pending_count()`: how many Pattern proposals await a decision, or `None` without Jobs. The `jobs` extra now requires Jobs 0.8.1.

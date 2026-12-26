@@ -56,10 +56,16 @@ class GuestAccountCmdSet(CmdSet):
         from django.apps import apps
 
         if apps.is_installed("evennia_accessibility"):
-            from evennia_accessibility.commands import CmdAmbient, CmdScreenreader
+            from evennia_accessibility.commands import (
+                CmdAmbient,
+                CmdCatchup,
+                CmdNext,
+                CmdReadMode,
+                CmdScreenreader,
+            )
 
-            self.add(CmdScreenreader)
-            self.add(CmdAmbient)
+            for command in (CmdScreenreader, CmdAmbient, CmdReadMode, CmdNext, CmdCatchup):
+                self.add(command)
 
 
 class GuestCharacterCmdSet(GuestAccountCmdSet):

@@ -290,6 +290,17 @@ OPTIONS_ACCOUNT_DEFAULT["mute_ambient_effects"] = (
     "Boolean",
     False,
 )
+# +readmode. ACCESSIBILITY_READ_QUEUE_LIMIT keeps its default of 200 lines.
+OPTIONS_ACCOUNT_DEFAULT["read_mode"] = (
+    "Hold room lines until you read them with +next.",
+    "Boolean",
+    False,
+)
+OPTIONS_ACCOUNT_DEFAULT["read_names_live"] = (
+    "In read mode, lines with your name arrive at once.",
+    "Boolean",
+    True,
+)
 
 ######################################################################
 # Posing (evennia-posing) — account options the contrib expects the game

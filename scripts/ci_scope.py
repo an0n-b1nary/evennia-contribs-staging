@@ -260,6 +260,10 @@ JOBS = {
         {"evennia_rp_crafting", "evennia_rp_resources"},
         ("scripts/ci_run_crafting_core_tests.py",),
     ),
+    "accessibility-independent": (
+        {"evennia_accessibility"},
+        ("scripts/ci_run_accessibility_tests.py",),
+    ),
     "rptracker-partners": (
         {"evennia_rptracker", "evennia_maps", "evennia_social", "evennia_scenes"},
         # The runner copies the fixture module into each host game.

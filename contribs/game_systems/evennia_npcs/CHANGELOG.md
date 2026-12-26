@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-25
+
+- Type the emit and semipose used without evennia-posing as `pose`, so ignores and read
+  mode treat them like any other pose.
+- Mark an NPC's lines as concerning the player portraying it.
+
 ## [0.3.4] - 2026-12-25
 
 - Fence NPC Place seats and full-puppet handoffs with a persisted control generation and exact session receipt. NPCs can join/leave Places and use table talk through the normal attributed command path.

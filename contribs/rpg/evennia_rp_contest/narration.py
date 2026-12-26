@@ -2,6 +2,7 @@
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
 """Only trusted templates enter msg_contents; player text is mapping data."""
 
+from evennia_links import room_lines
 from evennia_rp_contest import conf
 from evennia_rp_rules.ruleset import get_ruleset
 from evennia_rp_rules.vocabulary import get_vocabulary
@@ -9,9 +10,14 @@ from evennia_rp_rules.vocabulary import get_vocabulary
 MESSAGE_TYPE = {"type": "rp_test"}
 
 
-def emit(room, template, mapping, *, actor=None):
+def emit(room, template, mapping, *, actor=None, others=(), about=()):
+    """Send one public room line.
+
+    *others* are whose action it is besides the actor, and *about* whom else it concerns.
+    """
     if room is not None:
-        room.msg_contents((template, MESSAGE_TYPE.copy()), mapping=mapping, from_obj=actor)
+        with room_lines.marked(kind="contest", by=(actor, *others), about=about):
+            room.msg_contents((template, MESSAGE_TYPE.copy()), mapping=mapping, from_obj=actor)
 
 
 def tag_name(key):
@@ -87,7 +93,14 @@ OPPOSED_TEMPLATE = (
 
 def announce_opposed(record):
     """Emit the one shared, safe room line for an accepted opposed contest."""
-    emit(record.room, OPPOSED_TEMPLATE, opposed_values(record), actor=record.character)
+    emit(
+        record.room,
+        OPPOSED_TEMPLATE,
+        opposed_values(record),
+        actor=record.character,
+        others=(record.opponent_id,),
+        about=(record.opponent_controller_id, record.actor_controller_id),
+    )
 
 
 def announce_challenge(challenge, *, verb, actor=None):

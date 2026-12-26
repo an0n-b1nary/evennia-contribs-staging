@@ -164,16 +164,24 @@ class Event:
 
 @dataclass(frozen=True)
 class Transition:
-    """An owned state envelope and public notices, committed together."""
+    """An owned state envelope and public notices, committed together.
+
+    ``about`` holds the ids of participants the notices concern.
+    """
 
     section: dict
     notices: tuple[str, ...] = ()
+    about: tuple[str, ...] = ()
 
     def __post_init__(self):
         if not isinstance(self.notices, tuple) or any(
             not isinstance(line, str) or len(line) > 400 or "\n" in line for line in self.notices
         ):
             raise CombatError("Partner notices must be bounded public text lines.")
+        if not isinstance(self.about, tuple) or any(
+            not isinstance(ident, str) or not ident.isdecimal() for ident in self.about
+        ):
+            raise CombatError("Partner notices must concern saved participant identifiers.")
 
 
 @dataclass(frozen=True)
@@ -311,6 +319,8 @@ def install(state, key, result):
     state["partners"][key] = envelope(section)
     if isinstance(result, Transition) and result.notices:
         state.setdefault("notices", []).extend(result.notices)
+    if isinstance(result, Transition) and result.about:
+        state.setdefault("concerns", []).extend(result.about)
 
 
 def reserve(state, exchange, requests=None):

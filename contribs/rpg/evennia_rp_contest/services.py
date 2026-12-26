@@ -165,6 +165,15 @@ def close_challenge(challenge, *, caller=None, reason="manual", idle_before=None
     return bool(changed)
 
 
+def _player_id(character):
+    """Id of whoever is portraying *character* now, if it's a controlled NPC."""
+    from evennia_rp_contest.opposed import _npc_services
+
+    npcs = _npc_services()
+    spawn = npcs.record_for(character) if npcs and character else None
+    return spawn.controller_id if spawn else None
+
+
 def void_attempt(caller, challenge, attempt, *, reason=""):
     """`attempt` is the record id shown by /history, unique across actors."""
     require_manager(caller, challenge)
@@ -191,6 +200,7 @@ def void_attempt(caller, challenge, attempt, *, reason=""):
             "reason": f" {reason}" if reason else "",
         },
         actor=caller,
+        about=(record.character_id, _player_id(record.character)),
     )
     return record
 

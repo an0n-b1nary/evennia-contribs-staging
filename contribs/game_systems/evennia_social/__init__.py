@@ -56,7 +56,7 @@ apps.py is discovered during that phase, since evennia_social is itself
 listed in INSTALLED_APPS).
 """
 
-__version__ = "0.12.3"
+__version__ = "0.12.4"
 
 _LAZY = {
     "SocialAccountMixin": "typeclasses",

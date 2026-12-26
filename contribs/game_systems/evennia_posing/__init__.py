@@ -43,7 +43,7 @@ is discovered during that phase). ``highlight_names``/``format_pose_time``/
 from evennia_posing.highlighting import format_pose_time, highlight_names
 from evennia_posing.signals import pose_recorded, table_talk_recorded
 
-__version__ = "0.1.4"
+__version__ = "0.1.5"
 
 _LAZY = {
     "PosingCharacterMixin": "typeclasses",

@@ -11,7 +11,7 @@ from django.apps import apps
 from django.db import DatabaseError, IntegrityError, connections
 from django.db.models import F
 
-from evennia_links import rooms
+from evennia_links import room_lines, rooms
 from evennia_links.transactions import atomic_objects
 from evennia_posing.models import Place, PlaceSeat
 
@@ -679,6 +679,12 @@ def _attributed_line(name, body, *, pose):
 
 def _deliver_table_talk(accepted, body):
     """Send one accepted body or fixed cue to each still-valid endpoint."""
+    # A character with several sessions gets several copies of one event.
+    with room_lines.marked(about=(accepted["responsible"],), event=object()):
+        _deliver_to_endpoints(accepted, body)
+
+
+def _deliver_to_endpoints(accepted, body):
     source = accepted["character"]
     responsible = accepted["responsible"]
     place_name = accepted["place_name"]

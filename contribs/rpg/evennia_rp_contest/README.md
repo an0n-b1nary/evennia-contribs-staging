@@ -108,7 +108,8 @@ Settings (defaults):
 Tag lookup accepts keys, names, aliases and unique prefixes across the allowed
 kinds. Tag names are unique across kinds; an ambiguous prefix asks for a fuller name.
 Custom narration receives `record, result=...`; use `narration.emit` with a
-trusted template and a mapping for all player text.
+trusted template and a mapping for all player text. Pass its `about` anyone the
+line concerns besides the actor, so read mode shows it to them at once.
 
 `services.perform_test(caller, request, roller=...)` resolves and records a test.
 `parsing.parse_test` / `parse_challenge` produce requests. The public signals

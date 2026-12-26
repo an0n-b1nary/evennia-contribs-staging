@@ -91,8 +91,11 @@ are installed by the foundation.
 ## Engine events and transaction boundaries
 
 `transition(state, Event)` returns only the provider's own envelope, or a
-`Transition(section, notices)` containing that envelope and bounded public
-notice lines (tuple, each at most 400 characters, no newlines). Combat
+`Transition(section, notices, about)` containing that envelope, bounded public
+notice lines (tuple, each at most 400 characters, no newlines) and, optionally,
+the ids (tuple of strings) of participants those notices concern. A reader using
+read mode gets the line at once when they're among them; participants whose own
+row, exchange or invitation changed are found without being listed. Combat
 validates and installs that result inside its current mechanical operation.
 Mutating the detached input cannot modify other partners or participants.
 Notices are journaled/announced with that operation, including notices from

@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-25
+
+- Mark room lines with whose action they are and whom they concern, including NPCs'
+  players, for read mode. Message options are unchanged. `services.notice(about=...)` and
+  `partners.Transition.about` name participants a line concerns when their own row doesn't
+  change.
+- `+combat` shows a participant's `reading_marker`, or their player's for an NPC.
+- A room line about someone joining also concerns whoever invited them.
+- An exchange's result line is the action of everyone whose reaction it reports, as well as
+  the attacker's, so following a defender in read mode shows it at once.
+
 - Use Social's shared character/full/exception policy for direct combat, NPC controllers and partner consumers; staff remain exempt. `+combat/unignore` removes only the named entry and warns about account-wide protection only for `/full`. Earlier unnamed full ignores require `+ignore/clear`.
 
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.

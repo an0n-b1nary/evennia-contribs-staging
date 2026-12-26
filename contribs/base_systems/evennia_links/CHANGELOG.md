@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.8.23] - 2026-12-26
+
+- Add `room_lines`, marks a sender puts beside a room line (its kind, whose action it is,
+  whom it is about) for a receiver's `msg()` hook. They never reach a player's client.
+
 ## [0.8.22] - 2026-12-25
 
 - Add shared page links for web lists: `web_paging.PagedListMixin`, `paging_context`

@@ -20,7 +20,7 @@ Objects available from EvenniaTest/EvenniaCommandTest:
 """
 
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.conf import settings
 from django.test import TestCase, override_settings
@@ -28,6 +28,7 @@ from evennia.objects.objects import DefaultCharacter, DefaultRoom
 from evennia.utils.ansi import strip_ansi
 from evennia.utils.test_resources import EvenniaCommandTest, EvenniaTest
 
+from evennia_links import room_lines
 from evennia_posing.commands import (
     CmdEmit,
     CmdHighlight,
@@ -44,6 +45,7 @@ from evennia_posing.highlighting import format_pose_time, highlight_names
 from evennia_posing.models import Place, PlaceSeat
 from evennia_posing.places import (
     PlaceError,
+    _deliver_table_talk,
     create_place,
     format_places,
     join_place,
@@ -444,6 +446,17 @@ class TestPosingRoomMixin(PosingTestCase):
         result = self.room1.get_display_characters(self.char1)
         self.assertIn("[OBS]", result)
 
+    def test_display_characters_shows_a_reading_marker_once(self):
+        plain = self.room1.get_display_characters(self.char1)
+        self.char2.pose_status = "afk"
+        with patch.object(type(self.char2), "reading_marker", "(reading at own pace)", create=True):
+            result = self.room1.get_display_characters(self.char1)
+            self.assertNotIn("reading", self.char2.get_display_name(self.char1))
+        self.assertTrue(result.endswith("Char2 |x[AFK]|n (reading at own pace)"), result)
+        self.assertEqual(result.count("reading"), 1)
+        self.char2.pose_status = "ic"
+        self.assertEqual(self.room1.get_display_characters(self.char1), plain)
+
     def test_display_characters_empty_when_alone(self):
         self.char2.location = None
         result = self.room1.get_display_characters(self.char1)
@@ -711,6 +724,49 @@ class PlacesTest(PosingCommandTestCase):
         self.assertIsNone(seen[0]["scene_id"])
         self.assertIsNone(seen[0]["scene_revision"])
         self.assertEqual(seen[0]["text"], 'Char says, "A quiet aside."')
+
+    def test_each_line_is_one_event_about_the_responsible_player(self):
+        self.make_place()
+        for character in (self.char1, self.char2):
+            join_place(character, self.room1, "Corner Table")
+        accepted = {
+            "character": self.char2,
+            "responsible": self.char1,
+            "place_name": "Corner Table",
+            "pose": False,
+            "show_murmur": False,
+            "accepted_name": "Char2",
+        }
+        endpoint = Mock(full=True, character=self.char1, session=self.session)
+        marks, options = [], []
+
+        def receive(character, text=None, **kwargs):
+            marks.append(room_lines.current())
+            options.append((text[1], kwargs))
+
+        with (
+            patch("evennia_posing.places._speaker_still_eligible", return_value=True),
+            patch("evennia_posing.places._endpoint_still_eligible", return_value=True),
+            patch("evennia_posing.places.Place.objects.filter"),
+            patch.object(DefaultCharacter, "msg", receive),
+        ):
+            for body in ("One.", "Two."):
+                _deliver_table_talk(
+                    {
+                        **accepted,
+                        "place_id": 1,
+                        "room": self.room1,
+                        "endpoints": [endpoint, endpoint],
+                    },
+                    body,
+                )
+        self.assertEqual([mark.about for mark in marks], [{self.char1.pk}] * 4)
+        self.assertIsNotNone(marks[0].event)
+        self.assertIs(marks[0].event, marks[1].event)
+        self.assertIsNot(marks[0].event, marks[2].event)
+        self.assertEqual(
+            options, [({"type": "say"}, {"from_obj": self.char2, "session": self.session})] * 4
+        )
 
     def test_listener_exception_diagnostic_does_not_include_private_text(self):
         self.make_place()

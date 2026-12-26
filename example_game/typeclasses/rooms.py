@@ -18,7 +18,9 @@ Contrib sandbox extensions (mixin-based, no hand-rolled hooks):
   (`hangout_type`) and per-room teleport access control (`allow_teleport`),
   read by `+hangouts`/`+where`/`@tel`.
 - `PosingRoomMixin` (evennia_posing) — pose-sorted character listing (used
-  by `+pot`/`+lastpose`) and name highlighting in room appearance.
+  by `+pot`/`+lastpose`) and name highlighting in room appearance. It also
+  shows "(reading at own pace)" for `+readmode`, so evennia_accessibility's
+  `ReadModeRoomMixin` isn't needed here.
 
 Game-owned attributes kept on this class directly (not provided by either
 mixin):

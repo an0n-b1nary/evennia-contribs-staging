@@ -11,6 +11,7 @@ either mixin's slice interfering with the other's.
 from evennia.objects.objects import DefaultCharacter
 from evennia.utils.create import create_object
 
+from evennia_links import room_lines
 from evennia_social.ignore import HIDDEN, POSTS, set_entry
 from evennia_social.tests.base import SocialTestCase
 
@@ -36,7 +37,9 @@ class TestCooperativeMsg(SocialTestCase):
 
         def fake_msg(self_, text=None, **kwargs):
             received.append(text)
+            self.kinds.append(room_lines.current().kind)
 
+        self.kinds = []
         DefaultCharacter.msg = fake_msg
         return received, lambda: setattr(DefaultCharacter, "msg", orig)
 
@@ -88,6 +91,25 @@ class TestCooperativeMsg(SocialTestCase):
         self.assertNotIn("---", text)
         self.assertNotIn("Char2", text)
         self.assertEqual(opts["type"], "system")
+
+    def test_placeholder_is_marked_as_the_kind_it_replaces(self):
+        """Read mode sees a pose or say, while clients and Posing see "system"."""
+        self.account.db.ignore_list = [self.account2.id]
+        received, restore = self._capture_delivered()
+        try:
+            for kind in ("pose", "say", "ooc"):
+                self.char1.msg(("Char2 waves.", {"type": kind}), from_obj=self.char2)
+                self.char1.receive_table_talk(
+                    ("Char2 waves.", {"type": kind}), source=self.char2, responsible=self.char2
+                )
+            self.char1.msg(("Char2 waves.", {"type": "pose"}), from_obj=self.char1)
+        finally:
+            restore()
+        # Table talk is only ever a pose or a say.
+        self.assertEqual(self.kinds, ["pose", "pose", "say", "say", "ooc", "", ""])
+        self.assertEqual([opts for _, opts in received[:4]], [{"type": "system"}] * 4)
+        self.assertNotIn("Char2", "".join(text for text, _ in received[:5]))
+        self.assertEqual(room_lines.current().kind, "")
 
     def test_whisper_from_ignored_sender_is_suppressed(self):
         """Whispers from ignored senders are dropped entirely, not replaced."""

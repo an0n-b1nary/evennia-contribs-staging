@@ -226,8 +226,11 @@ are configurable; Django checks reject invalid keys and bounds.
 
 `membership_changed` is post-commit and includes character_id, fight_id,
 status and actor_id. Companion emitters may pause from it. Mechanics carry
-`type=rp_combat` message metadata for future reading-mode delivery; current
-views are plain text with explicit labels and no color-dependent choices.
+`type=rp_combat` message metadata, and `evennia_links.room_lines` marks say whose
+action a line is and whom it concerns, so evennia-accessibility's `+readmode` can
+hold it for everyone else. `+combat` shows a participant's `reading_marker`, or
+their player's for an NPC. Views are plain text with explicit labels and no
+color-dependent choices.
 No web endpoints, rewards, PvP ownership, Party or Boss Check subsystem ships.
 The included guide pages are discovered automatically by optional evennia-guides.
 

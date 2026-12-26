@@ -384,6 +384,9 @@ Requires [evennia-accessibility](../../utils/evennia_accessibility). Falls
 back to the standard fixed-width table when not installed — this is a soft
 dependency, not a hard requirement.
 
+With its `+readmode`, the placeholder for an ignored player's pose or say waits in
+order like the line it replaces, though its message type is `system`.
+
 ## Guide pages
 
 The `guides/` directory holds player guide pages for
