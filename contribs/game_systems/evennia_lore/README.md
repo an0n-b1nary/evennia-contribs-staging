@@ -233,7 +233,7 @@ proportionally:
 | Any tag match | 1 |
 
 An entry with weight 0 is excluded. The lean multiplier doubles the weight for entries
-matching the character's `+investigate` lean.
+matching the character's `+investigate` lean. A theme or tag lean matches the whole name.
 
 Commands and the web lean form store the preference in the character's persistent
 Evennia Attributes, `character.db.lore_lean_type` and `character.db.lore_lean_value`.
@@ -272,7 +272,7 @@ LORE_SESSION_CONTEXT_PROVIDER = "evennia_lore.integrations.session_context.get_s
 | Key | Source | Without the partner |
 |---|---|---|
 | `room_id` | the session's room | (always available) |
-| `region_id` | `RegionMembership.primary_for(room)` from `LORE_REGIONS_APP_LABEL` | `None` |
+| `region_id` | the room's primary region from `LORE_REGIONS_APP_LABEL`, skipping archived regions | `None` |
 | `thread_ids` | the session's scene links (evennia-rptracker), then `ScenePlotLink` from `LORE_PLOTS_APP_LABEL` | empty set |
 
 Partners are found through the app registry, so nothing is imported from one that
@@ -373,6 +373,9 @@ urlpatterns += [path("api/v1/", include("evennia_lore.api.urls"))]
 ```
 
 Generates `/api/v1/lore/`, `/api/v1/lore/<id>/`, `/api/v1/lore-tags/`, `/api/v1/lore-tags/<id>/`.
+
+`?tag=<name>` matches a whole tag name in any case; `lore-tags/?name=` still searches part
+of a name.
 
 Privacy rules:
 - Staff (LORE_STAFF_LOCK) see all non-archived entries.
@@ -555,4 +558,4 @@ See [CHANGELOG.md](CHANGELOG.md).
 
 ## Story-thread links
 
-Use `+lore/plot <entry>=#N.M` with Plots 0.8.3 to link a published or editable draft entry to a visible story thread. The relationship remains scoped on plot backlinks and lore weighting. Migrate Lore to 0007. The whole-plot form remains available with older Plots.
+Use `+lore/plot <entry>=#N.M` with Plots 0.8.3 to link a published or editable draft entry to a visible story thread. The plot must be active and accept links from you. A plot you can't see reads as missing. The relationship remains scoped on plot backlinks and lore weighting. Migrate Lore to 0007. The whole-plot form remains available with older Plots.
