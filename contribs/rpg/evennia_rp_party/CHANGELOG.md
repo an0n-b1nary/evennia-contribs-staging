@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-25
+
+- Name the members, inviter, cohort or boss each Party and Boss Check line concerns, so
+  read mode shows it to them at once.
+
 ## [0.3.1] - 2026-12-16
 
 - Allow the optional Contest dependency through version 0.3; bound boss-check behavior is unchanged.

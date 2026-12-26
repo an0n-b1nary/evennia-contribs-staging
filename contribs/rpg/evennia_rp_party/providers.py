@@ -94,8 +94,9 @@ def transition(state, event):
             }
             data["support"][event.actor_id] = entry
     notices = synergy.transition(state, event)
-    notices.extend(boss.transition(state, event))
-    return partners.Transition(section, tuple(notices))
+    canceled, about = boss.transition(state, event)
+    notices.extend(canceled)
+    return partners.Transition(section, tuple(notices), tuple(about))
 
 
 def status(state, subject_id):

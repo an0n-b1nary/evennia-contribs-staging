@@ -8,11 +8,13 @@ from fractions import Fraction as F
 from unittest.mock import PropertyMock, patch
 
 from django.test import SimpleTestCase, override_settings
+from evennia.utils.create import create_object
 from evennia.utils.test_resources import EvenniaCommandTest
 
 from evennia_rp_combat import arithmetic, engine, partners
 from evennia_rp_combat import services as combat
 from evennia_rp_combat.data import Build, CombatError, Move
+from evennia_rp_combat.tests import emitted
 
 from . import providers, rules, services
 from .commands import CmdParty
@@ -517,6 +519,32 @@ class TestPartyCoordinator(EvenniaCommandTest):
         self.assertEqual(combat.state_for(self.char2), before)
         services.change(self.char1, "dissolve")
         self.assertEqual(services.change(self.char2, "agree"), "dissolved")
+
+    def test_lines_concern_the_members_they_ask_or_answer(self):
+        third = create_object(
+            "evennia.objects.objects.DefaultCharacter", key="Third", location=self.char1.location
+        )
+        combat.join(third, "one")
+        first, second = self.char1.pk, self.char2.pk
+
+        def about(actor, *args, **kwargs):
+            [(_, (by, concerned))] = emitted(self, lambda: services.change(actor, *args, **kwargs))
+            self.assertEqual(by, {actor.pk})
+            return concerned
+
+        services.change(self.char1, "create", "Team")
+        self.assertIn(second, about(self.char1, "invite", target=self.char2))
+        self.assertIn(first, about(self.char2, "decline"))
+        for member in (self.char2, third):
+            services.change(self.char1, "invite", target=member)
+            self.assertIn(first, about(member, "accept"))
+        members = {first, second, third.pk}
+        self.assertEqual(about(self.char1, "dissolve"), members)
+        self.assertEqual(about(self.char2, "decline_dissolve"), members)
+        self.assertEqual(about(self.char1, "dissolve"), members)
+        self.assertEqual(about(third, "agree"), members)
+        self.assertEqual(about(self.char2, "agree"), members)
+        self.assertIsNone(rules.party_id(combat.state_for(self.char1), first))
 
     def test_chat_never_writes_state_or_journal_even_during_pause(self):
         key = services.change(self.char1, "create", "Chat")

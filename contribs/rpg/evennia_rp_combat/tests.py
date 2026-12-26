@@ -15,6 +15,7 @@ from django.apps import apps
 from django.test import SimpleTestCase, override_settings
 from evennia.utils.test_resources import EvenniaCommandTest
 
+from evennia_links import room_lines
 from evennia_rp_rules.testing import RulesetTestMixin
 
 from . import arithmetic as math
@@ -40,6 +41,16 @@ def duel(*, boss=1, attacker=None, defender=None):
 def declare(state, *, ident=1, targets=(2,), move=None, roll=100, **kwargs):
     ex_id = engine.declaration(state, ident, targets, move or Move(), roll, **kwargs)
     return f"{ex_id}:1"
+
+
+def emitted(test, action):
+    """The (text, people) of every combat line *action* announces."""
+    with (
+        patch("evennia_rp_combat.services.emit") as emit,
+        test.captureOnCommitCallbacks(execute=True),
+    ):
+        action()
+    return [(call.args[2], call.kwargs.get("people")) for call in emit.call_args_list]
 
 
 class TestArithmetic(SimpleTestCase):
@@ -1993,6 +2004,97 @@ class TestCoordinator(EvenniaCommandTest):
             services.rollback(self.char1, sequence, "Restore presence for this test")
         self.assertIn((self.char2.pk, "active"), received)
 
+    def test_lines_say_whose_action_they_are_and_whom_they_concern(self):
+        self.character("Bystander", "two")
+        first, second = self.char1.pk, self.char2.pk
+        lines = emitted(self, lambda: services.declare(self.char1, [self.char2]))
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0][1], ({first}, {first, second}))
+        self.assertEqual(lines[1][1], ({first}, {second}))
+
+        token = f"{next(iter(services.state_for(self.char1)['exchanges']))}:1"
+        lines = emitted(self, lambda: services.react(self.char2, token, "resist"))
+        self.assertEqual(lines[0][1], ({second}, {first, second}))
+        # The outcome is the attacker's action, whoever's reaction completed it.
+        self.assertEqual(lines[-1][1], ({first}, {second}))
+
+    def test_requests_and_their_answers_concern_both_sides(self):
+        third = self.character("Third", "two")
+        everyone = {self.char1.pk, self.char2.pk, third.pk}
+        [(_, people)] = emitted(
+            self, lambda: services.storyteller(self.char1, "end", reason="Truce")
+        )
+        self.assertEqual(people, ({self.char1.pk}, everyone - {self.char1.pk}))
+        [(_, (by, about))] = emitted(self, lambda: services.control(self.char2, "accept"))
+        self.assertEqual(by, {self.char2.pk})
+        self.assertIn(self.char1.pk, about)
+
+    def test_absence_lines_concern_the_absent_character(self):
+        from .maintenance import maintain
+
+        fight = services.open_fight(self.char1.location)
+        ex_id = services.declare(self.char1, [self.char2])
+        third = self.character("Third", "two")
+        services.execute(
+            self.char1,
+            "test second target",
+            lambda state: (
+                state["exchanges"][ex_id]["targets"].append(str(third.pk)),
+                state["participants"][str(third.pk)]["incoming"].append(f"{ex_id}:1"),
+            ),
+        )
+        services.react(self.char2, f"{ex_id}:1", "resist")
+        self.char2.location = self.room2
+        [(text, (by, about))] = emitted(self, lambda: maintain(fight))
+        self.assertIn("is absent with an accepted reaction", text)
+        self.assertEqual((by, about), (set(), {self.char2.pk}))
+        self.char2.location = self.room1
+        [(text, (by, about))] = emitted(self, lambda: maintain(fight))
+        self.assertIn("is present again", text)
+        self.assertEqual((by, about), (set(), {self.char2.pk}))
+
+    def test_concerns_are_never_stored(self):
+        fight = services.open_fight(self.char1.location)
+        [(_, people)] = emitted(
+            self,
+            lambda: services.execute(
+                self.char1,
+                "test concern",
+                lambda state: services.notice(state, "News.", about=(self.char2.pk,)),
+            ),
+        )
+        self.assertEqual(people, ({self.char1.pk}, {self.char2.pk}))
+        services.control(self.char1, "posed")
+        fight.refresh_from_db()
+        self.assertNotIn("concerns", fight.state)
+        self.assertFalse(any("concerns" in entry.before for entry in fight.entries.all()))
+
+    def test_marks_leave_the_message_as_it_was(self):
+        room, marks = self.char1.location, []
+        with patch.object(
+            room, "msg_contents", side_effect=lambda *a, **k: marks.append(room_lines.current())
+        ) as send:
+            services.emit(room, None, "Fault.")
+            services.emit(room, self.char1, "Hit.", people=({1}, {2}))
+        self.assertEqual(
+            [(call.args[0], call.kwargs) for call in send.call_args_list],
+            [
+                (("{combat_text}", {"type": "rp_combat"}), {"mapping": {"combat_text": text}})
+                for text in ("[Combat] Fault.", "[Combat] Hit.")
+            ],
+        )
+        self.assertEqual(marks[0], room_lines.LineMarks())
+        self.assertEqual((marks[1].kind, marks[1].by, marks[1].about), ("combat", {1}, {2}))
+
+    def test_status_shows_a_reading_marker(self):
+        plain = services.render(self.char1)
+        typeclass = type(self.char1)
+        marker = property(lambda one: "(reading at own pace)" if one == self.char2 else "")
+        with patch.object(typeclass, "reading_marker", marker, create=True):
+            marked = services.render(self.char1)
+        self.assertEqual(marked.replace(" (reading at own pace)", ""), plain)
+        self.assertIn(f"\n{self.char2.key} (reading at own pace) [two]: ", marked)
+
     def test_unsupported_state_version_preserves_progress(self):
         from .maintenance import maintain
 
@@ -2003,7 +2105,8 @@ class TestCoordinator(EvenniaCommandTest):
         fight.save()
         with self.assertRaisesRegex(CombatError, "Unsupported combat state"):
             services.auto_act(self.char1)
-        maintain(fight)
+        [(_, people)] = emitted(self, lambda: maintain(fight))
+        self.assertIsNone(people)  # A system message, so never held.
         fight.refresh_from_db()
         self.assertEqual(fight.state, state)
         self.assertTrue(fight.unsupported_notice)
@@ -2096,6 +2199,26 @@ class TestNPCWithoutSheets(RulesetTestMixin, EvenniaCommandTest):
             services.auto_batch(self.char1, [npc])
         state = services.state_for(self.char1)
         self.assertEqual(len(state["participants"][str(self.char2.pk)]["incoming"]), 1)
+        # An attack on the NPC concerns its player, even as the fight closes.
+        [token] = state["participants"][str(self.char2.pk)]["incoming"]
+        services.control(self.char2, "cancel", argument=token)
+        lines = emitted(self, lambda: services.declare(self.char2, [npc]))
+        for _, (by, about) in lines:
+            self.assertEqual(by, {self.char2.pk})
+            self.assertLessEqual({npc.pk, self.char1.pk}, about)
+        [(_, (_, about))] = emitted(self, lambda: services.shelve(self.char2))
+        self.assertIn(self.char1.pk, about)
+        services.unshelve(self.char2, services.visible_shelved(self.char2)[0].pk)
+        services.join(self.char1, subject=npc, batch=True)
+        with (
+            patch.object(
+                type(self.char1),
+                "reading_marker",
+                property(lambda one: "(reading)" if one == self.char1 else ""),
+                create=True,
+            ),
+        ):
+            self.assertIn(") (reading) [practice]", services.render(self.char2))
         with override_settings(NPCS_FROZEN=True), self.assertRaisesRegex(CombatError, "paused"):
             services.auto_act(self.char1, subject=npc)
 

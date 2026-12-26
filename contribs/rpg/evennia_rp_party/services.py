@@ -33,6 +33,7 @@ def change(
 
     def apply(state):
         engine.participant(state, subject.pk)
+        about = ()  # Whom the closing notice concerns besides the actor.
         if operation == "create":
             result = rules.create(state, subject.pk, combat.plain(argument, 61))
         elif operation == "join":
@@ -45,12 +46,13 @@ def change(
             inviter = ObjectDB.objects.filter(pk=invitation["by"]).first()
             if inviter is not None:
                 combat.interaction(subject, inviter)
-            result = invitation["party"]
+            result, about = invitation["party"], (invitation["by"],)
             rules.join(state, subject.pk, result)
         elif operation == "decline":
-            if not rules.data(state)["invitations"].pop(str(subject.pk), None):
+            invitation = rules.data(state)["invitations"].pop(str(subject.pk), None)
+            if not invitation:
                 raise CombatError("No Party invitation is pending.")
-            result = "declined"
+            result, about = "declined", (invitation["by"],)
         elif operation == "leave":
             rules.leave(state, subject.pk)
             result = "unpartied"
@@ -79,9 +81,11 @@ def change(
             combat.notice(
                 state,
                 f"{target.key} may +party/accept; their fight entry and current membership are unchanged.",
+                about=(target.pk,),
             )
         elif operation in ("dissolve", "agree", "decline_dissolve"):
             key = argument or rules.party_id(state, subject.pk)
+            about = rules.roster(state, key)  # Dissolving empties it.
             result = rules.dissolve(
                 state,
                 subject.pk,
@@ -91,7 +95,7 @@ def change(
             )
         else:
             raise CombatError("Unknown Party operation. See help +party.")
-        combat.notice(state, f"Party {operation}: {combat.plain(result)}.")
+        combat.notice(state, f"Party {operation}: {combat.plain(result)}.", about=about)
         return result
 
     return combat.execute(

@@ -122,6 +122,7 @@ def issue(
             combat.notice(
                 state,
                 f"{kind} Check {ident} issued to {rules.party(state, check['party'])['name']} ({difficulty}); {len(check['cohort'])} targets{requirement}; failure {check['profile']['failure']} per target.",
+                about=check["cohort"],
             )
             hazards.update(dict.fromkeys(boss.hazards(state, check)))
         if kind == "special":
@@ -149,9 +150,11 @@ def cancel(actor, ident, *, subject=None, individual=False, reason="", operation
 
     def apply(state):
         boss.cancel(state, ident, subject.pk, individual=individual, reason=reason)
+        check = boss.get(state, ident)
         combat.notice(
             state,
             f"{combat.identity(subject)} {'withdrew individual participation in' if individual else 'canceled the Party instance of'} Check {ident}. {reason}",
+            about=boss.concerned(check),
         )
         return "withdrawn" if individual else "canceled"
 
@@ -259,6 +262,7 @@ def resolve(
         combat.notice(
             state,
             f"Check {ident}: {'passed' if result['passed'] else 'failed'}; {', '.join(facts)}. Acknowledgment: {acknowledgment or 'none needed'}.",
+            about=boss.concerned(check),
         )
         if result["damage"]:
             combat.notice(state, damage_line(state, ident, check["kind"], result["damage"]))
@@ -312,6 +316,7 @@ def roll(actor, ident, approach, *, subject=None, roller=None, operation_id=None
         combat.notice(
             state,
             f"{combat.identity(subject)} Contest Check {ident} response: {'pass' if result['success'] else 'fail'} via {result['approach']}. Ratings and dice remain private.",
+            about=(check["boss"],),
         )
         return result
 
@@ -343,6 +348,7 @@ def allow(actor, ident, member, approach, *, subject=None, operation_id=None):
         combat.notice(
             state,
             f"Contest Check {ident}: {combat.identity(member)} may use {next(iter(value))}, approved before rolling.",
+            about=(member.pk,),
         )
         return next(iter(value))
 

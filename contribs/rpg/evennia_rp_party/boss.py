@@ -260,8 +260,14 @@ def cancel(state, ident, actor, *, individual=False, reason=""):
     check["canceled_by"], check["reason"] = actor, reason
 
 
+def concerned(check):
+    """Ids of everyone a Check involves."""
+    return [*check["cohort"], check["boss"]]
+
+
 def reconcile(state):
-    notices = []
+    """Cancel Checks whose boss is gone. Returns notices and the ids they concern."""
+    notices, about = [], []
     for check in rules.data(state)["checks"].values():
         if check["status"] != "pending":
             continue
@@ -282,7 +288,8 @@ def reconcile(state):
             notices.append(
                 f"Boss Check {check['id']} canceled without consequences: {check['reason']}."
             )
-    return notices
+            about.extend(concerned(check))
+    return notices, about
 
 
 def transition(state, event):
@@ -397,6 +404,7 @@ def boundary(state, check):
 def fingerprint(state, ident, verdict):
     candidate = deepcopy(state)
     candidate.pop("notices", None)
+    candidate.pop("concerns", None)
     for row in candidate["participants"].values():
         row.pop("last_activity", None)
     payload = [candidate, str(ident), verdict]

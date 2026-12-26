@@ -169,7 +169,7 @@ class TestStateUpgrade(SimpleTestCase):
             snapshot=lambda state, declaration: partners.PacketModifiers(),
             upgrade=lambda section: section,
             transition=lambda detached, event: partners.Transition(
-                {"schema": 1, "data": {"balance": 20}}, ("Public resource change.",)
+                {"schema": 1, "data": {"balance": 20}}, ("Public resource change.",), ("2",)
             ),
         )
         original = deepcopy(state["participants"])
@@ -178,9 +178,13 @@ class TestStateUpgrade(SimpleTestCase):
         self.assertEqual(state["participants"], original)
         self.assertEqual(state["partners"]["demo"]["data"]["balance"], 20)
         self.assertEqual(state["notices"], ["Public resource change."])
+        self.assertEqual(state["concerns"], ["2"])
         for notices in (["not a tuple"], ("x" * 401,), ("two\nlines",), (123,)):
             with self.assertRaises(CombatError):
                 partners.Transition({"schema": 1, "data": {}}, notices)
+        for about in (["2"], (2,), ("two",)):
+            with self.assertRaises(CombatError):
+                partners.Transition({"schema": 1, "data": {}}, (), about)
 
     def test_explicit_reservation_precedes_snapshot_and_provider_inputs_are_detached(self):
         state = duel()

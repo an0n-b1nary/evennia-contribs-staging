@@ -19,6 +19,7 @@ import json
 import random
 import time
 import uuid
+from contextlib import nullcontext
 from copy import deepcopy
 
 from django.apps import apps
@@ -28,7 +29,7 @@ from django.utils import timezone
 from evennia.objects.models import ObjectDB
 from evennia.utils.create import create_script
 
-from evennia_links import runtime
+from evennia_links import room_lines, runtime
 
 from . import conf, engine, partners, policies, tactics
 from .data import TIERS, ActionView, Build, CombatError, Move
@@ -49,9 +50,15 @@ def clone(value):
     return json.loads(json.dumps(value))
 
 
-def notice(state, text):
-    """Append to this operation's public summary. Never persisted in state."""
+def notice(state, text, *, about=()):
+    """Append to this operation's public summary. Never persisted in state.
+
+    *about* names participants (ids) the text concerns whose own row, exchange
+    or invitation this operation doesn't change; ``commit`` finds the others.
+    """
     state.setdefault("notices", []).append(plain(text, 400))
+    if about:
+        state.setdefault("concerns", []).extend(str(ident) for ident in about)
 
 
 def staff(actor):
@@ -306,12 +313,22 @@ def requested(requests, targets=()):
     return f"; {', '.join(words)}"
 
 
-def emit(room, actor, text):
-    """Mechanics are SYSTEM entries only, never posing or tracker activity."""
+def emit(room, actor, text, *, people=None):
+    """Mechanics are SYSTEM entries only, never posing or tracker activity.
+
+    *people* is ``(by, about)``: whose action the line is and whom it concerns.
+    A line without it is a system message, which read mode never holds.
+    """
     if room is None:
         return
     text = "[Combat] " + text
-    room.msg_contents(("{combat_text}", {"type": "rp_combat"}), mapping={"combat_text": text})
+    marks = nullcontext()
+    if people is not None:
+        by, about = people
+        marks = room_lines.marked(kind="combat", by=by, about=about)
+    # No from_obj: an NPC relays a line to its player only without one.
+    with marks:
+        room.msg_contents(("{combat_text}", {"type": "rp_combat"}), mapping={"combat_text": text})
     if apps.is_installed("evennia_scenes"):
         Scene = apps.get_model("evennia_scenes", "Scene")
         scene = Scene.objects.filter(
@@ -398,6 +415,48 @@ def next_sequence(fight):
     return (fight.entries.aggregate(top=Max("sequence"))["top"] or 0) + 1
 
 
+def affected(before, state):
+    """Ids of participants an operation touched: rows, invitations and exchanges."""
+
+    def rows(source):
+        return {
+            key: {name: value for name, value in row.items() if name != "last_activity"}
+            for key, row in source["participants"].items()
+        }
+
+    def changed(old, new):
+        return {key for key in old.keys() | new.keys() if old.get(key) != new.get(key)}
+
+    ids = changed(rows(before), rows(state))
+    ids |= changed(before.get("invitations", {}), state.get("invitations", {}))
+    for key in changed(before["exchanges"], state["exchanges"]):
+        for source in (before, state):
+            exchange = source["exchanges"].get(key)
+            if exchange:
+                ids |= {exchange["actor"], *exchange["targets"]}
+    return ids
+
+
+def line_people(before, state, by, about):
+    """The ``emit`` people for these ids, adding the player behind each NPC.
+
+    Controllers are only *about*: following a player doesn't follow their NPCs.
+    """
+    by, about = {str(ident) for ident in by}, {str(ident) for ident in about}
+    npcs = {}
+    for ident in by | about:
+        row = state["participants"].get(ident) or before["participants"].get(ident)
+        if row and row["npc"]:
+            npcs[ident] = row
+    for subject in ObjectDB.objects.filter(pk__in=npcs):
+        controller = owner(subject)
+        # A closing fight is no longer the open one owner() looks in.
+        about.add(
+            str(controller.pk) if controller else npcs[str(subject.pk)].get("batch_controller")
+        )
+    return frozenset(map(int, by)), frozenset(int(ident) for ident in about if ident)
+
+
 def commit(
     fight,
     before,
@@ -411,12 +470,13 @@ def commit(
     sequence,
     announce_exchanges=True,
     release=(),
+    subject=None,
 ):
     """Save state and append one journal entry; caller holds the row lock."""
     from .models import FightEntry
 
     partners.emit(state, partners.Event("state_changed", str(getattr(actor, "pk", "")), "", 0))
-    notes = state.pop("notices", [])
+    notes, concerns = state.pop("notices", []), state.pop("concerns", [])
     if notes:
         summary = f"{summary} {' '.join(plain(note, 400) for note in notes)}"
     FightEntry.objects.create(
@@ -436,17 +496,30 @@ def commit(
     synchronize_locks(fight, state, release=release)
     notify_membership(fight, before, state, getattr(actor, "pk", None))
     room = fight.room
-    transaction.on_commit(lambda: emit(room, actor, summary))
+    actors = {one.pk for one in (actor, subject) if one is not None}
+    # Compared as JSON, as `before` is.
+    about = affected(before, clone(state)) | set(concerns)
+    concerned = line_people(before, state, actors, about)
+    transaction.on_commit(lambda: emit(room, actor, summary, people=concerned))
     if announce_exchanges:
         for key, exchange in state["exchanges"].items():
             prior = before["exchanges"].get(key)
+            lines = []
             if prior is None or prior["hit"] != exchange["hit"]:
-                text = render_declaration(state, exchange)
-                transaction.on_commit(lambda text=text: emit(room, actor, text))
+                lines.append(render_declaration(state, exchange))
             old_count = len((prior or {}).get("outcomes", []))
             if len(exchange["outcomes"]) > old_count:
-                text = render_outcomes(state, exchange, old_count)
-                transaction.on_commit(lambda text=text: emit(room, actor, text))
+                lines.append(render_outcomes(state, exchange, old_count))
+            if lines:
+                # Spread support also reaches allies who weren't targets.
+                reached = [outcome["target"] for outcome in exchange["outcomes"][old_count:]]
+                involved = line_people(
+                    before, state, [exchange["actor"]], [*exchange["targets"], *reached]
+                )
+            for text in lines:
+                transaction.on_commit(
+                    lambda text=text, involved=involved: emit(room, actor, text, people=involved)
+                )
     return summary
 
 
@@ -520,6 +593,7 @@ def execute(
             result=result,
             summary=summary,
             sequence=sequence,
+            subject=subject,
         )
         return result
 
@@ -1317,13 +1391,17 @@ def control(
             if operation == "accept":
                 apply_request(state, row, request, fight_pk=fight_pk)
                 notice(
-                    state, f"{row['name']} accepted request {request['id']}: {describe(request)}."
+                    state,
+                    f"{row['name']} accepted request {request['id']}: {describe(request)}.",
+                    about=(request["by"],),
                 )
             else:
                 if request["kind"] == "end":
                     withdraw_end_proposal(state)
                 notice(
-                    state, f"{row['name']} declined request {request['id']}: {describe(request)}."
+                    state,
+                    f"{row['name']} declined request {request['id']}: {describe(request)}.",
+                    about=(request["by"],),
                 )
         else:
             raise CombatError("Unknown combat control.")
@@ -1770,6 +1848,19 @@ def result(actor, exchange_id):
     return render_outcomes(state, exchange)
 
 
+def reading_markers(state):
+    """Each participant's ``reading_marker``, or their NPC's player's, after a space."""
+    rows = state["participants"]
+    markers = {}
+    for subject in ObjectDB.objects.filter(pk__in=rows):
+        key = str(subject.pk)
+        player = owner(subject) if rows[key]["npc"] else subject
+        marker = getattr(player, "reading_marker", "")
+        if marker:
+            markers[key] = f" {marker}"
+    return markers
+
+
 def render(actor, *, subject=None):
     state = state_for(actor)
     lines = [
@@ -1778,9 +1869,10 @@ def render(actor, *, subject=None):
     ]
     if state["paused"] and not state["ended"]:
         lines.append(paused_hint(state))
+    markers = reading_markers(state)
     for row in state["participants"].values():
         lines.append(
-            f"{row['name']} [{row['side']}]: {row['hp']}/{row['max_hp']} Vitality; "
+            f"{row['name']}{markers.get(row['id'], '')} [{row['side']}]: {row['hp']}/{row['max_hp']} Vitality; "
             f"turns {row['turns']}/{row['turn_limit']}, allowance {row['actions_left']}; {row['status']}; "
             f"{'acted' if row['clock'] else 'has not acted'}; incoming {len(row['incoming'])}."
         )
