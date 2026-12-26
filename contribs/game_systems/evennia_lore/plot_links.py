@@ -31,6 +31,37 @@ def story_model():
         return None
 
 
+def plot_model():
+    try:
+        return apps.get_model(_plot_app(), "PlotThread")
+    except LookupError:
+        return None
+
+
+def visible_plot(number, character):
+    """The plot with this number if *character* may view it. Missing and hidden both give None."""
+    Plots = plot_model()
+    if Plots is None:
+        return None
+    try:
+        plot = Plots.objects.filter(plot_number=int(number)).first()
+    except ValueError:  # "²".isdigit() is True, and int() caps the digit count
+        return None
+    return plot if plot is not None and plot.can_view(character) else None
+
+
+def visible_story(plot, number, character):
+    """The plot's thread with this number if *character* may view it, else None."""
+    Stories, check = story_model(), _capability("can_view_scope")
+    if Stories is None or check is None:
+        return None
+    try:
+        scope = Stories.objects.filter(plot=plot, number=int(number)).first()
+    except ValueError:
+        return None
+    return scope if scope is not None and check(plot, scope, character) else None
+
+
 def writable_story_model():
     return story_model() if _capability("create_lore_link") else None
 
@@ -91,9 +122,8 @@ def visible_story_links(rows, character):
 
 
 def visible_parents(entry, character):
-    try:
-        Plots = apps.get_model(_plot_app(), "PlotThread")
-    except LookupError:
+    Plots = plot_model()
+    if Plots is None:
         return []
     parents = {
         plot.pk: plot

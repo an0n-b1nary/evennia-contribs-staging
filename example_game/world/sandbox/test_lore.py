@@ -81,6 +81,28 @@ class LoreLayerSeams(EvenniaCommandTest):
         self.assertIn(entry.sealed_notes, staff)
         self.assertFalse(entry.acquisitions.exists())
 
+    def test_refused_plot_link_leaves_no_trace(self):
+        from evennia_lore.commands import CmdLore
+        from evennia_plots.models import PlotActivity, PlotThread
+
+        entry = LoreEntry.create_entry(title="The Bell", author=self.char2)
+        private = PlotThread.create_thread("The Veiled Lamp", self.char1, privacy="private")
+        concluded = PlotThread.create_thread("Long Over", self.char1)
+        for plot in (private, concluded):
+            plot.activate()
+        concluded.conclude(concluded_by=self.char1)
+        activity = PlotActivity.objects.count()
+        for number, reply in (
+            (private.plot_number, "No plot #{} found."),
+            (concluded.plot_number, "You don't have permission to link content to #{}."),
+        ):
+            with self.subTest(number=number):
+                args = f"/plot #{entry.entry_number}=#{number}"
+                output = self.call(CmdLore(), args, caller=self.char2)
+                self.assertEqual(output, reply.format(number))
+        self.assertFalse(PlotLoreLink.objects.filter(entry=entry).exists())
+        self.assertEqual(PlotActivity.objects.count(), activity)
+
     def test_api_filter_preserves_private_declines(self):
         from rest_framework.test import APIRequestFactory, force_authenticate
 
@@ -174,25 +196,41 @@ class SeededLoreSeams(SeededSandboxMixin, EvenniaCommandTest):
         self.assertIn(f"#{legend.entry_number}", notice.message)
         self.assertTrue(Job.objects.filter(title__contains="Sealed lore").exists())
 
-    def test_detail_page_separates_the_layers_and_keeps_the_seal(self):
+    def _anonymous_detail_html(self, entry):
         from django.urls import resolve, reverse
 
         from evennia_lore.views import LoreDetailView
 
-        legend = self._seeded("exile")
-        path_ = reverse("lore-detail", kwargs={"pk": legend.pk})
+        path_ = reverse("lore-detail", kwargs={"pk": entry.pk})
         request = RequestFactory().get(path_, HTTP_ACCEPT="text/html")
         request.user = AnonymousUser()
         request.resolver_match = resolve(path_)
         request.session = import_module(settings.SESSION_ENGINE).SessionStore()
-        response = LoreDetailView.as_view()(request, pk=legend.pk)
+        response = LoreDetailView.as_view()(request, pk=entry.pk)
         response.render()
-        html = response.content.decode()
+        return response.content.decode()
+
+    def test_detail_page_separates_the_layers_and_keeps_the_seal(self):
+        legend = self._seeded("exile")
+        html = self._anonymous_detail_html(legend)
         self.assertIn("In character", html)
         self.assertIn("Out of character", html)
         self.assertIn("Legend", html)
         self.assertIn("sealed until the story settles this", html)
         self.assertNotIn(legend.sealed_notes, html)
+
+    def test_detail_page_leaves_out_a_private_plot(self):
+        from django.urls import reverse
+
+        from evennia_plots.models import PlotThread
+
+        legend = self._seeded("exile")
+        private = PlotThread.create_thread("The Veiled Lamp", self.char1, privacy="private")
+        PlotLoreLink.objects.create(entry=legend, thread_id=private.pk)
+        html = self._anonymous_detail_html(legend)
+        self.assertIn(content.PLOT_THREAD["name"], html)
+        self.assertNotIn(private.name, html)
+        self.assertNotIn(reverse("evennia_plots:plot-detail", kwargs={"pk": private.pk}), html)
 
     def test_hints_and_discovery_skip_the_archived_undercity(self):
         from types import SimpleNamespace

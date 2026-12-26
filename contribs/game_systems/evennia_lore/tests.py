@@ -47,6 +47,7 @@ from evennia_lore.models import (
     LoreTag,
     LoreVersion,
     PlotLoreLink,
+    StoryLoreLink,
 )
 from evennia_lore.selection import _build_pool, _lean_matches, select_passive_lore
 from evennia_lore.views import (
@@ -752,6 +753,196 @@ class TestCmdInvestigate(EvenniaCommandTest):
         self.assertEqual(self.char1.db.lore_lean_value, entry.entry_number)
 
 
+@unittest.skipUnless(apps.is_installed("evennia_plots"), "requires evennia_plots")
+class TestInvestigatePlot(EvenniaCommandTest):
+    """A plot lean can only name a plot the character may view."""
+
+    def _plot(self, name, creator, **kwargs):
+        plot = apps.get_model("evennia_plots", "PlotThread").create_thread(name, creator, **kwargs)
+        plot.activate()
+        return plot
+
+    def _lean(self):
+        return self.char2.db.lore_lean_type, self.char2.db.lore_lean_value
+
+    def test_a_hidden_plot_reads_as_missing_and_keeps_the_lean(self):
+        self.char2.db.lore_lean_type = "tag"
+        self.char2.db.lore_lean_value = "Magic"
+        hidden = self._plot("The Veiled Lamp", self.char1, privacy="private").plot_number
+        for number in (hidden, hidden + 50):
+            with self.subTest(number=number):
+                output = self.call(CmdInvestigate(), f"/plot #{number}", caller=self.char2)
+                self.assertEqual(output, f"No plot #{number} found.")
+                self.assertEqual(self._lean(), ("tag", "Magic"))
+
+    def test_any_viewable_plot_can_be_a_lean(self):
+        concluded = self._plot("Concluded", self.char1)
+        type(concluded).objects.filter(pk=concluded.pk).update(status="concluded")
+        for plot in (
+            concluded,
+            self._plot("By invitation", self.char1, privacy="invite_only"),
+            self._plot("My own", self.char2, privacy="private"),
+        ):
+            with self.subTest(plot=plot.name):
+                output = self.call(
+                    CmdInvestigate(), f"/plot #{plot.plot_number}", caller=self.char2
+                )
+                self.assertIn(f"#{plot.plot_number} {plot.name}", output)
+                self.assertEqual(self._lean(), ("plot", plot.plot_number))
+
+
+@unittest.skipUnless(apps.is_installed("evennia_plots"), "requires evennia_plots")
+class TestLorePlotLinks(EvenniaCommandTest):
+    """``+lore/plot`` says why it refuses, hides private plots and writes nothing."""
+
+    def setUp(self):
+        super().setUp()
+        # Offset plot numbers from pks so a pk/number mix-up can't pass.
+        apps.get_model("evennia_plots", "PlotThread").objects.create(plot_number=40, name="Offset")
+        self.entry = _make_entry("The Bell", author=self.char2)
+
+    def _plot(self, name, privacy="public"):
+        PlotThread = apps.get_model("evennia_plots", "PlotThread")
+        plot = PlotThread.create_thread(name, self.char1, privacy=privacy)
+        plot.activate()
+        return plot
+
+    def _set(self, row, **values):
+        type(row).objects.filter(pk=row.pk).update(**values)
+
+    def _link(self, ref, entry=None):
+        number = (entry or self.entry).entry_number
+        return self.call(CmdLore(), f"/plot #{number}=#{ref}", caller=self.char2)
+
+    def _snapshot(self):
+        plots = apps.get_app_config("evennia_plots")
+        return (
+            PlotLoreLink.objects.count(),
+            StoryLoreLink.objects.count(),
+            plots.get_model("PlotActivity").objects.count(),
+            plots.get_model("PlotNoticeReceipt").objects.count(),
+            dict(plots.get_model("PlotThread").objects.values_list("pk", "last_activity_at")),
+        )
+
+    def _assert_refused(self, ref, reply):
+        """Refused twice with *reply*, leaving no trace either time."""
+        before = self._snapshot()
+        for _ in range(2):
+            self.assertEqual(self._link(ref), reply)
+        self.assertEqual(self._snapshot(), before)
+
+    def test_public_plot_links_and_others_say_why_not(self):
+        public = self._plot("Open Tide")
+        invite = self._plot("By Invitation", "invite_only")
+        concluded = self._plot("Long Over")
+        self._set(concluded, status="concluded")
+        private = self._plot("The Veiled Lamp", "private")
+        for plot in (invite, concluded):
+            with self.subTest(plot=plot.name):
+                n = plot.plot_number
+                self._assert_refused(n, f"You don't have permission to link content to #{n}.")
+        for n in (private.plot_number, 999):
+            with self.subTest(number=n):
+                self._assert_refused(n, f"No plot #{n} found.")
+        invite.invited_characters.add(self.char2)
+        for plot in (public, invite):
+            self.assertIn("Linked entry", self._link(plot.plot_number))
+        self.assertCountEqual(
+            PlotLoreLink.objects.values_list("thread_id", flat=True), [public.pk, invite.pk]
+        )
+
+    def test_thread_refusals_name_the_thread_only_when_the_plot_is_visible(self):
+        from evennia_plots.threads import add_thread
+
+        public, concluded = self._plot("Open Tide"), self._plot("Long Over")
+        private = self._plot("The Veiled Lamp", "private")
+        opened = add_thread(public, self.char1, "Who rang it?")
+        requested = add_thread(public, self.char1, "Who paid?")
+        self._set(requested, status="requested")
+        ended = add_thread(concluded, self.char1, "Who left?")
+        self._set(concluded, status="concluded")
+        hidden = add_thread(private, self.char1, "Who hid?")
+        n = public.plot_number
+        # int() refuses more than 4,300 digits.
+        for ref in (requested.ref[1:], f"{n}.99", f"{n}.{'9' * 4301}"):
+            with self.subTest(ref=ref[:12]):
+                self._assert_refused(ref, f"No thread #{ref} found.")
+        self._assert_refused(hidden.ref[1:], f"No plot #{private.plot_number} found.")
+        self._assert_refused(
+            ended.ref[1:], f"You don't have permission to link content to {ended.ref}."
+        )
+        self.assertIn("Linked entry", self._link(opened.ref[1:]))
+        self.assertEqual(StoryLoreLink.objects.get().story_thread_id, opened.pk)
+
+    def test_a_change_before_the_write_is_refused_with_the_current_reason(self):
+        from evennia_lore import plot_links
+
+        write = plot_links.create_link
+        for case, on_plot, values, reply in (
+            ("private", True, {"privacy": "private"}, "No plot #{plot} found."),
+            (
+                "concluded",
+                True,
+                {"status": "concluded"},
+                "You don't have permission to link content to #{plot}.",
+            ),
+            ("archived entry", False, {"is_archived": True}, "No lore entry #{entry} found."),
+            (
+                "new author",
+                False,
+                {"author": self.char1},
+                "Only the entry author (or staff) can link plots.",
+            ),
+        ):
+            with self.subTest(case=case):
+                plot = self._plot(f"Plot for {case}")
+                entry = _make_entry(f"Entry for {case}", author=self.char2)
+
+                def change_then_write(*args, row=plot if on_plot else entry, values=values):
+                    self._set(row, **values)
+                    return write(*args)
+
+                with patch.object(plot_links, "create_link", change_then_write):
+                    output = self._link(plot.plot_number, entry)
+                self.assertEqual(
+                    output, reply.format(plot=plot.plot_number, entry=entry.entry_number)
+                )
+                self.assertFalse(PlotLoreLink.objects.exists())
+
+    def test_an_existing_link_survives_a_later_refusal(self):
+        plot = self._plot("Open Tide")
+        n = plot.plot_number
+        self.assertIn("Linked entry", self._link(n))
+        self.assertIn("already linked", self._link(n))
+        self._set(plot, privacy="private")
+        self._assert_refused(n, f"No plot #{n} found.")
+        self._set(plot, privacy="public", status="concluded")
+        self._assert_refused(n, f"You don't have permission to link content to #{n}.")
+        self.assertEqual(PlotLoreLink.objects.get().thread_id, plot.pk)
+
+
+@override_settings(LORE_PLOTS_APP_LABEL="not_an_installed_app")
+class TestPlotCommandsWithoutPlots(EvenniaCommandTest):
+    def test_a_plot_lean_reads_as_missing_and_keeps_the_lean(self):
+        self.char2.db.lore_lean_type = "tag"
+        self.char2.db.lore_lean_value = "Magic"
+        output = self.call(CmdInvestigate(), "/plot #3", caller=self.char2)
+        self.assertEqual(output, "No plot #3 found.")
+        self.assertEqual(self.char2.db.lore_lean_type, "tag")
+        self.assertEqual(self.char2.db.lore_lean_value, "Magic")
+
+    def test_linking_names_the_missing_partner(self):
+        entry = _make_entry("The Bell", author=self.char2)
+        for ref in ("#3", "#3.1"):
+            with self.subTest(ref=ref):
+                output = self.call(
+                    CmdLore(), f"/plot #{entry.entry_number}={ref}", caller=self.char2
+                )
+                self.assertEqual(output, "Plot linking requires an installed Plots partner.")
+        self.assertFalse(PlotLoreLink.objects.exists())
+        self.assertFalse(StoryLoreLink.objects.exists())
+
+
 class TestCmdHint(EvenniaCommandTest):
     def _entry(self, title, *tags):
         entry = _make_entry(title, author=self.char1, privacy=LoreEntry.Privacy.RESTRICTED)
@@ -1055,6 +1246,28 @@ class TestLoreDetailRenders(LoreWebRenderTestCase):
         self.assertIn(f'action="/lore/{submitted.pk}/approve/"', html)
         self.assertIn(f'action="/lore/{submitted.pk}/reject/"', html)
         self.assertIn('aria-label="Staff actions"', html)
+
+    @unittest.skipUnless(apps.is_installed("evennia_plots"), "requires evennia_plots")
+    def test_private_plots_show_only_to_owners_and_staff(self):
+        PlotThread = apps.get_model("evennia_plots", "PlotThread")
+        for name, owner, privacy in (
+            ("Open Tide", self.char1, "public"),
+            ("The Veiled Lamp", self.char1, "private"),
+            ("The Hidden Bell", self.char2, "private"),
+        ):
+            plot = PlotThread.create_thread(name, owner, privacy=privacy)
+            PlotLoreLink.objects.create(thread_id=plot.pk, entry=self.entry)
+        self.account.characters.add(self.char1)
+        self.account2.characters.add(self.char2)
+        for viewer, user, shown in (
+            ("anonymous", None, {"Open Tide"}),
+            ("owner", self.account2, {"Open Tide", "The Hidden Bell"}),
+            ("staff", self.account, {"Open Tide", "The Hidden Bell", "The Veiled Lamp"}),
+        ):
+            with self.subTest(viewer=viewer):
+                html = self._render(LoreDetailView, user=user, pk=self.entry.pk)
+                names = PlotThread.objects.values_list("name", flat=True)
+                self.assertEqual({name for name in names if name in html}, shown)
 
     # -- partner links ------------------------------------------------------
     #

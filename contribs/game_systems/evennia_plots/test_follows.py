@@ -532,18 +532,6 @@ class PlotFollowTests(EvenniaTest):
                     f"{board.name}/{post.post_number}",
                     f"{board.name}/999999",
                 ),
-                (
-                    lore_cmd._do_link_plot,
-                    f"#{entry.entry_number}",
-                    f"#{private.plot_number}",
-                    "#999999",
-                ),
-                (
-                    lore_cmd._do_link_plot,
-                    f"#{entry.entry_number}",
-                    f"#{private.plot_number}.1",
-                    "#999999.1",
-                ),
             )
             for command, arg, denied, missing in cases:
                 with self.subTest(command=command.__name__, denied=denied):
@@ -552,6 +540,11 @@ class PlotFollowTests(EvenniaTest):
                     self.assertIn("No accessible", refusal)
                     command(arg, missing)
                     self.assertEqual(message.call_args.args[0], refusal)
+            for number in (private.plot_number, 999999):
+                for ref in (f"#{number}", f"#{number}.1"):
+                    with self.subTest(command="_do_link_plot", ref=ref):
+                        lore_cmd._do_link_plot(f"#{entry.entry_number}", ref)
+                        self.assertEqual(message.call_args.args[0], f"No plot #{number} found.")
         self.assertEqual([model.objects.count() for model in models], before)
 
     def test_staff_audit_resolves_only_entries_in_the_requested_slice(self):

@@ -135,6 +135,24 @@ def _can_edit_entry(entry, caller):
     return entry.author_id and caller.id == entry.author_id
 
 
+def _plot_target(plot_part, story_part, caller):
+    """(plot, thread or None, None) if *caller* may link there, else (None, None, reply)."""
+    from evennia_lore.plot_links import visible_plot, visible_story
+
+    plot = visible_plot(plot_part, caller)
+    if plot is None:
+        return None, None, f"No plot #{plot_part} found."
+    scope, ref = None, f"#{plot.plot_number}"
+    if story_part:
+        scope = visible_story(plot, story_part, caller)
+        if scope is None:
+            return None, None, f"No thread {ref}.{story_part} found."
+        ref = scope.ref
+    if not plot.can_link(caller):
+        return None, None, f"You don't have permission to link content to {ref}."
+    return plot, scope, None
+
+
 def _badges(entry, show_decline=False):
     """Kind and affirmation badges, e.g. " |c[Legend]|n |g[Affirmed by staff]|n"."""
     text = f" |c[{entry.kind_label}]|n"
@@ -988,39 +1006,40 @@ class CmdLore(StrictSwitchMixin, EditingMixin, MuxCommand):
         if not _can_edit_entry(entry, caller):
             caller.msg("Only the entry author (or staff) can link plots.")
             return
-        from evennia_lore.plot_links import ScopedLinkUnavailable, create_link, writable_story_model
+        from evennia_lore.plot_links import (
+            ScopedLinkUnavailable,
+            create_link,
+            plot_model,
+            writable_story_model,
+        )
 
         plot_part, dot, story_part = plot_arg.removeprefix("#").partition(".")
         if not plot_part.isdecimal() or (dot and not story_part.isdecimal()):
             caller.msg("Use a plot or thread reference such as #5 or #5.2.")
             return
-        try:
-            plots = _get_model("LORE_PLOTS_APP_LABEL", "PlotThread", "evennia_plots")
-        except LookupError:
+        if plot_model() is None:
             caller.msg("Plot linking requires an installed Plots partner.")
             return
-        stories = writable_story_model() if dot else None
-        if dot and stories is None:
+        if dot and writable_story_model() is None:
             caller.msg("Story thread linking is unavailable.")
             return
-        try:
-            plot = plots.objects.get(plot_number=int(plot_part))
-        except (ObjectDoesNotExist, ValueError):
-            caller.msg("No accessible plot or thread found.")
+        plot, scope, err = _plot_target(plot_part, story_part, caller)
+        if err:
+            caller.msg(err)
             return
-        scope = None
-        if stories is not None:
-            scope = stories.objects.filter(plot=plot, number=int(story_part)).first()
-            if scope is None:
-                caller.msg("No accessible plot or thread found.")
-                return
         try:
             _, created = create_link(entry, plot, caller, scope)
         except ScopedLinkUnavailable as exc:
             caller.msg(str(exc))
             return
         except (ObjectDoesNotExist, PermissionDenied):
-            caller.msg("No accessible plot or thread found.")
+            # Something changed after the checks above. Answer from what is true now.
+            err = _plot_target(plot_part, story_part, caller)[2]
+            if not err:
+                current, err = _resolve_entry(f"#{entry.entry_number}", caller)
+                if not err and not _can_edit_entry(current, caller):
+                    err = "Only the entry author (or staff) can link plots."
+            caller.msg(err or "Nothing was linked. Try again.")
             return
         ref = scope.ref if scope else f"#{plot.plot_number}"
         if created:
@@ -1266,10 +1285,10 @@ class CmdInvestigate(StrictSwitchMixin, MuxCommand):
             if not val.isdigit():
                 caller.msg("Plot lean requires a numeric ID (e.g. +investigate/plot #3).")
                 return
-            try:
-                PlotThread = _get_model("LORE_PLOTS_APP_LABEL", "PlotThread", "evennia_plots")
-                thread = PlotThread.objects.get(plot_number=int(val))
-            except Exception:
+            from evennia_lore.plot_links import visible_plot
+
+            thread = visible_plot(val, caller)
+            if thread is None:
                 caller.msg(f"No plot #{val} found.")
                 return
             caller.db.lore_lean_type = lean_type
