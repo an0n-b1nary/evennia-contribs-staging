@@ -4,6 +4,17 @@ All notable changes to `evennia_accessibility` are documented here.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-25
+
+- **Added:** `+readmode`, `+next` and `+catchup`, for reading a busy room at your own
+  pace. Poses, says, movement, crafted effects, and combat and contest lines wait in a
+  queue; anything aimed at the reader, naming them or by someone they follow is live, and
+  so is every kind of message it doesn't know. Needs `ReadModeCharacterMixin`, two account
+  options, and `evennia migrate`: the contrib now has tables. See the README.
+- **Added:** `ReadModeRoomMixin`, which shows "(reading at own pace)" in the stock room
+  listing, and the `read-mode` guide page.
+- Require evennia-links 0.8.22 for room line marks.
+
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.
 - Require evennia-links for the shared command switch validator.
 

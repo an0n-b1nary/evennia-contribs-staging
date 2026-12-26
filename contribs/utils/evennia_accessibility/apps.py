@@ -3,8 +3,8 @@
 """Django AppConfig for evennia_accessibility.
 
 Registers the contrib as a Django app so its templates and static files are
-picked up by Django's finders. No `ready()` method — this is a pure utility
-contrib with no soft-dependency wiring.
+picked up by Django's finders, and the `+readmode` tables are migrated. No
+`ready()` method: there is no soft-dependency wiring to do.
 """
 
 from django.apps import AppConfig
