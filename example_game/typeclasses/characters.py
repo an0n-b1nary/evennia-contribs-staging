@@ -17,6 +17,10 @@ Contrib sandbox extensions (mixin-based, no hand-rolled hooks):
   `world/sandbox/apps.py`). `last_pose_time` is the same seam
   evennia_rptracker's README documents as required from the game — this
   mixin satisfies it out of the box.
+- `ReadModeCharacterMixin` (evennia_accessibility) — holds room lines for a
+  player using `+readmode`. It comes directly below `PosingCharacterMixin`, so
+  ignores, pose headers and highlighting have already been applied to a line
+  before it waits, and `+next` shows it unchanged.
 
 Mixin order matters: `SocialCharacterMixin` must come *before*
 `PosingCharacterMixin` so ignore-filtering runs before header/highlight
@@ -60,11 +64,20 @@ else:
         pass
 
 
+if apps.is_installed("evennia_accessibility"):
+    from evennia_accessibility.typeclasses import ReadModeCharacterMixin
+else:
+
+    class ReadModeCharacterMixin:
+        pass
+
+
 class Character(
     GuestCharacterMixin,
     CommunicationCharacterMixin,
     SocialCharacterMixin,
     PosingCharacterMixin,
+    ReadModeCharacterMixin,
     CompanionCharacterMixin,
     ObjectParent,
     DefaultCharacter,

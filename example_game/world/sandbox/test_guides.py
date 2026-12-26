@@ -274,6 +274,7 @@ class TestGuidesInTheSandbox(EvenniaTest):
             ("boards", "In-character boards"),
             ("requests", "Only staff know who reported"),
             ("accessibility", "Colour is never the only signal"),
+            ("read-mode", "Why others can see it"),
             ("signature-moves", "Free to design, fixed in play"),
             ("combat", "Nobody fights without saying yes"),
             ("combat-moves", "Standing still"),

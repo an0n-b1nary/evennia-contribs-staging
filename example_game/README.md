@@ -402,7 +402,7 @@ name the same character, and that a filed job lists it as the author.
 the installed contribs ship: player pages for each system (`checks`,
 `character-sheet`, `signature-moves`, `tests`, `posing`, `scenes`, `social`,
 `rp-sessions`, `xp`, `lore`, `plots`, `calendar`, `map`, `regions`, `boards`,
-`requests`, `accessibility`, `npcs`, `building`, `building-frontier`, `combat`,
+`requests`, `accessibility`, `read-mode`, `npcs`, `building`, `building-frontier`, `combat`,
 `combat-moves`, `combat-storytelling`, `party`, `party-surge`,
 `party-boss-checks`, `equipment`, `joining`, `economy`, `resources`, `crafting`,
 `crafting-letters`, `crafting-fixtures`, `companions`, `crafting-modifiers`,
@@ -588,10 +588,12 @@ databases or secrets, and requires a positive test count. Without chargen,
 stat blocks and ruleset tags still work; without contest, sheet commands do;
 without equipment, no gear is seeded and `look` shows no *Wearing* section.
 
-`evennia_accessibility` and `evennia_links` get no room: the first has one
-command, `+screenreader`, mounted on the *account* cmdset so it works anywhere
-(including before puppeting), and is otherwise web/MXP-side; the second is a
-pure seam library.
+`evennia_accessibility` and `evennia_links` get no room: the first has a few
+commands (`+screenreader`, `+ambient`, and `+readmode` with `+next` and
+`+catchup`), mounted on the *account* cmdset so they work anywhere, including
+before puppeting, and is otherwise web/MXP-side; the second is a pure seam
+library. To try `+readmode`, turn it on, have a second character pose in the
+same room, and read the pose with `+next`.
 
 **The IC world** is reached through the single direction-less `grid` exit from
 the hall: seventeen rooms on three planes, mapped, region-membered, and
