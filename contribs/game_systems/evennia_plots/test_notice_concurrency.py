@@ -609,7 +609,10 @@ class PlotNoticeConcurrencyTests(TransactionTestCase):
 
     @ARC_SETTINGS
     def test_a_failing_commit_callback_does_not_hide_an_ended_plot(self):
-        for error in (RuntimeError("Follow-up failed"), OperationalError("database is locked")):
+        for error, level in (
+            (RuntimeError("Follow-up failed"), "exception"),
+            (OperationalError("database is locked"), "warning"),
+        ):
             with self.subTest(error=error):
                 first, second = self.plot(), self.plot()
                 arc = self.current_arc(first, second)
@@ -623,12 +626,55 @@ class PlotNoticeConcurrencyTests(TransactionTestCase):
 
                 signals.plot_thread_concluded.connect(follow_up)
                 try:
-                    with patch("evennia_plots.models.logger.exception") as logged:
+                    with patch("evennia_plots.models.logger") as logger:
                         outcome = self.ending(arc)()
                 finally:
                     signals.plot_thread_concluded.disconnect(follow_up)
-                # The writer retries a "locked" error itself, so only the other is logged.
-                self.assertEqual(logged.call_count, isinstance(error, RuntimeError))
+                self.assertEqual([name for name, *_ in logger.method_calls], [level])
                 self.assertEqual(outcome.concluded, [first, second])
                 self.assertEqual(outcome.failed, [])
                 self.assertEqual(self.endings(first), ("concluded", 1))
+
+    @ARC_SETTINGS
+    def test_a_commit_that_finds_the_database_locked_is_tried_again(self):
+        for owner_ends_it in (False, True):
+            with self.subTest(owner_ends_it=owner_ends_it):
+                plot = self.plot()
+                arc = self.current_arc(plot)
+                connection = connections["default"]
+                attempts = []
+
+                def locked(connection=connection):
+                    del connection.commit
+                    raise OperationalError("database is locked")
+
+                def lock_first_commit(thread, attempts=attempts, locked=locked, **kwargs):
+                    attempts.append(thread)
+                    if len(attempts) == 1:
+                        connections["default"].commit = locked
+
+                def between(_seconds, plot=plot, owner_ends_it=owner_ends_it):
+                    if owner_ends_it:
+                        PlotThread.objects.get(pk=plot.pk).conclude(self.owner)
+
+                signals.plot_thread_concluded.connect(lock_first_commit)
+                try:
+                    with (
+                        patch("evennia_plots.models.sleep", side_effect=between) as waited,
+                        patch("evennia_plots.models.logger") as logger,
+                    ):
+                        outcome = self.ending(arc)()
+                finally:
+                    signals.plot_thread_concluded.disconnect(lock_first_commit)
+                waited.assert_called_once()
+                self.assertEqual(len(attempts), 2)
+                self.assertEqual(logger.method_calls, [])
+                self.assertEqual(outcome.failed, [])
+                self.assertEqual(self.endings(plot), ("concluded", 0 if owner_ends_it else 1))
+                if owner_ends_it:
+                    self.assertEqual(outcome.concluded, [])
+                else:
+                    [ended] = outcome.concluded
+                    saved = PlotThread.objects.get(pk=plot.pk)
+                    self.assertEqual(ended.concluded_at, saved.concluded_at)
+                    self.assertEqual(ended.staff_log, saved.staff_log)

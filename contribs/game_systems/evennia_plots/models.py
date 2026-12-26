@@ -976,6 +976,17 @@ class PlotThread(models.Model):
         done = []
 
         def write(plot):
+            if done:
+                # The writer runs this again after a "locked" error. If the first pass was
+                # saved, a commit callback raised it. If not, start over.
+                if done[-1].staff_log[-1] in plot.staff_log:
+                    logger.warning(
+                        "Plot #%s ended with arc #%s, but a follow-up hit a locked database",
+                        plot.plot_number,
+                        arc.arc_number,
+                    )
+                    return
+                done.clear()
             if plot.arc_id != arc.pk:
                 return
             if plot.status == self.Status.ACTIVE:
@@ -1002,8 +1013,6 @@ class PlotThread(models.Model):
                 self.plot_number,
                 arc.arc_number,
             )
-        # "Locked" from a callback makes the writer run write() again, which then finds
-        # the plot already ended, so report what this call did rather than its last return.
         return done[-1] if done else None
 
     def close_story_threads(self):
