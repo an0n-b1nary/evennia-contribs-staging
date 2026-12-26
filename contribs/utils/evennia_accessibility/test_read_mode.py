@@ -563,7 +563,8 @@ class TestCmdReadMode(ReadModeTestCase):
         plain = create_object(DefaultCharacter, key="Plain", location=self.room1)
         plain.account = self.account
         self.call(CmdNext(), "", "next isn't available for this character.", caller=plain)
-        self.call(CmdReadMode(), "", "Reading at your own pace: on.", caller=plain)
+        answer = "Reading at your own pace: on, but this character can't hold lines."
+        self.call(CmdReadMode(), "", answer, caller=plain)
         self.account.options.set("read_mode", "False")
         answer = self.call(CmdReadMode(), "/on", caller=plain)
         self.assertIn("this character can't hold lines", answer)

@@ -229,9 +229,11 @@ class CmdReadMode(ReadModeCommand):
     def do_show(self, account):
         on = account.options.get("read_mode", False)
         names = account.options.get("read_names_live", True)
+        reading = "on. Use |w+next|n or |w+catchup|n to read."
+        if isinstance(self.caller, ObjectDB) and not hasattr(self.caller, "read_queued"):
+            reading = "on, but this character can't hold lines."
         lines = [
-            "Reading at your own pace: "
-            + ("on. Use |w+next|n or |w+catchup|n to read." if on else "off."),
+            "Reading at your own pace: " + (reading if on else "off."),
             f"Lines with your name: {'arrive at once' if names else 'wait like the rest'}.",
         ]
         character = self.caller
