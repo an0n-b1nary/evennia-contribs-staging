@@ -78,11 +78,11 @@ class LoreListView(PagedListMixin, ListView):
 
         tag = self.request.GET.get("tag", "").strip()
         if tag:
-            qs = qs.filter(tags__name__icontains=tag).distinct()
+            qs = qs.filter(tags__name__iexact=tag).distinct()
 
         theme = self.request.GET.get("theme", "").strip()
         if theme:
-            qs = qs.filter(tags__name__icontains=theme, tags__is_major=True).distinct()
+            qs = qs.filter(tags__name__iexact=theme, tags__is_major=True).distinct()
 
         region = self.request.GET.get("region", "").strip()
         if region:

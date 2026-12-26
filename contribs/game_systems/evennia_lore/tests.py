@@ -752,6 +752,24 @@ class TestCmdInvestigate(EvenniaCommandTest):
         self.assertEqual(self.char1.db.lore_lean_value, entry.entry_number)
 
 
+class TestCmdHint(EvenniaCommandTest):
+    def _entry(self, title, *tags):
+        entry = _make_entry(title, author=self.char1, privacy=LoreEntry.Privacy.RESTRICTED)
+        entry.rooms.add(self.room1)
+        entry.tags.add(*tags)
+        return entry
+
+    def test_topic_matches_a_whole_tag_name_once(self):
+        self._entry("Fallen Arch", _make_tag("Ruin", is_major=True), _make_tag("RUIN"))
+        self._entry("Old Keep", _make_tag("Ruins of Old", is_major=True))
+        self._entry("North Light", _make_tag("Étoile"))
+        output = self.call(CmdHint(), "ruin", caller=self.char2)
+        self.assertEqual(output.count("Fallen Arch"), 1)
+        self.assertNotIn("Old Keep", output)
+        # SQLite folds case for ASCII only, so the topic must reach it as typed.
+        self.assertIn("North Light", self.call(CmdHint(), "Étoile", caller=self.char2))
+
+
 # ---------------------------------------------------------------------------
 # API privacy (serializer-level)
 # ---------------------------------------------------------------------------
@@ -923,6 +941,58 @@ class TestLoreListRenders(LoreWebRenderTestCase):
     def test_anonymous_visitors_are_offered_no_authoring_links(self):
         html = self._render(LoreListView)
         self.assertNotIn('href="/lore/new/"', html)
+
+
+class TestWholeTagNameFilters(LoreWebRenderTestCase):
+    """Tag and theme filters match a whole name in any case and list an entry once."""
+
+    def setUp(self):
+        super().setUp()
+        ruin = _make_tag("Ruin", is_major=True)
+        self.twice = _make_entry("Fallen Arch", author=self.char1)
+        self.twice.tags.add(ruin, _make_tag("RUIN"))
+        self.longer = _make_entry("Old Keep", author=self.char1)
+        self.longer.tags.add(_make_tag("Ruins of Old", is_major=True))
+        self.once = _make_entry("Broken Gate", author=self.char1)
+        self.once.tags.add(ruin)
+
+    def _titles(self, query):
+        response = LoreListView.as_view()(self._request(f"/lore/?{query}"))
+        response.render()
+        return [entry.title for entry in response.context_data["entries"]]
+
+    def test_web_tag_and_theme_match_the_whole_name(self):
+        for query in ("tag=ruin", "theme=RUIN"):
+            with self.subTest(query=query):
+                self.assertEqual(self._titles(query), ["Broken Gate", "Fallen Arch"])
+        html = self._render(LoreListView, path_="/lore/?tag=rui")
+        self.assertIn("No lore entries found matching your filters.", html)
+
+    def test_tag_and_theme_together_may_be_different_tags(self):
+        harbor = _make_tag("Harbor")
+        self.once.tags.add(harbor)
+        _make_entry("Low Dock", author=self.char1).tags.add(harbor)
+        self.assertEqual(self._titles("tag=harbor&theme=ruin"), ["Broken Gate"])
+
+    def test_api_tag_pages_list_each_entry_once(self):
+        from rest_framework.test import APIRequestFactory, force_authenticate
+
+        from evennia_lore.api.views import LoreEntryViewSet, LoreTagViewSet
+
+        def get(viewset, url):
+            request = APIRequestFactory().get(url)
+            force_authenticate(request, user=self.account2)
+            return viewset.as_view({"get": "list"})(request).data
+
+        ids, url = [], "/api/lore/entries/?tag=ruin&page_size=1"
+        while url and len(ids) < 10:
+            data = get(LoreEntryViewSet, url)
+            ids += [row["id"] for row in data["results"]]
+            url = data["next"]
+        self.assertEqual(ids, [self.once.pk, self.twice.pk])
+        # Searching the tags themselves still takes part of a name.
+        tags = get(LoreTagViewSet, "/api/lore/tags/?name=rui")["results"]
+        self.assertCountEqual([tag["name"] for tag in tags], ["Ruin", "RUIN", "Ruins of Old"])
 
 
 class TestLoreDetailRenders(LoreWebRenderTestCase):

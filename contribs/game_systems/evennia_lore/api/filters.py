@@ -18,7 +18,7 @@ class LoreTagFilter(django_filters.FilterSet):
 
 
 class LoreEntryFilter(django_filters.FilterSet):
-    tag = django_filters.CharFilter(field_name="tags__name", lookup_expr="icontains")
+    tag = django_filters.CharFilter(field_name="tags__name", lookup_expr="iexact", distinct=True)
     privacy = django_filters.CharFilter(field_name="privacy", lookup_expr="exact")
     status = django_filters.CharFilter(field_name="status", lookup_expr="exact")
     region = django_filters.NumberFilter(method="filter_region")

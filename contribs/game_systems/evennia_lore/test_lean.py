@@ -74,6 +74,14 @@ class TestLoreLeanPersistence(EvenniaCommandTest):
         self._reload_character()
         self._assert_lean("theme", "Alchemy", 4)
 
+    def test_theme_lean_needs_the_whole_name(self):
+        self.tag.is_major = True
+        self.tag.save()
+        for value, weight in (("Alch", 2), ("alchemy", 4)):
+            with self.subTest(value=value):
+                self._web({"lean_type": "theme", "lean_value": value})
+                self._assert_lean("theme", value, weight)
+
     def test_command_clear_survives_cache_eviction(self):
         self.call(CmdInvestigate(), "/tag Alchemy", caller=self.char2)
         self._reload_character()

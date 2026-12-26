@@ -1408,7 +1408,8 @@ class CmdHint(StrictSwitchMixin, MuxCommand):
         +hint [topic]
 
     Shows the summary/hint text for RESTRICTED lore entries linked to
-    your current room or region. Optional topic filters by tag name.
+    your current room or region. An optional topic shows only entries
+    with that tag; give the tag's whole name.
     """
 
     key = "+hint"
@@ -1418,7 +1419,7 @@ class CmdHint(StrictSwitchMixin, MuxCommand):
 
     def func(self):
         caller = self.caller
-        topic = self.args.strip().lower()
+        topic = self.args.strip()
 
         room = caller.location
         if not room:
@@ -1451,7 +1452,7 @@ class CmdHint(StrictSwitchMixin, MuxCommand):
         combined = (room_entries | region_entries).distinct()
 
         if topic:
-            combined = combined.filter(tags__name__icontains=topic)
+            combined = combined.filter(tags__name__iexact=topic)
 
         entries = list(combined.order_by("entry_number"))
         if not entries:
