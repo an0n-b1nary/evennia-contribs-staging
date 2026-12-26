@@ -7,7 +7,7 @@ from django.test import SimpleTestCase
 from django.urls import URLResolver, get_resolver
 from django.views.generic.list import MultipleObjectMixin
 
-from evennia_links.web_paging import PagedListMixin
+from evennia_links.web_paging import SITE_PAGE_SIZE, PagedListMixin
 
 PARTIAL = '{% include "evennia_links/_pagination.html" %}'
 
@@ -48,5 +48,8 @@ class PagedListsTests(SimpleTestCase):
             with self.subTest(view=f"{view_class.__module__}.{view_class.__name__}"):
                 self.assertTrue(issubclass(view_class, PagedListMixin))
                 self.assertTrue(view_class.page_noun)
+                # XP history is the one agreed exception to the game's page size.
+                size = 50 if view_class.__module__ == "evennia_xp.views" else SITE_PAGE_SIZE
+                self.assertIs(view_class.paginate_by, size)
                 source = get_template(view_class.template_name).template.source
                 self.assertIn(PARTIAL, source)

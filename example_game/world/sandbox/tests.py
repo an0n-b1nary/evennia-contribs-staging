@@ -2375,6 +2375,50 @@ class TestPhaseOneWebUi(SeededSandboxMixin, EvenniaTest):
                     self.assertIn("Page 2 of 2 · 3 topics", html)
                     self.assertIn("rule 2", html)
 
+    def test_help_categories_filter_and_reach_every_page(self):
+        from django.urls import reverse
+        from web.website.views.native import SandboxHelpDetailView, SandboxHelpListView
+
+        help_url = reverse("help")
+        topics = {f"rule {n:02}": self.HelpTopic(f"rule {n:02}", "General") for n in range(25)}
+        topics |= {f"myth {n:02}": self.HelpTopic(f"myth {n:02}", "Lore & Myth") for n in range(25)}
+        topics["build-rule"] = self.HelpTopic("build-rule", "Building")
+        with mock.patch(
+            "evennia.web.website.views.help.collect_topics", return_value=(topics, {}, {})
+        ):
+            html = self._render(SandboxHelpListView, help_url)
+            self.assertIn("Page 1 of 3 · 50 topics", html)
+            self.assertNotIn("myth 00", html)
+            # Listed although its topics are on a later page.
+            self.assertIn('href="?category=Lore%20%26%20Myth"', html)
+            self.assertNotIn("Building", html)
+
+            html = self._render(SandboxHelpListView, f"{help_url}?category=lore+%26+myth")
+            self.assertIn("Page 1 of 2 · 25 topics", html)
+            self.assertIn("myth 00", html)
+            self.assertNotIn("rule 00", html)
+            self.assertIn('href="?category=lore+%26+myth&page=2"', html)
+            self.assertIn('href="?category=General"', html)
+
+            html = self._render(SandboxHelpListView, f"{help_url}?q=rule")
+            self.assertIn('href="?q=rule&amp;category=General"', html)
+            self.assertNotIn("Myth", html)
+
+            # A hidden category reads the same as one that doesn't exist.
+            for category in ("Building", "Nonesuch"):
+                html = self._render(SandboxHelpListView, f"{help_url}?category={category}")
+                self.assertIn("No help topics match this category.", html)
+                self.assertNotIn("build-rule", html)
+                self.assertNotIn(category, html)
+
+            html = self._render(
+                SandboxHelpDetailView,
+                "/help/lore-myth/myth-00/",
+                category="Lore & Myth",
+                topic="myth 00",
+            )
+            self.assertIn(f'href="{help_url}?category=Lore%20%26%20Myth"', html)
+
     def test_help_search_aliases_comms_and_hides_restricted_categories(self):
         from django.http import Http404
         from django.urls import reverse

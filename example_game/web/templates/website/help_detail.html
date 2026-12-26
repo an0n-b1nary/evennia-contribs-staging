@@ -8,7 +8,7 @@
     <ol class="breadcrumb px-0 bg-transparent">
       <li class="breadcrumb-item"><a href="{% url 'help' %}">Help</a></li>
       <li class="breadcrumb-item">
-        <a href="{% url 'help' %}#help-category-{{ object.sandbox_help_anchor }}">
+        <a href="{% url 'help' %}?category={{ object.sandbox_help_category|urlencode }}">
           {{ object.sandbox_help_category }}
         </a>
       </li>
