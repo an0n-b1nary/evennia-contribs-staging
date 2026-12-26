@@ -2016,8 +2016,8 @@ class TestCoordinator(EvenniaCommandTest):
         token = f"{next(iter(services.state_for(self.char1)['exchanges']))}:1"
         lines = emitted(self, lambda: services.react(self.char2, token, "resist"))
         self.assertEqual(lines[0][1], ({second}, {first, second}))
-        # The outcome is the attacker's action, whoever's reaction completed it.
-        self.assertEqual(lines[-1][1], ({first}, {second}))
+        # The outcome reports the attack and the reaction, so it's both fighters' action.
+        self.assertEqual(lines[-1][1], ({first, second}, {second}))
 
     def test_joining_concerns_the_inviter(self):
         third = self.character("Third")

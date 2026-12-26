@@ -10,10 +10,13 @@ from evennia_rp_rules.vocabulary import get_vocabulary
 MESSAGE_TYPE = {"type": "rp_test"}
 
 
-def emit(room, template, mapping, *, actor=None, about=()):
-    """Send one public room line; *about* is whom it concerns besides the actor."""
+def emit(room, template, mapping, *, actor=None, others=(), about=()):
+    """Send one public room line.
+
+    *others* are whose action it is besides the actor, and *about* whom else it concerns.
+    """
     if room is not None:
-        with room_lines.marked(kind="contest", by=(actor,), about=about):
+        with room_lines.marked(kind="contest", by=(actor, *others), about=about):
             room.msg_contents((template, MESSAGE_TYPE.copy()), mapping=mapping, from_obj=actor)
 
 
@@ -95,7 +98,8 @@ def announce_opposed(record):
         OPPOSED_TEMPLATE,
         opposed_values(record),
         actor=record.character,
-        about=(record.opponent_id, record.opponent_controller_id, record.actor_controller_id),
+        others=(record.opponent_id,),
+        about=(record.opponent_controller_id, record.actor_controller_id),
     )
 
 

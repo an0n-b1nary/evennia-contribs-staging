@@ -505,18 +505,19 @@ def commit(
         for key, exchange in state["exchanges"].items():
             prior = before["exchanges"].get(key)
             lines = []
-            if prior is None or prior["hit"] != exchange["hit"]:
-                lines.append(render_declaration(state, exchange))
             old_count = len((prior or {}).get("outcomes", []))
-            if len(exchange["outcomes"]) > old_count:
-                lines.append(render_outcomes(state, exchange, old_count))
-            if lines:
-                # Spread support also reaches allies who weren't targets.
-                reached = [outcome["target"] for outcome in exchange["outcomes"][old_count:]]
-                involved = line_people(
-                    before, state, [exchange["actor"]], [*exchange["targets"], *reached]
-                )
-            for text in lines:
+            outcomes = exchange["outcomes"][old_count:]
+            # Spread support also reaches allies who weren't targets.
+            about = [*exchange["targets"], *(outcome["target"] for outcome in outcomes)]
+            if prior is None or prior["hit"] != exchange["hit"]:
+                involved = line_people(before, state, [exchange["actor"]], about)
+                lines.append((render_declaration(state, exchange), involved))
+            if outcomes:
+                # A result is also the action of everyone whose reaction it reports.
+                reacted = [outcome["target"] for outcome in outcomes if "reaction" in outcome]
+                involved = line_people(before, state, [exchange["actor"], *reacted], about)
+                lines.append((render_outcomes(state, exchange, old_count), involved))
+            for text, involved in lines:
                 transaction.on_commit(
                     lambda text=text, involved=involved: emit(room, actor, text, people=involved)
                 )

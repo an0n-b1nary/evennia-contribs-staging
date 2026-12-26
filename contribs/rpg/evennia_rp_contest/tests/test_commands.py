@@ -149,7 +149,8 @@ class CommandTests(ContestCommandTest):
         # The player whose attempt it was, whom the line doesn't name.
         self.assertEqual((void.by, void.about), ({self.char1.pk}, {self.char2.pk}))
         self.assertEqual((test.kind, test.by, test.about), ("contest", {self.char2.pk}, set()))
-        self.assertEqual((contest.kind, contest.by), ("contest", {self.char1.pk}))
+        # Both rolled, so following either makes it live.
+        self.assertEqual((contest.kind, contest.by), ("contest", {self.char1.pk, self.char2.pk}))
         self.assertEqual(contest.about, {self.char1.pk, self.char2.pk})
         self.assertTrue(marks["private"])
         self.assertEqual(set(marks["private"]), {room_lines.LineMarks()})
