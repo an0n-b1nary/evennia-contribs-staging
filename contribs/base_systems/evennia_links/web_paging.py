@@ -50,7 +50,8 @@ class PagedListMixin:
     """Page a ``ListView`` with the shared page links.
 
     A malformed page number shows the first page and one that is out of range
-    the last, so an old link still opens after the list gets shorter.
+    the last, so an old link still opens after the list gets shorter. As in
+    Django, ``?page=last`` shows the last page.
 
     Set `page_noun`, and `paginate_by` to ``SITE_PAGE_SIZE`` or a fixed number.
     """
@@ -68,7 +69,8 @@ class PagedListMixin:
             orphans=self.get_paginate_orphans(),
             allow_empty_first_page=self.get_allow_empty(),
         )
-        page = paginator.get_page(self.request.GET.get("page"))
+        number = self.request.GET.get("page")
+        page = paginator.get_page(paginator.num_pages if number == "last" else number)
         return paginator, page, page.object_list, page.has_other_pages()
 
     def get_context_data(self, **kwargs):

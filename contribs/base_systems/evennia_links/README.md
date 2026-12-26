@@ -395,7 +395,7 @@ class TicketList(PagedListMixin, ListView):
 
 - Page links keep every other query parameter, encoded, including repeated ones.
 - A malformed page number shows the first page. One that is out of range shows
-  the last. Neither is a 404.
+  the last. Neither is a 404. `?page=last` works as it does in Django.
 - The count reads "Page 2 of 5 · 93 tickets". A list that fits on one page shows
   no links and no count.
 
@@ -429,7 +429,7 @@ page_list(
   closes only the list. Enter also shows the next page. Any other command closes
   the list and runs.
 - The list closes by itself on the last page. A list that fits on one page never
-  opens the pager.
+  opens the pager. Showing another list closes the one that was open.
 - With `evennia-accessibility` installed and screen-reader mode on, `plain` is
   True and each page ends with a line such as "Page 2 of 5." and the commands.
 

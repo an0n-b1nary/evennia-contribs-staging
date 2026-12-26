@@ -57,7 +57,7 @@ class TestPagedListMixin(SimpleTestCase):
         self.assertEqual(request.GET["poll"], "1")
 
     def test_bad_page_numbers_fall_back(self):
-        cases = {"": 1, "abc": 1, "1.5": 1, "last": 1, "999": 5, "0": 5, "-1": 5, "2": 2}
+        cases = {"": 1, "abc": 1, "1.5": 1, "last": 5, "999": 5, "0": 5, "-1": 5, "2": 2}
         for value, expected in cases.items():
             with self.subTest(page=value):
                 context = self.context(f"?page={value}")

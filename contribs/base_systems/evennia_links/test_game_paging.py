@@ -16,6 +16,7 @@ from evennia.commands.cmdset import CmdSet
 from evennia.commands.command import Command
 from evennia.objects.objects import DefaultExit
 from evennia.server.inputfuncs import text as typed_text
+from evennia.utils import evmore
 from evennia.utils.ansi import strip_ansi
 from evennia.utils.create import create_object
 from evennia.utils.test_resources import EvenniaTest
@@ -236,6 +237,22 @@ class TestListPager(PagerCase):
         self.assertIn("== Others ==", self.type("n"))
         self.type("n")
         self.assertClosed()
+
+    def test_a_list_without_pages_closes_the_one_before(self):
+        for items, shown in ((0, "Nothing here."), (1, "(1 thing)")):
+            with self.subTest(items=items):
+                self.open()
+                self.assertOpen()
+                self.assertIn(shown, self.open(items))
+                self.assertClosed()
+                self.assertNotIn("row", self.type("n"))
+
+    def test_a_list_closes_evennias_own_pager(self):
+        evmore.msg(self.char1, "\n".join(map(str, range(300))), session=self.session)
+        self.assertTrue(self.char1.cmdset.has("more_commands"))
+        self.open(1)
+        self.assertClosed()
+        self.assertFalse(self.char1.cmdset.has("more_commands"))
 
     def test_a_queryset_loads_one_page_at_a_time(self):
         for number in range(12):

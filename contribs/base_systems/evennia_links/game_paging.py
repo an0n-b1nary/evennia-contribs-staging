@@ -33,7 +33,7 @@ def game_page_size():
 
 
 def page_list(caller, items, render, *, title, noun, empty, session=None, per_page=None):
-    """Show `items` to `caller` a page at a time.
+    """Show `items` to `caller` a page at a time, in place of any list still open.
 
     Args:
         caller (Object or Account): Who reads the list.
@@ -48,6 +48,9 @@ def page_list(caller, items, render, *, title, noun, empty, session=None, per_pa
         per_page (int, optional): Rows on a page, instead of the game's default.
     """
     pages = Paginator(items, per_page or game_page_size())
+    if caller.ndb._more:
+        # A list without pages opens no pager, so the old one would stay in use.
+        caller.ndb._more.page_quit(quiet=True)
     if not pages.count:
         caller.msg(empty)
         return
