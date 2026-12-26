@@ -13,6 +13,7 @@ from evennia.objects.models import ObjectDB
 
 from . import collaboration, frontier, frontier_lifecycle, services
 from .access import is_staff
+from .categories import snapshot_category_label
 from .models import Frontier, FrontierRoom, ProjectContributor, Property
 from .views import _error, actor_for, project_for
 
@@ -28,7 +29,14 @@ class ProjectControlForm(forms.Form):
     )
     name = forms.CharField(max_length=255, label="Interior name")
     entrance = forms.CharField(max_length=100, label="Entrance name")
-    purpose = forms.ChoiceField(choices=[("home", "Home"), ("shop", "Shop")])
+    purpose = forms.ChoiceField(
+        choices=[
+            ("home", "Private residence"),
+            ("shop", "Public shop or hangout"),
+        ],
+        label="Interior purpose",
+        help_text="The overall settlement remains a Grid expansion.",
+    )
     direction = forms.CharField(max_length=100, label="Compass direction")
     target = forms.IntegerField(min_value=1, label="Existing public room number")
     acknowledgement = forms.CharField(
@@ -199,6 +207,9 @@ def collaboration_detail(request, pk):
             "project": project,
             "form": form,
             "candidate": candidate,
+            "category_label": (
+                snapshot_category_label(candidate) if candidate else project.category_label
+            ),
             "candidate_error": candidate_error,
             "fingerprint": digest,
             "contributors": project.contributors.all(),

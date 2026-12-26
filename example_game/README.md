@@ -1822,7 +1822,11 @@ then select them in the web account menu. The homeowner can inspect the draft
 and exact submissions; the resident sees the restricted upper floor disappear from map
 names and counts. Unlocked entry alone never grants interior map access.
 Jobs stores snapshot pointers; its generic questionnaires cannot submit the
-Building-owned form. Native review continues when Jobs is absent.
+Building-owned form. New linked requests also save the proposal category;
+existing three-question requests keep their saved schema and follow the Building
+submission link for the historical category. Native review continues when Jobs
+is absent. `BuildingProposalCategorySeams` renders the category through the real
+Building and Jobs detail/review pages.
 
 `world/sandbox/test_interiors.py` exercises the actual room/exit MRO, review,
 privacy, selected-character pages/API and contents-preserving cleanup.

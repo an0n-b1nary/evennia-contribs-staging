@@ -2,6 +2,7 @@
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
 """B1 seams under real map, region, social and web-character partners."""
 
+from django.conf import settings
 from django.core.management import call_command
 from django.test import override_settings
 from django.urls import reverse
@@ -118,3 +119,63 @@ class BuildingFoundationCommandSeams(SeededSandboxMixin, EvenniaCommandTest):
             list(RoomTile.objects.order_by("pk").values_list("pk", "plane_id", "x", "y")), before
         )
         self.call(CmdSandbox(), "/transplant", "Builder permission is required", caller=self.char2)
+
+
+@override_settings(ROOT_URLCONF="world.sandbox.tests")
+class BuildingProposalCategorySeams(SeededSandboxMixin, EvenniaTest):
+    """Exercise categorized Building answers through the installed host pages."""
+
+    character_typeclass = Character
+    room_typeclass = Room
+
+    def test_category_is_saved_and_rendered_in_building_and_jobs_review(self):
+        from evennia_building import services
+        from evennia_jobs.models import RequestSubmission
+
+        self.account2.characters.add(self.char2)
+        self.room1.db.room_type = "ic"
+        self.room1.db.allow_teleport = "public"
+        project = services.new_project(self.char2, "Reference Category Residence")
+        services.attach(self.char2, project, self.room1, "Reference Category Residence")
+        project.refresh_from_db()
+        submission = services.submit(
+            self.char2,
+            project,
+            expected_version=project.version,
+            acknowledgement=getattr(
+                settings,
+                "BUILDING_REUSE_ACKNOWLEDGEMENT",
+                "I acknowledge that this submitted content may be reused by this game.",
+            ),
+        )
+        linked = RequestSubmission.objects.get(pk=submission.jobs_submission_id)
+        self.assertEqual(linked.answers["category"], "Private residence")
+        category_row = next(row for row in linked.answer_rows if row["label"] == "Category")
+        self.assertEqual(category_row["value"], "Private residence")
+
+        self.client.force_login(self.account2)
+        building_detail = self.client.get(
+            reverse("evennia_building:submission", args=[submission.pk])
+        )
+        self.assertEqual(building_detail.status_code, 200)
+        self.assertContains(building_detail, "Category: Private residence")
+        job_detail = self.client.get(reverse("job-detail", args=[linked.job_id]))
+        self.assertEqual(job_detail.status_code, 200)
+        job_html = job_detail.content.decode()
+        section_start = job_html.index('aria-label="Submission revision 1"')
+        section_end = job_html.index("</section>", section_start)
+        self.assertIn(
+            "<dt>Category</dt><dd>Private residence</dd>", job_html[section_start:section_end]
+        )
+
+        self.account.characters.add(self.char1)
+        self.account.permissions.add("Builder")
+        self.client.force_login(self.account)
+        review = self.client.get(reverse("job-request-review", args=[linked.job_id]))
+        self.assertEqual(review.status_code, 200)
+        review_html = review.content.decode()
+        revision_start = review_html.index("Building proposal — revision 1")
+        self.assertIn(
+            "<dt>Category</dt><dd>Private residence</dd>",
+            review_html[revision_start : revision_start + 1000],
+        )

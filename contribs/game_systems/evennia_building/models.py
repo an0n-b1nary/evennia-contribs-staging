@@ -23,6 +23,13 @@ class BuildProject(models.Model):
     passage = models.JSONField(default=list)
     created_at = models.DateTimeField(auto_now_add=True)
 
+    @property
+    def category_label(self):
+        """Return the category derived from this project's current fields."""
+        from .categories import category_label
+
+        return category_label(self.kind, self.purpose)
+
 
 class DraftRoom(models.Model):
     project = models.ForeignKey(BuildProject, on_delete=models.PROTECT, related_name="rooms")
@@ -64,6 +71,13 @@ class BuildSubmission(models.Model):
     fingerprint = models.CharField(max_length=64)
     jobs_submission_id = models.PositiveIntegerField(null=True, unique=True)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    @property
+    def category_label(self):
+        """Return the category frozen in this submission's immutable snapshot."""
+        from .categories import snapshot_category_label
+
+        return snapshot_category_label(self.snapshot)
 
     @property
     def property(self):

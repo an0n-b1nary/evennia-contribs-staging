@@ -18,6 +18,7 @@ from evennia_links.characters import web_character
 
 from . import attachments, collaboration, doors, frontier_lifecycle, lifecycle, services
 from .access import is_staff, require_revealed
+from .categories import snapshot_category_label
 from .models import (
     AttachmentAgreement,
     BuildProject,
@@ -34,15 +35,25 @@ from .visibility import room_visibility
 class ProjectForm(forms.Form):
     name = forms.CharField(max_length=255)
     kind = forms.ChoiceField(
-        choices=[("interior", "Interior"), ("frontier", "Public frontier / settlement")],
+        choices=[
+            ("interior", "Interior"),
+            ("frontier", "Grid expansion (public frontier or settlement)"),
+        ],
         required=False,
+        label="Project kind",
+        help_text="A frontier project is always a Grid expansion, whatever its purpose.",
     )
     purpose = forms.ChoiceField(
         choices=[
-            ("home", "Home"),
-            ("public", "Public frontier"),
-            ("shop", "Shop proposal (selling requires a separate shop integration)"),
-        ]
+            ("home", "Private residence"),
+            ("public", "Grid expansion (frontier)"),
+            (
+                "shop",
+                "Public shop or hangout (selling requires a separate shop integration)",
+            ),
+        ],
+        label="Interior purpose",
+        help_text="Interior purpose selects the proposal category. Frontier kind takes precedence.",
     )
 
     def clean_kind(self):
@@ -224,12 +235,22 @@ class ActionForm(forms.Form):
             }.get(action, "Name")
             if action in {"purpose", "review", "policy", "region_policy"}:
                 choices = {
-                    "purpose": ("home", "shop"),
+                    "purpose": (
+                        ("home", "Private residence"),
+                        ("shop", "Public shop or hangout"),
+                    ),
                     "review": ("approved", "changes_requested", "declined"),
                 }.get(action, ("open", "residential", "commercial", "closed", "reset"))
+                if action == "purpose":
+                    self.fields[
+                        "value"
+                    ].help_text = "This changes an interior purpose. A frontier project remains a Grid expansion."
                 self.fields["value"] = forms.ChoiceField(
                     label=self.fields["value"].label,
-                    choices=[(key, key.replace("_", " ").capitalize()) for key in choices],
+                    choices=choices
+                    if action == "purpose"
+                    else [(key, key.replace("_", " ").capitalize()) for key in choices],
+                    help_text=self.fields["value"].help_text,
                 )
         if "room" in self.fields:
             self.fields["room"].widget = forms.Select(choices=rooms)
@@ -749,6 +770,7 @@ def consent_detail(request, pk):
         {
             "consent": consent,
             "snapshot": json.dumps(consent.candidate, indent=2),
+            "category_label": snapshot_category_label(consent.candidate),
             "form": form,
             "may_answer": actor.pk == consent.owner_id,
         },

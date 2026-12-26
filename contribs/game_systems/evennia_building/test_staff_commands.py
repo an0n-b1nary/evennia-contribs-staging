@@ -8,6 +8,7 @@ from unittest.mock import patch
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.test import RequestFactory, override_settings
+from django.urls import reverse
 from evennia.objects.models import ObjectDB
 from evennia.utils.create import create_object
 from evennia.utils.test_resources import EvenniaCommandTestMixin, EvenniaTest
@@ -414,7 +415,10 @@ class StaffCommandTests(EvenniaCommandTestMixin, EvenniaTest):
             self.char2, previous, expected_revision=previous.revision, reason="Correct it"
         )
         current = self.submit()
-        self.assertEqual(self.command(), f"{current.pk}: The Bakery; revision {current.revision}")
+        self.assertEqual(
+            self.command(),
+            f"{current.pk}: The Bakery; Private residence; revision {current.revision}",
+        )
         self.assertNotEqual(previous.pk, current.pk)
 
     def test_page_command_and_count_ignore_an_older_revision_without_a_review(self):
@@ -427,13 +431,23 @@ class StaffCommandTests(EvenniaCommandTestMixin, EvenniaTest):
         current = self.submit()
         BuildReview.objects.filter(submission=previous).delete()
         self.assertEqual(services.pending_submission_count(), 1)
-        self.assertEqual(self.command(), f"{current.pk}: The Bakery; revision {current.revision}")
+        self.assertEqual(
+            self.command(),
+            f"{current.pk}: The Bakery; Private residence; revision {current.revision}",
+        )
         request = RequestFactory().get("/building/")
         request.user = self.account
         request.session = {}
         with patch("evennia_building.views.web_character", return_value=self.char1):
             html = views.index(request).content.decode()
-        self.assertIn(f"revision {current.revision}</a>", html)
+        current_url = reverse("evennia_building:submission", args=[current.pk])
+        current_item = next(
+            item
+            for item in re.findall(r"<li\b[^>]*>.*?</li>", html, re.DOTALL)
+            if f'href="{current_url}"' in item
+        )
+        self.assertIn(f"revision {current.revision}</a>", current_item)
+        self.assertIn("Private residence", current_item)
         self.assertNotIn(f"revision {previous.revision}</a>", html)
 
     def test_jobs_review_permission_remains_authoritative(self):

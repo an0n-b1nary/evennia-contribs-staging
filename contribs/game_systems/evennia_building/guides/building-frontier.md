@@ -7,13 +7,15 @@ aliases: [frontier, settlements]
 summary: Proposing new public places, building them together, mixed settlements, and stewards.
 order: 51
 ---
-Players can grow the public world as well as their own [[building|homes]]: a street, square, or village with homes along it. A frontier project is drafted and reviewed like a home. Once approved, its public rooms belong to everyone.
+Players can grow the public world as well as their own [[building|homes]]: a street, square, or village with homes along it. Every such proposal is a **Grid expansion**, from a street extension to a new settlement. A frontier project is drafted and reviewed like a home. Once approved, its public rooms belong to everyone.
 
 - `+frontier/new <name>` starts a frontier project.
 - `+build/enter <project>` enters it. Building commands use the room where you stand.
 - `+collab/add <character>` invites someone to help.
 - `+build/interior <name>` adds a home to the current proposed street.
 - `+frontier` lists approved public growth.
+
+Grid expansions of every size use the same category. Explain how proposed rooms and routes fit the surrounding world so staff can assess the scope and review needs. A mixed settlement stays a Grid expansion even when some interiors have a home or shop purpose.
 
 ## Proposing a place
 
@@ -29,7 +31,7 @@ The lead invites collaborators with `+collab/add`. Each collaborator lists invit
 
 ## Mixed settlements
 
-Standing in a proposed public street, use `+build/interior The Bakery`. Its initial proposed owner is the lead. The command prints its entry room reference; use `+build/room <room>` to enter that interior. Set its proposed owner with `+build/owner <character>`, its name with `/title`, its home or shop purpose with `/purpose`, and its entrance label with `/entrance`. Its rooms have independent local coordinates. `+build/room <street>` returns to the public draft.
+Standing in a proposed public street, use `+build/interior The Bakery`. Its initial proposed owner is the lead. The command prints its entry room reference; use `+build/room <room>` to enter that interior. Set its proposed owner with `+build/owner <character>`, its name with `/title`, its interior purpose with `/purpose` (home is Private residence; shop is Public shop or hangout), and its entrance label with `/entrance`. The whole project remains a Grid expansion. Its rooms have independent local coordinates. `+build/room <street>` returns to the public draft.
 
 Everyone agrees to the same exact candidate before review. `+collab/candidate <project>` shows it. Every collaborator previews their acknowledgement with `+collab/contributor <project>`. Every proposed home owner separately previews ownership with `+collab/ownership <project>`. Repeat each printed token command to agree. Tokens carry the version, fingerprint and wording; players do not type those fields.
 

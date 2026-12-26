@@ -1,6 +1,6 @@
 {% extends "website/base.html" %}
 {% block content %}
-<h1>{{ project.name }} — collaboration and agreement</h1>
+<h1>{{ project.name }} — collaboration and agreement</h1><p>Category: {{ category_label }}</p>
 <p>Lead: {{ project.owner_name }}. Candidate version {{ project.version }}.</p>
 <p>Collaborators may enter, dig and edit. The lead manages membership, boundaries and submission. Shared drafts use the lead's quota. Removal preserves authorship and cannot bypass acknowledgement.</p>
 <h2>Contributors</h2><ul>{% for row in contributors %}<li>{{ row.character_name }}: {{ row.state }}{% if row.contributed %}; has contributed{% endif %}</li>{% empty %}<li>The lead is the sole author.</li>{% endfor %}</ul>

@@ -48,6 +48,27 @@ class PlayerCommandTests(EvenniaCommandTestMixin, EvenniaTest):
         self.assertIsNotNone(match, output)
         return match.group()
 
+    def test_category_feedback_for_draft_creation_listing_and_submission_preview(self):
+        with override_settings(BUILDING_PROJECT_LIMIT=10):
+            private_message = self.command(CmdBuild, "/new Reading Room")
+            private = BuildProject.objects.get(name="Reading Room")
+            frontier_message = self.command(CmdFrontier, "/new New Settlement")
+            frontier = BuildProject.objects.get(name="New Settlement")
+        self.assertIn("created. Category: Private residence.", private_message)
+        self.assertIn("created. Category: Grid expansion.", frontier_message)
+        self.assertEqual(private.category_label, "Private residence")
+        self.assertEqual(frontier.category_label, "Grid expansion")
+        listing = self.command(CmdBuild, "/list")
+        self.assertIn(f"{private.pk}: Reading Room — Private residence; draft", listing)
+        self.assertIn(f"{frontier.pk}: New Settlement — Grid expansion; draft", listing)
+        preview = self.command(CmdBuild, "/submit")
+        self.assertIn("Category: Private residence", preview)
+        token = re.search(r"[.\w-]+:[\w-]+:[\w-]+", preview)
+        self.assertIsNotNone(token, preview)
+        frozen = self.command(CmdBuild, f"/submit {token.group()}")
+        self.assertIn("Submission", frozen)
+        self.assertIn("frozen for review. Category: Private residence.", frozen)
+
     def approve(self, project=None, actor=None):
         project, actor = project or self.project, actor or self.char2
         project.refresh_from_db()
@@ -150,9 +171,12 @@ class PlayerCommandTests(EvenniaCommandTestMixin, EvenniaTest):
         self.assertEqual(self.entry.room.db.desc, "Switches ignore case.")
 
     def test_player_values_ignore_case_and_errors_stay_readable(self):
-        self.command(CmdBuild, "/purpose Shop")
+        purpose_message = self.command(CmdBuild, "/purpose Shop")
+        self.assertIn("Purpose updated to shop. Category: Public shop or hangout.", purpose_message)
+        self.assertIn("Done.", purpose_message)
         self.project.refresh_from_db()
         self.assertEqual(self.project.purpose, "shop")
+        self.assertEqual(self.project.category_label, "Public shop or hangout")
         self.command(CmdBuild, "/terrain urban")
         self.command(CmdBuild, "/inherit Terrain")
         self.project.refresh_from_db()
@@ -439,7 +463,8 @@ class PlayerCommandTests(EvenniaCommandTestMixin, EvenniaTest):
             RoomTile.objects.filter(room=self.room1).delete()
             plane = MapPlane.objects.create(name="Player Command World", zstack="command-world")
             place_tile(self.room1, plane, 0, 0, actor=self.char1)
-        self.command(CmdFrontier, "/new New Village")
+        created = self.command(CmdFrontier, "/new New Village")
+        self.assertIn("created. Category: Grid expansion.", created)
         project = BuildProject.objects.get(owner=self.char2, name="New Village")
         self.command(CmdBuild, f"/enter {project.pk}")
         entry = project.rooms.get(entry=True)
@@ -452,6 +477,10 @@ class PlayerCommandTests(EvenniaCommandTestMixin, EvenniaTest):
         self.command(CmdBuild, f"/room #{part.entry_id}")
         self.command(CmdBuild, f"/owner #{recipient.pk}")
         self.command(CmdBuild, "/title The Quiet Teahouse")
+        purpose_message = self.command(CmdBuild, "/purpose shop")
+        self.assertIn("Purpose updated to shop. Category: Grid expansion.", purpose_message)
+        self.assertIn("Done.", purpose_message)
+        self.assertIn("Category: Grid expansion", self.command(CmdBuild, "/check"))
         self.command(CmdBuild, "/entrance the teahouse door")
         part.refresh_from_db()
         self.assertEqual(part.owner_id, recipient.pk)
@@ -474,6 +503,7 @@ class PlayerCommandTests(EvenniaCommandTestMixin, EvenniaTest):
             reason="Approved",
         )
         result = Frontier.objects.get(promotion=submission)
+        self.assertEqual(submission.category_label, "Grid expansion")
         property = Property.objects.get(part=part)
         self.assertEqual(property.owner_id, recipient.pk)
         self.assertEqual(property.departure.key, entry.room.key)

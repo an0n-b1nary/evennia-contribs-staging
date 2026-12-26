@@ -11,7 +11,7 @@ Staff review player-built homes and public growth without taking over owners' ri
 
 ## Review the frozen revision
 
-`+buildadmin` lists pending submissions. `+buildadmin <submission>` shows its frozen rooms, entrances, warnings and agreements. Choose `+buildadmin/approve <submission> # <reason>`, `/changes` or `/decline`. Each previews the decision and prints a complete confirmation command. Copy that command to apply it. Changes requested permits editing and resubmission; decline requires a new linked submission.
+`+buildadmin` lists pending submissions with their category. `+buildadmin <submission>` shows the frozen category, rooms, entrances, warnings and agreements. The category is derived from that exact snapshot: home purpose is Private residence, shop purpose is Public shop or hangout, and frontier kind is Grid expansion. All grid expansions share one category regardless of size. Choose `+buildadmin/approve <submission> # <reason>`, `/changes` or `/decline`. Each previews the decision and prints a complete confirmation command. Copy that command to apply it. Changes requested permits editing and resubmission; decline requires a new linked submission.
 
 `+buildadmin/environment <submission> # <reason>` separately previews and approves requested terrain or region changes before ordinary approval. The requested region must still be active. Without Maps, `+buildadmin/geometry <submission> # <reason>` explicitly certifies the exact compass geometry. With Maps, promotion validates cells, ports and connections. Adjacency alone never creates an exit.
 
@@ -57,7 +57,7 @@ Drafts, private homes and their maps have distinct permissions. Entry does not g
 
 ## Review jobs
 
-With the Building request form registered in Jobs, submission files a linked request pointing to its authoritative frozen snapshot. Building review and the bound Jobs decision use the same promotion services; invalid approval rolls back the ticket and property together. Linked reviews also require the relevant Jobs review permission. Without Jobs, native submissions and history remain. Quiet-review flags stay in Building even without Jobs.
+With the Building request form registered in Jobs, submission files a linked request pointing to its authoritative frozen snapshot and saves the proposal category. Existing three-question Jobs records remain reviewable with their saved answers; follow the linked Building page for their frozen category. Building review and the bound Jobs decision use the same promotion services; invalid approval rolls back the ticket and property together. Linked reviews also require the relevant Jobs review permission. Without Jobs, native submissions and history remain. Quiet-review flags stay in Building even without Jobs.
 
 With mapped entrances and interiors, promotion records the nesting on the
 property's coordinate space. For a mixed frontier, check the resulting
