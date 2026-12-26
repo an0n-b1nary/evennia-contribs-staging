@@ -1499,9 +1499,9 @@ class TestMapsOverlayProvider(EvenniaTest):
 class TestMapsOverlayWithoutRegions(EvenniaTest):
     """With no regions app there is nothing to attach lore to."""
 
+    @override_settings(LORE_REGIONS_APP_LABEL="no_such_regions")
     def test_provider_returns_an_empty_overlay(self):
-        with patch.object(maps_overlays, "_regions_model", return_value=None):
-            overlays = maps_overlays.provide(sender=None, room_ids=[self.room1.id], staff=False)
+        overlays = maps_overlays.provide(sender=None, room_ids=[self.room1.id], staff=False)
         self.assertEqual(overlays, {"has_lore": {}})
 
 
@@ -1646,6 +1646,71 @@ class TestMapsRoomPanelWiring(EvenniaTest):
         self.assertIn("lore", [section["key"] for section in sections])
 
 
+@unittest.skipUnless(apps.is_installed("evennia_regions"), "requires evennia_regions")
+class TestRoomRegion(EvenniaCommandTest):
+    """Hints, the map and the session context agree on the room's one region."""
+
+    def _region(self, name, **membership):
+        """A region holding room1, with one restricted and one public entry."""
+        region = apps.get_model("evennia_regions", "Region").objects.create(name=name)
+        _membership_model().objects.create(region=region, room=self.room1, **membership)
+        for title, privacy in (("Secret", "restricted"), ("Tale", "public")):
+            entry = _make_entry(f"{name} {title}", author=self.char1, privacy=privacy)
+            LoreRegionLink.objects.create(entry=entry, region_id=region.pk)
+        return region
+
+    def _hints(self):
+        output = self.call(CmdHint(), "", caller=self.char2)
+        titles = LoreEntry.objects.order_by("entry_number").values_list("title", flat=True)
+        return [title for title in titles if title in output]
+
+    def _context_region(self):
+        from evennia_lore.integrations.session_context import get_session_context
+
+        return get_session_context(SimpleNamespace(pk=None, room_id=self.room1.pk))["region_id"]
+
+    def _panel(self):
+        return maps_overlays.provide_detail(
+            sender=None, room_id=self.room1.pk, room=self.room1, staff=True
+        )
+
+    def _assert_region(self, region):
+        self.assertEqual(self._hints(), [f"{region.name} Secret"])
+        self.assertEqual(
+            [item["label"] for item in self._panel()["lore"]["items"]],
+            [f"{region.name} Secret", f"{region.name} Tale"],
+        )
+        self.assertEqual(self._context_region(), region.pk)
+
+    def test_flagged_primary_beats_an_earlier_membership(self):
+        self._region("Fog")
+        self._assert_region(self._region("Coast", is_primary=True))
+
+    def test_archived_primary_falls_back_to_the_earliest_live_region(self):
+        sunken = self._region("Sunken", is_primary=True)
+        coast = self._region("Coast")
+        self._region("Fog")
+        sunken.archive()
+        self._assert_region(coast)
+
+    def test_only_an_archived_region_means_no_region(self):
+        sunken = self._region("Sunken", is_primary=True)
+        _make_entry("Room Secret", author=self.char1, privacy="restricted").rooms.add(self.room1)
+        sunken.archive()
+        self.assertEqual(self._hints(), ["Room Secret"])
+        self.assertIsNone(self._context_region())
+        self.assertEqual(self._panel(), {})
+        pins = maps_overlays.provide(sender=None, room_ids=[self.room1.pk], staff=False)
+        self.assertEqual(pins, {"has_lore": {}})
+
+
+@override_settings(LORE_REGIONS_APP_LABEL="no_such_regions")
+class TestRoomRegionWithoutRegions(EvenniaCommandTest):
+    def test_hints_still_list_room_entries(self):
+        _make_entry("Room Secret", author=self.char1, privacy="restricted").rooms.add(self.room1)
+        self.assertIn("Room Secret", self.call(CmdHint(), "", caller=self.char2))
+
+
 # ---------------------------------------------------------------------------
 # Shipped LORE_SESSION_CONTEXT_PROVIDER (integrations/session_context.py)
 # ---------------------------------------------------------------------------
@@ -1725,7 +1790,7 @@ class TestShippedSessionContextProvider(EvenniaTest):
     def test_a_failing_part_is_logged_and_the_rest_survive(self):
         with (
             patch(
-                "evennia_lore.integrations.session_context._region_id",
+                "evennia_lore.integrations.session_context.region_id_for_room",
                 side_effect=RuntimeError("regions broke"),
             ),
             self.assertLogs("evennia", level="ERROR") as logs,

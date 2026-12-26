@@ -38,6 +38,7 @@ from evennia_lore.models import (
     LoreTag,
     LoreVersion,
 )
+from evennia_lore.regions import region_id_for_room
 
 try:
     from evennia_accessibility import uses_screenreader
@@ -1433,21 +1434,12 @@ class CmdHint(StrictSwitchMixin, MuxCommand):
 
         room_entries = qs.filter(rooms=room)
 
-        # Region-linked entries — gated on regions app being present
         region_entries = LoreEntry.objects.none()
-        try:
-            from django.apps import apps as django_apps
-
-            regions_label = getattr(settings, "LORE_REGIONS_APP_LABEL", "evennia_regions")
-            RegionMembership = django_apps.get_model(regions_label, "RegionMembership")
-            membership = RegionMembership.objects.filter(room=room).first()
-            if membership:
-                region_entry_ids = LoreRegionLink.objects.filter(
-                    region_id=membership.region_id
-                ).values_list("entry_id", flat=True)
-                region_entries = qs.filter(pk__in=region_entry_ids)
-        except Exception:
-            pass
+        region_id = region_id_for_room(room.pk)
+        if region_id is not None:
+            region_entries = qs.filter(
+                pk__in=LoreRegionLink.objects.filter(region_id=region_id).values("entry_id")
+            )
 
         combined = (room_entries | region_entries).distinct()
 

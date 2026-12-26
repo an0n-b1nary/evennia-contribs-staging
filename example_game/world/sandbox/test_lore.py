@@ -133,7 +133,7 @@ class LoreLayerSeams(EvenniaCommandTest):
         self.assertEqual((entry.kind, entry.accuracy), ("legend", "open"))
 
 
-class SeededLoreSeams(SeededSandboxMixin, EvenniaTest):
+class SeededLoreSeams(SeededSandboxMixin, EvenniaCommandTest):
     character_typeclass = Character
     room_typeclass = Room
 
@@ -193,6 +193,33 @@ class SeededLoreSeams(SeededSandboxMixin, EvenniaTest):
         self.assertIn("Legend", html)
         self.assertIn("sealed until the story settles this", html)
         self.assertNotIn(legend.sealed_notes, html)
+
+    def test_hints_and_discovery_skip_the_archived_undercity(self):
+        from types import SimpleNamespace
+
+        from evennia_lore.commands import CmdHint
+        from evennia_lore.integrations.session_context import get_session_context
+        from evennia_lore.models import LoreRegionLink
+        from evennia_regions.models import Region
+
+        regions = {}
+        for slug in ("undercity", "waterfront", "commons"):
+            region = Region.all_objects.get(name=content.REGIONS_BY_SLUG[slug]["name"])
+            regions[slug] = region.pk
+            entry = LoreEntry.create_entry(
+                title=f"Secret of the {slug}", author=self.char1, privacy="restricted"
+            )
+            LoreRegionLink.objects.create(entry=entry, region_id=region.pk)
+        for room_slug, region_slug in (("cistern", "waterfront"), ("market", "commons")):
+            with self.subTest(room=room_slug):
+                room = Room.objects.get(db_key=content.IC_ROOMS_BY_SLUG[room_slug].name)
+                self.char2.location = room
+                output = self.call(CmdHint(), "", caller=self.char2)
+                for slug in regions:
+                    shown = f"Secret of the {slug}" in output
+                    self.assertEqual(shown, slug == region_slug, slug)
+                context = get_session_context(SimpleNamespace(pk=None, room_id=room.pk))
+                self.assertEqual(context["region_id"], regions[region_slug])
 
     def test_lore_guide_pages_load_with_the_game_guides(self):
         from evennia_guides import pages

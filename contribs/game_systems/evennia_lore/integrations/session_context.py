@@ -12,8 +12,8 @@ RP session happened. This provider answers that from the sibling contribs::
     )
 
 * ``room_id``: the session's room.
-* ``region_id``: the room's primary region (``RegionMembership.primary_for``)
-  from the app at ``LORE_REGIONS_APP_LABEL``.
+* ``region_id``: the room's primary region, skipping archived regions, from
+  the app at ``LORE_REGIONS_APP_LABEL``.
 * ``thread_ids``: plot threads linked to any scene the session overlapped:
   the session's ``scene_links`` (evennia-rptracker's ``RPSessionSceneLink``),
   then ``ScenePlotLink`` from the app at ``LORE_PLOTS_APP_LABEL``.
@@ -29,6 +29,8 @@ import logging
 from django.apps import apps
 from django.conf import settings
 
+from evennia_lore.regions import region_id_for_room
+
 logger = logging.getLogger("evennia")
 
 
@@ -41,18 +43,6 @@ def _partner_model(setting, default_label, model_name):
         return apps.get_model(label, model_name)
     except LookupError:
         return None
-
-
-def _region_id(room_id):
-    if room_id is None:
-        return None
-    membership_model = _partner_model(
-        "LORE_REGIONS_APP_LABEL", "evennia_regions", "RegionMembership"
-    )
-    if membership_model is None:
-        return None
-    membership = membership_model.primary_for(room_id)
-    return membership.region_id if membership else None
 
 
 def _thread_ids(session):
@@ -80,7 +70,7 @@ def get_session_context(session):
     region_id = None
     thread_ids = set()
     try:
-        region_id = _region_id(room_id)
+        region_id = region_id_for_room(room_id)
     except Exception:
         logger.exception("lore session context: region lookup failed for room #%s", room_id)
     try:
