@@ -1,11 +1,11 @@
 {% extends "website/base.html" %}
 {% block content %}
 <h1>Building</h1>
-<p>Draft a home or a public frontier, collaborate on a settlement, and submit an exact revision for staff review.</p>
+<p>Draft a private residence or public shop or hangout, collaborate on a grid expansion, and submit an exact revision for staff review.</p>
 <p><a href="{% url 'evennia_building:frontier-list' %}">Explore frontier growth</a></p>
-{% if pending_reviews %}<h2>Pending staff review</h2><ul>{% for submission in pending_reviews %}<li><a href="{% url 'evennia_building:submission' submission.pk %}">{{ submission.project.name }} — revision {{ submission.revision }}</a></li>{% endfor %}</ul>{% endif %}
+{% if pending_reviews %}<h2>Pending staff review</h2><ul>{% for submission in pending_reviews %}<li><a href="{% url 'evennia_building:submission' submission.pk %}">{{ submission.project.name }} — revision {{ submission.revision }}</a> — {{ submission.category_label }}</li>{% endfor %}</ul>{% endif %}
 <h2>Projects</h2>
-<ul>{% for project in projects %}<li><a href="{% url 'evennia_building:project' project.pk %}">{{ project.name }}</a> — {{ project.state }}</li>{% empty %}<li>No projects yet.</li>{% endfor %}</ul>
+<ul>{% for project in projects %}<li><a href="{% url 'evennia_building:project' project.pk %}">{{ project.name }}</a> — {{ project.category_label }}; {{ project.state }}</li>{% empty %}<li>No projects yet.</li>{% endfor %}</ul>
 <h2>Homes</h2>
 <ul>{% for property in properties %}<li><a href="{% url 'evennia_building:property' property.pk %}">{{ property.name }}</a></li>{% empty %}<li>No homes available.</li>{% endfor %}</ul>
 <h2>Invitations</h2>
@@ -16,5 +16,6 @@
 {% if quiet_flags %}<h2>Quiet properties for staff review</h2><ul>{% for flag in quiet_flags %}<li><a href="{% url 'evennia_building:property' flag.property_id %}">{{ flag.property.name }}</a>: {{ flag.reason }}. Last played: {{ flag.last_played|default:"unknown" }}. No rights have changed.</li>{% endfor %}</ul>{% endif %}
 {% if steward_flags %}<h2>Quiet stewards for staff review</h2><ul>{% for flag in steward_flags %}<li><a href="{% url 'evennia_building:frontier' flag.room.frontier_id %}">{{ flag.room.frontier.name }}</a> — {{ flag.room.room.key }}; steward {{ flag.room.steward_name }}. Last played: {{ flag.last_played|default:"unknown" }}. Review only; no rights have changed.</li>{% endfor %}</ul>{% endif %}
 <h2>New project</h2>
+<p>Private residences and public shops or hangouts should explain their purpose and entrance. A grid expansion should explain how its rooms and routes fit the surrounding world.</p>
 <form method="post">{% csrf_token %}{{ form.as_p }}<button type="submit">Create draft</button></form>
 {% endblock %}

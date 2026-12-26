@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-12-26
+
+- Show derived proposal categories in Building commands, web pages and staff review. Linked Jobs requests now save the category while preserving exact legacy-schema bindings and frozen Building snapshots.
+
 ## [0.7.3] - 2026-12-25
 
 - Add a resident's separate Places-management grant, with independent in-game and property-form grant/revoke actions. Changing fixture-install rights preserves the Places grant.

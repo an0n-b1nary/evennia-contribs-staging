@@ -15,6 +15,7 @@ from evennia_links.transactions import atomic_objects
 from . import attachments, collaboration, frontier, services
 from . import command_support as support
 from .access import is_staff, ownership, require_revealed
+from .categories import GRID_EXPANSION
 from .models import (
     Frontier,
     FrontierRoom,
@@ -193,14 +194,14 @@ class CmdBuild(BuildingCommand):
 
     +build                         List your projects.
     +build <project>               Inspect a project.
-    +build/new <name>              Start an interior project.
+    +build/new <name>              Start a private residence proposal.
     +build/enter <project>         Enter a draft.
     +build/room <room>             Move to a room within the current draft.
     +build/leave                   Leave a draft.
     +build/name <text>             Name the current room.
     +build/desc <text>             Describe the current room.
     +build/title <text>            Name the project or current interior boundary.
-    +build/purpose <home or shop>  Set its purpose.
+    +build/purpose <home or shop>  Choose a private residence or public shop/hangout.
     +build/dig <direction>=<name>  Add a neighbouring room and both doors.
     +build/dig <name>              Begin an explicit room plan.
     +build/x <integer>             Set its x coordinate.
@@ -219,7 +220,7 @@ class CmdBuild(BuildingCommand):
     +build/terrain <tags>          Request comma-listed terrain tags.
     +build/region <region>         Request a primary region, or 'none'.
     +build/inherit <field>         Clear a terrain or region request.
-    +build/interior <name>         Add an interior to the current frontier street.
+    +build/interior <name>         Add an interior to the current grid expansion.
     +build/owner <character>       Assign this interior's proposed owner.
     +build/connect <room>=<direction>  Propose a public grid connection.
     +build/disconnect <direction>  Remove that proposed grid connection.
@@ -232,7 +233,10 @@ class CmdBuild(BuildingCommand):
     Stand in the project for edits. Room references use names or room #numbers.
     A room plan starts at the current coordinates; change a field before finishing.
     +collab, +property, +consent, +passage and +frontier handle their own tasks.
-    Staff review and administration use +buildadmin.
+    Project purposes select Private residence (home) or Public shop or hangout (shop).
+    Frontier projects are always Grid expansion, including a new settlement. Routine interiors
+    should explain their purpose and entrance; grid expansions should explain their rooms and
+    routes in relation to the surrounding world. Staff review and administration use +buildadmin.
     """
 
     key = "+build"
@@ -285,7 +289,7 @@ class CmdBuild(BuildingCommand):
             else:
                 actor.msg(
                     "\n".join(
-                        f"{obj.pk}: {obj.name} — {obj.state}"
+                        f"{obj.pk}: {obj.name} — {obj.category_label}; {obj.state}"
                         for obj in collaboration.visible_projects(actor)
                     )
                     or "No projects. Start with +build/new <name>."
@@ -293,7 +297,9 @@ class CmdBuild(BuildingCommand):
             return
         if switch == "new":
             obj = services.new_project(actor, self.bare())
-            actor.msg(f"Project {obj.pk} created. Use +build/enter {obj.pk}.")
+            actor.msg(
+                f"Project {obj.pk} created. Category: {obj.category_label}. Use +build/enter {obj.pk}."
+            )
             return
         if switch == "enter":
             services.enter(actor, support.project(actor, self.bare()))
@@ -322,9 +328,13 @@ class CmdBuild(BuildingCommand):
             elif source.part_id:
                 kwargs = {"name" if switch == "title" else "purpose": value}
                 services.edit_part(actor, obj, source.part, expected_version=obj.version, **kwargs)
+                category = GRID_EXPANSION
             else:
                 kwargs = {"name" if switch == "title" else "purpose": value}
-                services.edit_project(actor, obj, expected_version=obj.version, **kwargs)
+                obj = services.edit_project(actor, obj, expected_version=obj.version, **kwargs)
+                category = obj.category_label
+            if switch == "purpose":
+                actor.msg(f"Purpose updated to {value}. Category: {category}.")
         elif switch == "dig":
             if actor.attributes.has(support.DRAFT_KEY):
                 raise ValidationError("Finish or cancel your existing room plan first.")
@@ -535,7 +545,9 @@ class CmdBuild(BuildingCommand):
                 submission = services.submit(
                     actor, obj, expected_version=obj.version, acknowledgement=wording
                 )
-                actor.msg(f"Submission {submission.pk} frozen for review.")
+                actor.msg(
+                    f"Submission {submission.pk} frozen for review. Category: {submission.category_label}."
+                )
         elif switch == "withdraw":
             value, reason = support.token_reason(self.bare())
             submission = obj.submissions.order_by("-revision").first()
@@ -987,7 +999,7 @@ class CmdFrontier(BuildingCommand):
     """Propose public growth and maintain the room you steward.
 
     +frontier [<area>]             List or inspect public frontier areas.
-    +frontier/new <name>           Start a frontier project; edit it with +build.
+    +frontier/new <name>           Start a Grid expansion project; edit it with +build.
     +frontier/desc <text>          Maintain the current public room's description.
     +frontier/mood <text>          Set its mood.
     +frontier/relinquish [<token>] # <reason>  Preview, then give up stewardship.
@@ -1020,7 +1032,9 @@ class CmdFrontier(BuildingCommand):
                 )
         elif switch == "new":
             obj = services.new_project(actor, self.bare(), kind="frontier")
-            actor.msg(f"Frontier project {obj.pk} created. Use +build/enter {obj.pk}.")
+            actor.msg(
+                f"Frontier project {obj.pk} created. Category: {obj.category_label}. Use +build/enter {obj.pk}."
+            )
         elif switch in {"desc", "mood"}:
             kwargs = {"description" if switch == "desc" else "mood": self.bare(prose=True)}
             frontier.edit_room(actor, actor.location, **kwargs)

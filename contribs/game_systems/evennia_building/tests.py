@@ -1,12 +1,13 @@
 """Behavioral tests shared by full-partner and core-only fresh-process profiles."""
 
+import re
 from unittest.mock import patch
 
 from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.test import RequestFactory, override_settings
-from django.urls import include, path
+from django.urls import include, path, reverse
 from evennia.objects.models import ObjectDB
 from evennia.utils.create import create_object
 from evennia.utils.test_resources import EvenniaCommandTestMixin, EvenniaTest
@@ -116,6 +117,479 @@ class TestInteriors(EvenniaCommandTestMixin, EvenniaTest):
             x=0,
             y=0,
         )
+
+    def test_category_derivation_handles_legacy_snapshots_and_frontier_precedence(self):
+        from .categories import (
+            GRID_EXPANSION,
+            PRIVATE_RESIDENCE,
+            PUBLIC_SHOP_OR_HANGOUT,
+            UNCLASSIFIED,
+            category_label,
+            snapshot_category_label,
+        )
+
+        self.assertEqual(self.project.category_label, PRIVATE_RESIDENCE)
+        self.assertEqual(
+            BuildProject(kind="interior", purpose="shop").category_label,
+            PUBLIC_SHOP_OR_HANGOUT,
+        )
+        self.assertEqual(category_label("frontier", "home"), GRID_EXPANSION)
+        self.assertEqual(category_label("frontier", "shop"), GRID_EXPANSION)
+        self.assertEqual(snapshot_category_label({"purpose": "home"}), PRIVATE_RESIDENCE)
+        self.assertEqual(
+            snapshot_category_label({"kind": "interior", "purpose": "shop"}),
+            PUBLIC_SHOP_OR_HANGOUT,
+        )
+        self.assertEqual(
+            snapshot_category_label({"kind": "frontier", "purpose": "home"}), GRID_EXPANSION
+        )
+        self.assertEqual(
+            snapshot_category_label({"kind": ["malformed"], "purpose": "home"}), UNCLASSIFIED
+        )
+        self.assertEqual(
+            BuildSubmission(snapshot={"purpose": "home"}).category_label, PRIVATE_RESIDENCE
+        )
+
+    def test_web_category_rows_follow_each_frozen_revision(self):
+        from . import views
+
+        creation_form = views.ProjectForm().as_p()
+        self.assertIn("Private residence", creation_form)
+        self.assertIn("Public shop or hangout", creation_form)
+        self.assertIn("Grid expansion (public frontier or settlement)", creation_form)
+        purpose_form = views.ActionForm(actions={"purpose"}, selected="purpose").as_p()
+        self.assertIn("Private residence", purpose_form)
+        self.assertIn("Public shop or hangout", purpose_form)
+        self.assertIn("remains a Grid expansion", purpose_form)
+
+        first = self.submit()
+        services.withdraw(
+            self.char2, first, expected_revision=first.revision, reason="Revise category"
+        )
+        self.project.refresh_from_db()
+        services.edit_project(
+            self.char2, self.project, purpose="shop", expected_version=self.project.version
+        )
+        second = self.submit()
+
+        request = RequestFactory().get("/building/")
+        request.user = self.account2
+        request.session = {}
+        with patch("evennia_building.views.web_character", return_value=self.char2):
+            project_html = views.index(request).content.decode()
+            detail_html = views.project_detail(request, self.project.pk).content.decode()
+            first_html = views.submission_detail(request, first.pk).content.decode()
+            second_html = views.submission_detail(request, second.pk).content.decode()
+
+        project_url = reverse("evennia_building:project", args=[self.project.pk])
+        project_item = next(
+            item
+            for item in re.findall(r"<li\b[^>]*>.*?</li>", project_html, re.DOTALL)
+            if f'href="{project_url}"' in item
+        )
+        self.assertIn("Public shop or hangout", project_item)
+        self.assertIn("Category: Public shop or hangout", detail_html)
+        self.assertIn("Revision 1</a> — Private residence", detail_html)
+        self.assertIn("Revision 2</a> — Public shop or hangout", detail_html)
+        self.assertIn("Category: Private residence", first_html)
+        self.assertIn("Category: Public shop or hangout", second_html)
+
+        request.user = self.account
+        with patch("evennia_building.views.web_character", return_value=self.char1):
+            staff_html = views.index(request).content.decode()
+        submission_url = reverse("evennia_building:submission", args=[second.pk])
+        pending_item = next(
+            item
+            for item in re.findall(r"<li\b[^>]*>.*?</li>", staff_html, re.DOTALL)
+            if f'href="{submission_url}"' in item
+        )
+        self.assertIn("revision 2</a> — Public shop or hangout", pending_item)
+
+    def test_jobs_binding_uses_saved_schema_for_legacy_and_current_revisions(self):
+        if not apps.is_installed("evennia_jobs"):
+            self.skipTest("Jobs is intentionally absent")
+        from copy import deepcopy
+
+        from evennia_jobs.models import RequestSubmission
+
+        from .jobs import _binding
+
+        first = self.submit()
+        linked = RequestSubmission.objects.get(pk=first.jobs_submission_id)
+        self.assertEqual(linked.answers["category"], "Private residence")
+        self.assertEqual(set(linked.answers), {"snapshot", "summary", "link", "category"})
+        legacy_schema = deepcopy(linked.schema)
+        legacy_schema["questions"] = [
+            question for question in legacy_schema["questions"] if question["key"] != "category"
+        ]
+        legacy_answers = {
+            "snapshot": first.fingerprint,
+            "summary": f"{first.snapshot['name']} — revision {first.revision}, {len(first.snapshot['rooms'])} rooms",
+            "link": f"/building/submissions/{first.pk}/",
+        }
+        linked.schema["questions"] = [
+            question for question in linked.schema["questions"] if question["key"] != "category"
+        ]
+        linked.answers = legacy_answers
+        linked.save(update_fields=["schema", "answers"])
+        self.assertEqual(linked.answers, legacy_answers)
+        self.assertEqual(_binding(linked).pk, first.pk)
+
+        services.review(
+            self.char1,
+            first,
+            expected_revision=first.revision,
+            outcome="changes_requested",
+            reason="Please revise this proposal.",
+        )
+        first_snapshot = deepcopy(first.snapshot)
+        first_fingerprint = first.fingerprint
+        self.project.refresh_from_db()
+        services.edit_project(
+            self.char2,
+            self.project,
+            purpose="shop",
+            expected_version=self.project.version,
+        )
+        second = self.submit()
+        revised = RequestSubmission.objects.get(pk=second.jobs_submission_id)
+        self.assertEqual(revised.job_id, linked.job_id)
+        self.assertEqual(revised.answers["category"], "Public shop or hangout")
+        self.assertEqual(_binding(revised).pk, second.pk)
+        first.refresh_from_db()
+        self.assertEqual(first.snapshot, first_snapshot)
+        self.assertEqual(first.fingerprint, first_fingerprint)
+        self.assertEqual(first.category_label, "Private residence")
+        self.assertEqual(second.category_label, "Public shop or hangout")
+        linked.refresh_from_db()
+        self.assertEqual(linked.schema, legacy_schema)
+        self.assertEqual(linked.answers, legacy_answers)
+        decision = services.review(
+            self.char1,
+            second,
+            expected_revision=second.revision,
+            outcome="approved",
+            reason="Approve the shop revision.",
+        )
+        replay = services.review(
+            self.char1,
+            second,
+            expected_revision=second.revision,
+            outcome="approved",
+            reason="Approve the shop revision.",
+        )
+        self.assertEqual(replay.pk, decision.pk)
+        self.assertEqual(BuildReview.objects.get(submission=first).outcome, "changes_requested")
+        self.assertEqual(BuildReview.objects.get(submission=second).outcome, "approved")
+        self.assertEqual(Property.objects.filter(promotion=second).count(), 1)
+
+    def test_old_jobs_form_approval_promotes_and_replays_once(self):
+        if not apps.is_installed("evennia_jobs"):
+            self.skipTest("Jobs is intentionally absent")
+        from copy import deepcopy
+
+        from evennia_jobs.models import RequestDecision, RequestSubmission
+
+        old_form = deepcopy(FORM)
+        old_form["questions"] = [
+            question for question in old_form["questions"] if question["key"] != "category"
+        ]
+
+        def original_three_answers(submission):
+            return {
+                "snapshot": submission.fingerprint,
+                "summary": f"{submission.snapshot['name']} — revision {submission.revision}, {len(submission.snapshot['rooms'])} rooms",
+                "link": f"/building/submissions/{submission.pk}/",
+            }
+
+        with override_settings(JOBS_REQUEST_FORMS={FORM_KEY: old_form}):
+            from evennia_jobs.requests import get_request_form
+
+            expected_old_schema = get_request_form(FORM_KEY, owner="evennia_building")
+            with patch("evennia_building.jobs.answers_for", side_effect=original_three_answers):
+                submission = self.submit()
+
+        linked = RequestSubmission.objects.get(pk=submission.jobs_submission_id)
+        expected_answers = {
+            "snapshot": submission.fingerprint,
+            "summary": f"{submission.snapshot['name']} — revision {submission.revision}, {len(submission.snapshot['rooms'])} rooms",
+            "link": f"/building/submissions/{submission.pk}/",
+        }
+        self.assertEqual(linked.schema, expected_old_schema)
+        self.assertEqual(linked.answers, expected_answers)
+        self.assertEqual(submission.category_label, "Private residence")
+
+        from . import views
+
+        request = RequestFactory().get("/building/")
+        request.user = self.account2
+        request.session = {}
+        with patch("evennia_building.views.web_character", return_value=self.char2):
+            old_submission_html = views.submission_detail(request, submission.pk).content.decode()
+        self.assertIn("Category: Private residence", old_submission_html)
+
+        decision = services.review(
+            self.char1,
+            submission,
+            expected_revision=submission.revision,
+            outcome="approved",
+            reason="Approve this legacy residence.",
+        )
+        replay = services.review(
+            self.char1,
+            submission,
+            expected_revision=submission.revision,
+            outcome="approved",
+            reason="Approve this legacy residence.",
+        )
+        linked.refresh_from_db()
+        self.assertEqual(linked.schema, expected_old_schema)
+        self.assertEqual(linked.answers, expected_answers)
+        self.assertEqual(replay.pk, decision.pk)
+        self.assertEqual(RequestDecision.objects.filter(submission=linked).count(), 1)
+        self.assertEqual(BuildReview.objects.filter(submission=submission).count(), 1)
+        self.assertEqual(Property.objects.filter(promotion=submission).count(), 1)
+
+    def test_web_purpose_post_draft_and_submit_keep_category_scoped(self):
+        from . import views
+
+        def call_view(view, data=None, *, query=""):
+            request = (
+                RequestFactory().post(f"/building/{query}", data)
+                if data is not None
+                else RequestFactory().get(f"/building/{query}")
+            )
+            request.user = self.account2
+            request.session = {}
+            with patch("evennia_building.views.web_character", return_value=self.char2):
+                return (
+                    view(request, self.project.pk)
+                    if view is views.project_detail
+                    else view(request)
+                )
+
+        creation_response = call_view(
+            views.index,
+            {"name": "Web shop", "kind": "interior", "purpose": "shop"},
+        )
+        self.assertEqual(creation_response.status_code, 302)
+        project_item = BuildProject.objects.get(name="Web shop")
+        self.assertEqual(project_item.category_label, "Public shop or hangout")
+        created_projects_html = call_view(views.index).content.decode()
+        created_project_url = reverse("evennia_building:project", args=[project_item.pk])
+        created_project_item = next(
+            item
+            for item in re.findall(r"<li\b[^>]*>.*?</li>", created_projects_html, re.DOTALL)
+            if f'href="{created_project_url}"' in item
+        )
+        self.assertIn("Public shop or hangout", created_project_item)
+        self.assertEqual(self.project.purpose, "home")
+
+        purpose_response = call_view(
+            views.project_detail,
+            {"action": "purpose", "version": self.project.version, "value": "shop"},
+        )
+        self.assertEqual(purpose_response.status_code, 302)
+        self.project.refresh_from_db()
+        draft_response = call_view(views.project_detail, query="?action=submit")
+        draft_html = draft_response.content.decode()
+        self.assertIn("Category: Public shop or hangout", draft_html)
+        self.assertIn('value="submit"', draft_html)
+        self.assertIn(ACK, draft_html)
+
+        submit_response = call_view(
+            views.project_detail,
+            {
+                "action": "submit",
+                "version": self.project.version,
+                "acknowledgement": ACK,
+            },
+        )
+        self.assertEqual(submit_response.status_code, 302)
+        submission = self.project.submissions.get()
+        self.assertEqual(submission.category_label, "Public shop or hangout")
+        detail_response = call_view(views.project_detail)
+        detail_html = detail_response.content.decode()
+        self.assertIn("Category: Public shop or hangout", detail_html)
+        self.assertIn("Revision 1</a> — Public shop or hangout", detail_html)
+        staff_user = self.account
+        request = RequestFactory().get("/building/")
+        request.user = staff_user
+        request.session = {}
+        with patch("evennia_building.views.web_character", return_value=self.char1):
+            staff_html = views.index(request).content.decode()
+        submission_url = reverse("evennia_building:submission", args=[submission.pk])
+        pending_item = next(
+            item
+            for item in re.findall(r"<li\b[^>]*>.*?</li>", staff_html, re.DOTALL)
+            if f'href="{submission_url}"' in item
+        )
+        self.assertIn("Public shop or hangout", pending_item)
+
+    def test_jobs_binding_rejects_malformed_saved_schema_and_wrong_category(self):
+        if not apps.is_installed("evennia_jobs"):
+            self.skipTest("Jobs is intentionally absent")
+        from copy import deepcopy
+
+        from evennia_jobs.models import RequestDecision, RequestSubmission
+
+        from .jobs import _binding
+
+        submission = self.submit()
+        linked = RequestSubmission.objects.get(pk=submission.jobs_submission_id)
+        original_schema = deepcopy(linked.schema)
+        without_category = deepcopy(original_schema)
+        without_category["questions"] = [
+            question for question in without_category["questions"] if question["key"] != "category"
+        ]
+        malformed = (
+            None,
+            {"owner": "evennia_building"},
+            {"owner": "evennia_building", "questions": None},
+            {"owner": "evennia_building", "questions": "not a list"},
+            {"owner": "evennia_building", "questions": [None]},
+            {"owner": "evennia_building", "questions": [{"label": "Missing key"}]},
+            {"owner": "evennia_building", "questions": [{"key": 1}]},
+            {
+                "owner": "evennia_building",
+                "questions": [{"key": "snapshot"}, {"key": "snapshot"}],
+            },
+            without_category,
+        )
+        for schema in malformed:
+            with self.subTest(schema=schema):
+                linked.schema = schema
+                with self.assertRaisesMessage(ValidationError, "authentic Building snapshot"):
+                    _binding(linked)
+        linked.schema = original_schema
+
+        original_answers = deepcopy(linked.answers)
+        for answers in (
+            {key: value for key, value in original_answers.items() if key != "category"},
+            {**original_answers, "category": "Grid expansion"},
+        ):
+            with self.subTest(answers=answers):
+                linked.answers = answers
+                with self.assertRaisesMessage(ValidationError, "authentic Building snapshot"):
+                    _binding(linked)
+        linked.answers = original_answers
+
+        linked.schema = {"owner": "evennia_building"}
+        linked.save(update_fields=["schema"])
+        with self.assertRaisesMessage(ValidationError, "authentic Building snapshot"):
+            services.review(
+                self.char1,
+                submission,
+                expected_revision=submission.revision,
+                outcome="approved",
+                reason="Malformed saved question list.",
+            )
+        self.assertFalse(RequestDecision.objects.exists())
+        self.assertFalse(BuildReview.objects.exists())
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.state, "submitted")
+
+    def test_legacy_jobs_binding_can_withdraw_without_changing_its_saved_answers(self):
+        if not apps.is_installed("evennia_jobs"):
+            self.skipTest("Jobs is intentionally absent")
+        from copy import deepcopy
+
+        from evennia_jobs.models import RequestSubmission
+
+        submission = self.submit()
+        linked = RequestSubmission.objects.get(pk=submission.jobs_submission_id)
+        linked.schema["questions"] = [
+            question for question in linked.schema["questions"] if question["key"] != "category"
+        ]
+        expected_answers = {
+            "snapshot": submission.fingerprint,
+            "summary": f"{submission.snapshot['name']} — revision {submission.revision}, {len(submission.snapshot['rooms'])} rooms",
+            "link": f"/building/submissions/{submission.pk}/",
+        }
+        expected_schema = deepcopy(linked.schema)
+        linked.answers = expected_answers
+        linked.save(update_fields=["schema", "answers"])
+        services.withdraw(
+            self.char2,
+            submission,
+            expected_revision=submission.revision,
+            reason="Legacy withdrawal",
+        )
+        linked.refresh_from_db()
+        self.assertEqual(linked.schema, expected_schema)
+        self.assertEqual(linked.answers, expected_answers)
+        self.assertEqual(BuildReview.objects.get(submission=submission).outcome, "withdrawn")
+
+    def test_obsolete_jobs_form_submission_rolls_back_and_retries_with_current_form(self):
+        if not apps.is_installed("evennia_jobs"):
+            self.skipTest("Jobs is intentionally absent")
+        from copy import deepcopy
+
+        from evennia_jobs.models import RequestSubmission
+
+        obsolete_form = deepcopy(FORM)
+        obsolete_form["questions"] = [
+            question for question in obsolete_form["questions"] if question["key"] != "category"
+        ]
+        old_version = self.project.version
+        with (
+            override_settings(JOBS_REQUEST_FORMS={FORM_KEY: obsolete_form}),
+            self.assertRaises(ValidationError),
+        ):
+            self.submit()
+
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.state, "draft")
+        self.assertEqual(self.project.version, old_version)
+        self.assertFalse(self.project.submissions.exists())
+        self.assertFalse(self.project.audit.filter(action="submitted").exists())
+        self.assertFalse(RequestSubmission.objects.exists())
+
+        submission = self.submit()
+        self.assertEqual(submission.revision, 1)
+        self.assertEqual(self.project.submissions.count(), 1)
+        self.assertEqual(self.project.audit.filter(action="submitted").count(), 1)
+        self.assertEqual(RequestSubmission.objects.count(), 1)
+
+    def test_wrong_persisted_jobs_category_rolls_back_withdrawal_then_recovers(self):
+        if not apps.is_installed("evennia_jobs"):
+            self.skipTest("Jobs is intentionally absent")
+        from copy import deepcopy
+
+        from evennia_jobs.models import RequestDecision, RequestSubmission, RequestWithdrawal
+
+        submission = self.submit()
+        linked = RequestSubmission.objects.get(pk=submission.jobs_submission_id)
+        original_answers = deepcopy(linked.answers)
+        linked.answers = {**original_answers, "category": "Private residence?"}
+        linked.save(update_fields=["answers"])
+
+        with self.assertRaisesMessage(ValidationError, "authentic Building snapshot"):
+            services.withdraw(
+                self.char2,
+                submission,
+                expected_revision=submission.revision,
+                reason="Withdraw after category tampering.",
+            )
+        linked.refresh_from_db()
+        self.assertEqual(linked.answers["category"], "Private residence?")
+        self.assertFalse(RequestWithdrawal.objects.filter(submission=linked).exists())
+        self.assertFalse(RequestDecision.objects.filter(submission=linked).exists())
+        self.assertFalse(BuildReview.objects.filter(submission=submission).exists())
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.state, "submitted")
+        self.assertIn(submission, services.pending_submissions())
+
+        linked.answers = original_answers
+        linked.save(update_fields=["answers"])
+        services.withdraw(
+            self.char2,
+            submission,
+            expected_revision=submission.revision,
+            reason="Withdraw after restoring the saved category.",
+        )
+        self.assertEqual(RequestWithdrawal.objects.filter(submission=linked).count(), 1)
+        self.assertEqual(BuildReview.objects.get(submission=submission).outcome, "withdrawn")
 
     def test_isolation_and_no_general_builder_rights(self):
         room = self.entry.room
