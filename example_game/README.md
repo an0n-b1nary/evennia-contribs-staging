@@ -425,10 +425,10 @@ the queue. A queue that is not installed, does not apply or cannot be counted is
 left out rather than shown as empty.
 
 The Django admin index and sidebar list models under those same groups, then
-"Accounts and game system", then a collapsed "History and audit" for records of
-what already happened. The tables are beside the dashboard's, and
-`world/sandbox/test_admin_index.py` fails when a registered model is in none of
-them. A model with no place still shows, under "Other".
+"Accounts and game system", then "History and audit", closed at first on the
+index, for records of what already happened. The tables are beside the
+dashboard's, and `world/sandbox/test_admin_index.py` fails when a registered
+model is in none of them. A model with no place still shows, under "Other".
 
 The navbar's **Guide** dropdown links Start here, the full index, the design
 principles and the glossary. Staff also get **Staff guides**, which opens

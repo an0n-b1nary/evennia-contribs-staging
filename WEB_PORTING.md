@@ -90,8 +90,8 @@ capitalization, and rows appear in table order. Put a model in:
 
 - `ADMIN_GROUPS`, under the task staff open it for;
 - `ADMIN_HISTORY`, for rows that record what already happened and that staff do
-  not work on. These are shown last, in a section that starts closed on the index
-  and open in the sidebar;
+  not work on. These are shown after the task groups, in a section that starts
+  closed on the index and open in the sidebar;
 - `ADMIN_OTHER`, to leave it under "Other" on purpose.
 
 An entry whose contrib is not installed is skipped, and a group with nothing to
@@ -99,9 +99,10 @@ show is left out. A registered model in none of the tables still appears, under
 "Other", but the test fails until it is given a place. Add the host's own models
 to the tables and drop the entries it does not register: another test fails on
 those, to catch misspellings. Some of the page tests use the sandbox's boards,
-plots, maps and regions; change those to apps the host has. The host's model
-permissions still decide what each viewer sees. Each app's own page, and every
-list and form, keeps its address.
+plots, maps and regions; change those to apps the host has. With
+`EVENNIA_ADMIN = True`, also change `"/admin/"` to `"/admin/django/"` throughout
+the test file. The host's model permissions still decide what each viewer sees.
+Each app's own page, and every list and form, keeps its address.
 
 The header links to the staff dashboard for viewers who can open it. The link
 needs the `site_menu` context processor from the navigation section and a route

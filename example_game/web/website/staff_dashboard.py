@@ -262,8 +262,8 @@ ADMIN_GROUPS = (
     ),
 )
 
-# Shown last and collapsed, as "History and audit": rows that record what already
-# happened and that staff do not work on.
+# Shown after the task groups as "History and audit", closed on the index: rows that
+# record what already happened and that staff do not work on.
 ADMIN_HISTORY = (
     "evennia_scenes.LogEntryVersion",
     "evennia_boards.PostVersion",

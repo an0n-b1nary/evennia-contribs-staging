@@ -196,7 +196,9 @@ class AdminIndexTests(AdminIndexTestCase):
         self.assertEqual(admin.site.get_app_list(request), first)
         [boards] = admin.site.get_app_list(request, "evennia_boards")
         self.assertEqual(boards["app_label"], "evennia_boards")
-        self.assertEqual(len(boards["models"]), 5)
+        listed = {model["model"]._meta.label for model in boards["models"]}
+        expected = {label for label in registered_labels() if label.startswith("evennia_boards.")}
+        self.assertEqual(listed, expected)
 
     def test_row_ids_are_unique_and_described(self):
         for url in ("/admin/", "/admin/evennia_boards/", "/admin/evennia_boards/board/"):
