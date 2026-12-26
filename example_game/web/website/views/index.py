@@ -239,13 +239,13 @@ def _recent_activity(request=None):
         from evennia_boards.permissions import is_staff_user
         from evennia_boards.presentation import PolicyContext, web_viewer
 
-        # Post.objects is an ArchivedManager; boards carry no privacy tier, which
-        # is why evennia_boards.views.BoardListView filters on nothing.
+        # Post.objects leaves out archived posts, but not posts on archived boards.
+        # Boards carry no privacy tier.
         viewer = web_viewer(request) if request else None
         staff = is_staff_user(request) if request else False
         policy = PolicyContext(viewer, staff=staff)
         posts = list(
-            Post.objects.filter(created_at__gte=cutoff)
+            Post.objects.filter(created_at__gte=cutoff, board__is_archived=False)
             .select_related("author", "board", "parent_post", "parent_post__author")
             .order_by("-created_at")
         )

@@ -1826,6 +1826,42 @@ class TestBoardsPostPageSeam(EvenniaTest):
         self.assertRedirects(response, f"/boards/{board.pk}/", fetch_redirect_response=False)
         self.assertEqual(board.order, 2)
 
+    def test_archive_routes_are_mounted_and_need_csrf_and_staff(self):
+        from django.test import Client
+        from django.urls import reverse
+
+        archive_url = reverse("evennia_boards:board-archive", args=[self.board.pk])
+        restore_url = reverse("evennia_boards:board-restore", args=[self.board.pk])
+        archived_url = reverse("evennia_boards:board-archived")
+        self.assertEqual(archive_url, f"/boards/{self.board.pk}/archive/")
+        self.assertEqual(restore_url, f"/boards/{self.board.pk}/restore/")
+        self.assertEqual(archived_url, "/boards/archived/")
+
+        self.account2.permissions.clear()
+        self.client.force_login(self.account2)
+        self.assertEqual(self.client.get(archived_url).status_code, 403)
+        for url in (archive_url, restore_url):
+            self.assertEqual(self.client.post(url).status_code, 403)
+
+        strict = Client(enforce_csrf_checks=True)
+        strict.force_login(self.account)
+        self.client.force_login(self.account)
+        for url, archived in ((archive_url, True), (restore_url, False)):
+            with self.subTest(url=url):
+                self.assertEqual(strict.post(url).status_code, 403)
+                self.board.refresh_from_db()
+                self.assertEqual(self.board.is_archived, not archived)
+                self.assertEqual(self.client.post(url).status_code, 302)
+                self.board.refresh_from_db()
+                self.assertEqual(self.board.is_archived, archived)
+                listed = restore_url in self.client.get(archived_url).content.decode()
+                self.assertEqual(listed, archived)
+
+    def test_the_front_page_leaves_out_an_archived_board(self):
+        self.assertIn("Seam post title", self.client.get("/").content.decode())
+        self.board.archive()
+        self.assertNotIn("Seam post title", self.client.get("/").content.decode())
+
 
 class TestBoardsManageSeam(EvenniaCommandTest):
     """Staff make a board in character and from character select."""

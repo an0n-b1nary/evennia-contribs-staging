@@ -766,6 +766,112 @@ class BoardsActivityTests(EvenniaTest):
             handled.call_args_list,
         )
 
+    def cursors(self):
+        return list(Subscription.objects.order_by("pk").values())
+
+    def test_archiving_a_board_hides_its_alert_and_a_restore_brings_it_back(self):
+        from evennia_notices.models import DeliveryReceipt
+        from evennia_notices.models import NoticeEvent as StoredNotice
+        from evennia_notices.services import maintain, snapshot_ignore
+
+        first = self.post()
+        [before] = self.alerts()
+        cursors = self.cursors()
+        # Written just before the archive, and not discovered yet.
+        second = self.post(live=False)
+        self.board.archive()
+        self.assertEqual(self.alerts(), [])
+        prepare_account(self.account.pk)
+        maintain()
+        snapshot_ignore(None, self.account)
+        self.assertEqual(self.alerts(), [])
+        self.assertEqual(self.cursors(), cursors)
+        self.assertEqual(StoredNotice.objects.count(), 1)
+        self.assertFalse(PostReadReceipt.objects.exists())
+
+        self.board.unarchive()
+        [after] = self.alerts()
+        self.assertEqual(after.notice.public_ref, before.notice.public_ref)
+        self.assertTrue(after.unread)
+        self.assertEqual([event.payload["post"] for event in after.events], [first.pk])
+        prepare_account(self.account.pk)
+        [item] = self.alerts()
+        self.assertEqual({event.payload["post"] for event in item.events}, {first.pk, second.pk})
+        self.assertEqual(DeliveryReceipt.objects.filter(source="boards").count(), 2)
+
+    def test_reading_an_archived_boards_post_by_link_settles_its_alert(self):
+        post = self.post()
+        self.board.archive()
+        commit_rendered_state(self.account, opened_ids=[post.pk])
+        self.assertEqual(len(self.alerts_for_history()), 1)
+        self.board.unarchive()
+        self.assertEqual(self.alerts(), [])
+
+    def test_an_ignore_changed_while_archived_still_applies_after_a_restore(self):
+        from evennia_links.ignoring import ignore_mode_requested
+
+        self.post(author=self.char2)
+        self.assertEqual(len(self.alerts()), 1)
+        self.board.archive()
+
+        def hide(sender, viewer, sender_object, kind, **kwargs):
+            return "hide" if sender_object == self.char2 else None
+
+        ignore_mode_requested.connect(hide, weak=False, dispatch_uid="archived-board-ignore")
+        self.addCleanup(ignore_mode_requested.disconnect, dispatch_uid="archived-board-ignore")
+        self.board.unarchive()
+        prepare_account(self.account.pk)
+        self.assertEqual(self.alerts(), [])
+
+    def test_a_standalone_claim_for_an_archived_board_waits_for_the_restore(self):
+        other = Board.objects.create(name="Another board")
+        Subscription.objects.create(account=self.account, board=other)
+        held, sent = self.post(live=False), self.post(other, live=False)
+        with (
+            override_settings(NOTICES_ENABLED=False),
+            connected_session(self.account) as session,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            notify_login(self.account, session)
+            session.get_account.return_value = None
+        claim = StandaloneNoticeClaim.objects.get()
+        key = str(self.subscription.pk)
+        scope = claim.ranges[key]
+        self.assertEqual(len(claim.ranges), 2)
+        self.board.archive()
+        for _ in range(2):
+            prepare_account(self.account.pk)
+            [pending] = StandaloneNoticeClaim.objects.filter(status="pending")
+            self.assertEqual(pending.ranges, {key: scope})
+            self.assertEqual([row.events[0].payload["post"] for row in self.alerts()], [sent.pk])
+        self.board.unarchive()
+        prepare_account(self.account.pk)
+        self.assertFalse(StandaloneNoticeClaim.objects.filter(status="pending").exists())
+        self.assertEqual(
+            {row.events[0].payload["post"] for row in self.alerts()}, {held.pk, sent.pk}
+        )
+
+    def test_following_leaves_out_an_archived_board_and_keeps_the_subscription(self):
+        from evennia_boards.integrations.following import provide
+
+        def names():
+            return [row.title for row in provide(None, self.context)["boards"]]
+
+        self.assertEqual(names(), ["Activity"])
+        self.board.archive()
+        self.assertEqual(names(), [])
+        self.board.unarchive()
+        self.assertEqual(names(), ["Activity"])
+        self.assertTrue(Subscription.objects.filter(pk=self.subscription.pk).exists())
+
+    def test_topic_alerts_about_an_archived_boards_post_are_not_rendered(self):
+        from evennia_boards.integrations.topics import render
+
+        post = self.post()
+        self.assertEqual(render(Post, post, self.context).text, "Private title")
+        self.board.archive()
+        self.assertIsNone(render(Post, Post.objects.get(pk=post.pk), self.context))
+
     def test_malformed_configured_source_does_not_fall_back(self):
         with (
             override_settings(LINKS_NOTICE_SOURCES={"boards": "broken.adapter.Source"}),
@@ -1289,3 +1395,77 @@ class StandaloneActivityTests(EvenniaTest):
         self.subscription.refresh_from_db()
         self.assertIsNone(self.subscription.discovery_post_id)
         self.assertIsNone(self.subscription.last_notified_at)
+
+    def login(self, session):
+        with self.captureOnCommitCallbacks(execute=True):
+            notify_login(self.account, session)
+        return [call.args[0] for call in session.msg.call_args_list]
+
+    def test_an_archived_board_is_not_announced_until_it_is_restored(self):
+        def cursors():
+            return Subscription.objects.values().get(pk=self.subscription.pk)
+
+        before = cursors()
+        self.board.archive()
+        with connected_session(self.account) as session:
+            self.assertEqual(self.login(session), [])
+            self.assertEqual(cursors(), before)
+            self.assertFalse(StandaloneNoticeClaim.objects.exists())
+            self.board.unarchive()
+            [message] = self.login(session)
+        self.assertIn("Activity: 1 new post", message.replace("|w", "").replace("|n", ""))
+
+    def test_a_claim_with_an_archived_board_announces_only_the_other(self):
+        other = Board.objects.create(name="Other")
+        Subscription.objects.create(account=self.account, board=other)
+        Post.create_post(other, None, "Second", "Prose")
+        with connected_session(self.account) as session:
+            with self.captureOnCommitCallbacks(execute=True):
+                notify_login(self.account, session)
+                session.get_account.return_value = None
+            session.get_account.return_value = self.account
+            claim = StandaloneNoticeClaim.objects.get()
+            key = str(self.subscription.pk)
+            scope = claim.ranges[key]
+            self.assertEqual((claim.status, len(claim.ranges)), ("pending", 2))
+            self.board.archive()
+            [message] = self.login(session)
+            self.assertIn("Other", message)
+            self.assertNotIn("Activity", message)
+            self.assertEqual(
+                list(StandaloneNoticeClaim.objects.order_by("pk").values_list("status", "ranges")),
+                [
+                    ("delivered", {k: v for k, v in claim.ranges.items() if k != key}),
+                    ("pending", {key: scope}),
+                ],
+            )
+            self.subscription.refresh_from_db()
+            self.assertIsNone(self.subscription.last_notified_at)
+            self.assertEqual(len(self.login(session)), 1)
+            self.board.unarchive()
+            messages = self.login(session)
+            self.assertEqual(len(messages), 2)
+            self.assertIn("Activity", messages[1])
+            self.assertNotIn("Other", messages[1])
+            self.assertEqual(len(self.login(session)), 2)
+
+    def test_a_board_archived_after_it_was_announced_is_not_announced_again(self):
+        with connected_session(self.account) as session:
+            session.msg.side_effect = lambda _text: self.board.archive()
+            self.assertEqual(len(self.login(session)), 1)
+            self.assertEqual(StandaloneNoticeClaim.objects.get().status, "delivered")
+            self.subscription.refresh_from_db()
+            self.assertIsNotNone(self.subscription.last_notified_at)
+            self.board.unarchive()
+            self.assertEqual(len(self.login(session)), 1)
+
+    def test_guests_are_not_told_about_an_archived_board(self):
+        with (
+            patch("evennia_boards.notices.is_guest", return_value=True),
+            connected_session(self.account) as session,
+        ):
+            session._boards_notice_positions = (None, {})
+            self.board.archive()
+            self.assertEqual(self.login(session), [])
+            self.board.unarchive()
+            self.assertEqual(len(self.login(session)), 1)

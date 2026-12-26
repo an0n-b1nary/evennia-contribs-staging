@@ -10,7 +10,8 @@ from evennia_links.topics import subject_display, subject_transitions
 
 
 def render(sender, instance, context, **kwargs):
-    if instance.is_archived:
+    # An archived board's alerts come back after a restore.
+    if instance.is_archived or instance.board.is_archived:
         return None
     post = PolicyContext(context.account).project_many([instance], persist_hidden=False)[
         instance.pk

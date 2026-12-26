@@ -23,6 +23,7 @@
   <p>
     {% if board.board_type == "ic" %}<span class="badge badge-info">IC</span>{% else %}<span class="badge badge-secondary">OOC</span>{% endif %}
     {% if board.is_read_only %}<span class="badge badge-warning">Read-only</span>{% endif %}
+    {% if board.is_archived %}<span class="badge badge-warning">Archived</span>{% endif %}
   </p>
   </div>
   {% if can_reply or can_edit %}
@@ -79,7 +80,7 @@
   {% empty %}
   {% if can_reply %}
   <li class="text-muted">No replies yet.{% if reply_is_staff_action %} Only staff reply on this board.{% endif %} Use Reply, or <code>+bb/reply {{ board.name }}/{{ post.post_number }}</code> in game.</li>
-  {% elif board.is_read_only and character_id %}
+  {% elif board.is_read_only and character_id and not board.is_archived %}
   <li class="text-muted">No replies yet. Only staff reply on this board.</li>
   {% else %}
   <li class="text-muted">No replies yet.</li>

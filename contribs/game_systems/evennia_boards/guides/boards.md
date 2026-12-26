@@ -29,6 +29,8 @@ Boards marked **[IC]** hold in-character writing: letters, notices nailed to a d
 
 Editing a post keeps every earlier version. Staff can archive a post, which takes it off the board without deleting it. Post numbers are never reused, so an archived post leaves a gap.
 
+Staff can also archive a whole board. It leaves the lists and stops sending notices, and nobody can post there. Links to its posts still open. If staff restore it, your subscription and your place on it come back.
+
 ## Who can post
 
 Guests can read the boards but can't post or reply. If staff have stopped someone communicating, for example with a mute, they can't post, reply or edit until it ends, on the website as well as in game.

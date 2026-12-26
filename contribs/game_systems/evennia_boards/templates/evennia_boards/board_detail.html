@@ -21,9 +21,11 @@
   <p>
     {% if board.board_type == "ic" %}<span class="badge badge-info">IC</span>{% else %}<span class="badge badge-secondary">OOC</span>{% endif %}
     {% if board.is_read_only %}<span class="badge badge-warning">Read-only</span>{% endif %}
+    {% if board.is_archived %}<span class="badge badge-warning">Archived</span>{% endif %}
     {% if show_unread and unread_count %}<span class="badge badge-primary">{{ unread_count }} unread</span>{% endif %}
   </p>
   {% if board.description %}<p class="text-muted">{{ board.description }}</p>{% endif %}
+  {% if board.is_archived %}<p>This board is archived. You can read its posts, but nobody can post or edit here.</p>{% endif %}
   </div>
   {% if can_post or can_mark_read or is_staff %}
   <div class="evennia-boards-page-header-actions">
@@ -45,7 +47,12 @@
     {% if can_post and post_is_staff_action %}
     <a href="{% url 'evennia_boards:post-create' board.pk %}" class="btn btn-sm btn-outline-warning">New Post</a>
     {% endif %}
+    {% if board.is_archived %}
+    <a href="{% url 'evennia_boards:board-archived' %}" class="btn btn-sm btn-outline-warning">Archived boards</a>
+    {% else %}
     <a href="{% url 'evennia_boards:board-edit' board.pk %}" class="btn btn-sm btn-outline-warning">Edit board</a>
+    <a href="{% url 'evennia_boards:board-archive' board.pk %}" class="btn btn-sm btn-outline-warning">Archive board</a>
+    {% endif %}
   </div>
   {% endif %}
   </div>
@@ -88,7 +95,9 @@
 </table>
 </div>
 {% else %}
-{% if board.is_read_only %}
+{% if board.is_archived %}
+<p class="text-muted">No posts.</p>
+{% elif board.is_read_only %}
 <p class="text-muted">No posts yet. Only staff post on this board.{% if can_post %} Write the first one with New Post, or <code>+bb/post {{ board.name }}=&lt;title&gt;</code> in game.{% endif %}</p>
 {% else %}
 <p class="text-muted">No posts yet. Write the first one with New Post, or <code>+bb/post {{ board.name }}=&lt;title&gt;</code> in game.</p>

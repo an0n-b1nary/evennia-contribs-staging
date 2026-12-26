@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.8 — 2026-12-25
+
+- Keep a topic alert that is waiting to be sent about a post on an archived
+  board, and send it once the board is restored. Archiving needs evennia-boards
+  0.8.0.
+
 ## 0.1.7 — 2026-12-18
 
 - Add per-account canonical Board post claims, retained read/grant history and

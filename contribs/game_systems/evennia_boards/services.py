@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, an0n-b1nary. See LICENSE for full terms.
-"""Create, edit and reorder boards.
+"""Create, edit, reorder, archive and restore boards.
 
 ``+bb``, the website and the Django admin all change boards through this
 module, and a game's own code should too. Callers check staff permission.
 
 A board's position is the number players see in ``+bb``. Every write leaves
 ``Board.order`` equal to it, 1 to N, including on boards that shared an order.
+Archived boards have no number, but their names stay taken.
 """
 
 from dataclasses import dataclass
@@ -16,16 +17,21 @@ from django.db import IntegrityError, router, transaction
 from django.utils import timezone
 
 from evennia_boards.integrations.xp import _window_start
-from evennia_boards.models import Board, Post, _lock_board_writer
+from evennia_boards.models import Board, Post, _lock_board_writer, archive_credit
 
 NAME_BLANK = "Give the board a name."
 NAME_LENGTH = Board._meta.get_field("name").max_length
 NAME_TOO_LONG = f"Board names can be up to {NAME_LENGTH} characters."
 
+_OTHER_CHANGE = "That token is for a different change. Nothing was changed."
+
 _VALUES = {"name", "description", "board_type", "is_read_only", "position"}
 
-_TOKEN_SALT = "boards-type-change-v1"
+_TYPE_SALT = "boards-type-change-v1"
+_ARCHIVE_SALT = "boards-archive-v1"
 _TOKEN_SECONDS = 900
+
+_ARCHIVE_FIELDS = ("is_archived", "archived_at", "archived_by", "archived_by_name")
 
 
 class BoardError(ValueError):
@@ -65,9 +71,18 @@ class BoardChange:
     changed: tuple[str, ...]
 
 
+def boards_named(name, boards):
+    """Return the *boards* called *name*, without regard to case.
+
+    In Python, because SQLite only ignores the case of ASCII letters.
+    """
+    return [board for board in boards if board.name.casefold() == name.casefold()]
+
+
 def board_position(board):
-    """Return the number *board* has in ``+bb``."""
-    return list(Board.objects.values_list("pk", flat=True)).index(board.pk) + 1
+    """Return the number *board* has in ``+bb``, or None if it is archived."""
+    pks = list(Board.objects.values_list("pk", flat=True))
+    return pks.index(board.pk) + 1 if board.pk in pks else None
 
 
 def type_change_text(board, target, count):
@@ -87,6 +102,17 @@ def type_change_text(board, target, count):
     )
 
 
+def archive_text(board):
+    """Say what archiving a board does."""
+    count = Post.objects.filter(board=board).count()
+    posts = f" and its {count} post{'' if count == 1 else 's'}" if count else ""
+    return (
+        f"Archiving {board.name} hides it{posts} from +bb, the website's board list and "
+        "notices. Nobody can post there until it's restored. Links to "
+        f"{'its posts' if count else 'it'} still work."
+    )
+
+
 def validate(board, values, *, using=None):
     """Check *values* without saving them.
 
@@ -103,13 +129,14 @@ def validate(board, values, *, using=None):
         dict: the values that would change, normalized.
 
     Raises:
-        BoardError: if a value is refused or the board is gone.
+        BoardError: if a value is refused or the board is gone or archived.
         TypeError: if *values* has any other name in it.
     """
     using = using or router.db_for_write(Board)
     with transaction.atomic(using=using):
-        boards = _lock_boards(using)
-        return _changes(boards, _current(boards, board) if board else None, values)
+        boards, archived = _lock_boards(using)
+        current = _current(boards, archived, board) if board else None
+        return _changes(boards, archived, current, values)
 
 
 def create_board(
@@ -137,8 +164,8 @@ def create_board(
     changes = {}
     try:
         with transaction.atomic(using=using):
-            boards = _lock_boards(using)
-            changes = _changes(boards, None, values)
+            boards, archived = _lock_boards(using)
+            changes = _changes(boards, archived, None, values)
             position = changes.pop("position")
             board = Board(**changes)
             boards.insert(position - 1, board)
@@ -169,16 +196,16 @@ def update_board(board, values, *, account_id=None, token="", using=None):
     Raises:
         TypeChangeUnconfirmed: if the type change affects recent posts and
             isn't confirmed.
-        BoardError: if a value is refused or the board is gone.
+        BoardError: if a value is refused or the board is gone or archived.
         TypeError: if *values* has any other name in it.
     """
     using = using or router.db_for_write(Board, instance=board)
     changes = {}
     try:
         with transaction.atomic(using=using):
-            boards = _lock_boards(using)
-            current = _current(boards, board)
-            changes = _changes(boards, current, values)
+            boards, archived = _lock_boards(using)
+            current = _current(boards, archived, board)
+            changes = _changes(boards, archived, current, values)
             changed = tuple(changes)
             if not changed:
                 return BoardChange(current, changed)
@@ -202,13 +229,96 @@ def update_board(board, values, *, account_id=None, token="", using=None):
     return BoardChange(current, changed)
 
 
+def archive_board(board, editor=None, *, using=None):
+    """Hide a board and close it to posts, renumbering the others.
+
+    Its posts, subscriptions and read state are kept for ``restore_board``.
+
+    Args:
+        board: The Board to archive. It is read again under the lock.
+        editor: The character or account archiving it, or None for the system.
+        using: Database alias.
+
+    Returns:
+        Board: the archived board.
+
+    Raises:
+        BoardError: if the board is already archived or is gone.
+    """
+    using = using or router.db_for_write(Board, instance=board)
+    with transaction.atomic(using=using):
+        boards, archived = _lock_boards(using)
+        current = _find([*boards, *archived], board)
+        if current.is_archived:
+            raise BoardError(f"{current.name} is already archived.")
+        boards.remove(current)
+        _renumber(boards, None, using)
+        current.is_archived = True
+        current.archived_at = timezone.now()
+        for field, value in archive_credit(editor).items():
+            setattr(current, field, value)
+        current.save(using=using, update_fields=_ARCHIVE_FIELDS)
+    return current
+
+
+def restore_board(board, *, using=None):
+    """Bring an archived board back, last in ``+bb``.
+
+    Args:
+        board: The Board to restore. It is read again under the lock.
+        using: Database alias.
+
+    Returns:
+        Board: the restored board. ``order`` is its new number.
+
+    Raises:
+        BoardError: if the board isn't archived or is gone.
+    """
+    using = using or router.db_for_write(Board, instance=board)
+    with transaction.atomic(using=using):
+        boards, archived = _lock_boards(using)
+        current = _find([*boards, *archived], board)
+        if not current.is_archived:
+            raise BoardError(f"{current.name} isn't archived.")
+        _renumber([*boards, current], current, using)
+        current.is_archived = False
+        current.archived_at = current.archived_by = None
+        current.archived_by_name = ""
+        current.save(using=using, update_fields=[*_ARCHIVE_FIELDS, "order"])
+    return current
+
+
+def archive_token(board, account_id):
+    """Return a token that confirms archiving *board* for one account."""
+    return signing.dumps(
+        {"board": board.pk, "account": account_id}, salt=_ARCHIVE_SALT, compress=True
+    )
+
+
+def check_archive_token(board, account_id, token):
+    """Check a token from ``archive_token``.
+
+    Raises:
+        BoardError: if the token is invalid, has expired, or is for another
+            board or account.
+    """
+    state = _load_token(token, _ARCHIVE_SALT)
+    if state is None:
+        raise BoardError(
+            "That token is invalid or has expired. Nothing was changed. "
+            "Use |w+bb/archive <board>|n for a new one."
+        )
+    if (state["board"], state["account"]) != (board.pk, account_id):
+        raise BoardError(_OTHER_CHANGE)
+
+
 def token_target(token):
     """Return the type a confirmation token changes a board to.
 
     Raises:
         BoardError: if the token is invalid or has expired.
     """
-    state = _load_token(token)
+    state = _load_token(token, _TYPE_SALT)
     if state is None:
         raise BoardError(
             "That token is invalid or has expired. Nothing was changed. "
@@ -219,26 +329,35 @@ def token_target(token):
 
 
 def _lock_boards(using):
-    """Lock every board and return them in ``+bb`` order.
+    """Lock every board and return those in ``+bb`` order, then the archived ones.
 
     These are the locks posting and subscribing take, always in pk order, so
     two moves can't deadlock and no post arrives while recent ones are counted.
     """
     # Matches no row, but reserves SQLite's writer before the first read.
     _lock_board_writer(0, using)
-    for pk in Board.objects.using(using).order_by("pk").values_list("pk", flat=True):
+    for pk in Board.all_objects.using(using).order_by("pk").values_list("pk", flat=True):
         _lock_board_writer(pk, using)
-    return list(Board.objects.using(using).all())
+    rows = list(Board.all_objects.using(using).all())
+    return [row for row in rows if not row.is_archived], [row for row in rows if row.is_archived]
 
 
-def _current(boards, board):
+def _find(boards, board):
     current = next((row for row in boards if row.pk == board.pk), None)
     if current is None:
         raise BoardError("That board no longer exists.")
     return current
 
 
-def _changes(boards, current, values):
+def _current(boards, archived, board):
+    """Return *board* as it is now, refusing one that is archived."""
+    current = _find([*boards, *archived], board)
+    if current.is_archived:
+        raise BoardError(f"{current.name} is archived. Restore it before changing it.")
+    return current
+
+
+def _changes(boards, archived, current, values):
     """Return the normalized values that differ from *current*, or all for a new board."""
     unknown = values.keys() - _VALUES
     if unknown:
@@ -249,7 +368,7 @@ def _changes(boards, current, values):
         name = " ".join(given.split())
         # A name from before these checks may stay as it is.
         if current is None or current.name not in (given, name):
-            _check_name(name, [row for row in boards if row is not current])
+            _check_name(name, [row for row in [*boards, *archived] if row is not current])
             changes["name"] = name
     if "description" in values:
         changes["description"] = values["description"].replace("\r\n", "\n").strip()
@@ -301,10 +420,9 @@ def _check_name(name, others):
             "couldn't match it as it looks.",
             field="name",
         )
-    # In Python: SQLite only folds the case of ASCII letters.
-    taken = next((row for row in others if row.name.casefold() == name.casefold()), None)
+    taken = boards_named(name, others)
     if taken:
-        raise _duplicate(taken.name)
+        raise _duplicate(taken[0])
 
 
 def _refuse_taken(name, board_id, using):
@@ -313,13 +431,14 @@ def _refuse_taken(name, board_id, using):
     For a save the database refused, which ``_check_name`` can miss when two
     first boards are created at once. Any other cause isn't about the name.
     """
-    taken = Board.objects.using(using).filter(name=name).exclude(pk=board_id).first()
+    taken = Board.all_objects.using(using).filter(name=name).exclude(pk=board_id).first()
     if taken:
-        raise _duplicate(taken.name)
+        raise _duplicate(taken)
 
 
-def _duplicate(name):
-    return BoardError(f"There's already a board called {name}.", field="name")
+def _duplicate(board):
+    kind = "an archived board" if board.is_archived else "a board"
+    return BoardError(f"There's already {kind} called {board.name}.", field="name")
 
 
 def _renumber(boards, saving, using):
@@ -332,12 +451,10 @@ def _renumber(boards, saving, using):
 
 def _confirm_type(board, target, account_id, token, using):
     """Raise unless changing *board* to *target* needs no confirming or *token* confirms it."""
-    state = _load_token(token) if token else None
+    state = _load_token(token, _TYPE_SALT) if token else None
     if state and (state["board"], state["to"], state["account"]) != (board.pk, target, account_id):
         # Even with no recent posts: board numbers shift, so this may be the wrong board.
-        raise BoardError(
-            "That token is for a different change. Nothing was changed.", field="board_type"
-        )
+        raise BoardError(_OTHER_CHANGE, field="board_type")
     # The XP batch's own window, so both mean the same 7 days.
     count = (
         Post.objects.using(using)
@@ -348,15 +465,15 @@ def _confirm_type(board, target, account_id, token, using):
         return
     fresh = signing.dumps(
         {"board": board.pk, "to": str(target), "posts": count, "account": account_id},
-        salt=_TOKEN_SALT,
+        salt=_TYPE_SALT,
         compress=True,
     )
     raise TypeChangeUnconfirmed(board, target, count, fresh, stale=state is not None)
 
 
-def _load_token(token):
+def _load_token(token, salt):
     """Return a confirmation token's contents, or None if it is invalid or has expired."""
     try:
-        return signing.loads(token, salt=_TOKEN_SALT, max_age=_TOKEN_SECONDS)
+        return signing.loads(token, salt=salt, max_age=_TOKEN_SECONDS)
     except signing.BadSignature:
         return None

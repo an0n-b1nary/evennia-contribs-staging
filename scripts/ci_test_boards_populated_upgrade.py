@@ -37,6 +37,7 @@ def worker(game: Path, settings_name: str) -> int:
 
     from evennia_boards.models import Board, BoardReadMark, Post, PostReadReceipt, Subscription
     from evennia_boards.presentation import commit_rendered_state, read_marks, unread_post_count
+    from evennia_boards.services import board_position
     from evennia_social import ignore
 
     call_command("migrate", interactive=False, verbosity=0)
@@ -147,6 +148,24 @@ def worker(game: Path, settings_name: str) -> int:
     subscription.refresh_from_db()
     assert subscription.last_notified_at == cutoff
 
+    # 0008 leaves old boards in use, and an archive and restore changes nothing else.
+    def board_state():
+        subscription.refresh_from_db()
+        return (
+            read_marks(reader_account),
+            sorted(receipts.values_list("post_id", "reason")),
+            subscription.unread_count(),
+            subscription.last_notified_at,
+        )
+
+    assert not board.is_archived and board_position(board) == 1
+    populated = board_state()
+    board.archive()
+    assert not Board.objects.exists() and subscription.unread_count() == 0
+    board.unarchive()
+    assert board_position(board) == 1
+    assert board_state() == populated and populated[2:] == (3, cutoff)
+
     # Reversing to 0.6.3 keeps ignore rows and drops opened ones; replay re-copies the mark.
     commit_rendered_state(reader_account, opened_ids=[visible_c.pk])
     assert receipts.filter(post_id=visible_c.pk, reason="opened").exists()
@@ -160,7 +179,7 @@ def worker(game: Path, settings_name: str) -> int:
     assert subscription.last_notified_at == cutoff
     print(
         "Populated Boards 0001 → leaf upgrade preserved legacy and named ignore receipts, "
-        "copied the website read mark, and reversed and replayed cleanly."
+        "copied the website read mark, archived and restored a board, and reversed and replayed cleanly."
     )
     return 0
 

@@ -21,11 +21,11 @@ Notices; the existing `+bb/unsubscribe` command is still available.
 | `BoardReadMark`, `PostReadReceipt` models | One account-wide read state for game and website |
 | `PostVersion(AbstractVersion)` | Append-only edit history |
 | `PostCalendarLink` | Optional soft-ref bridge to calendar events |
-| `CmdBoard` (`+bb` / `+board`) | Full in-game BBS command, with unread counts, `+bb/new` and `+bb/catchup`, and staff switches to create and change boards |
-| `services.py` | Create, edit and reorder boards; used by the command, the website and the admin |
+| `CmdBoard` (`+bb` / `+board`) | Full in-game BBS command, with unread counts, `+bb/new` and `+bb/catchup`, and staff switches to create, change, archive and restore boards |
+| `services.py` | Create, edit, reorder, archive and restore boards; used by the command, the website and the admin |
 | Login listener | Auto-notifies subscribed accounts of unread posts on login |
 | `post_created`, `board_unread_notified` signals | Hookable events |
-| Website surface (`[web]`) | 9 views (board list, board, new board, edit board, post, mark read, new post, reply, edit post), accessible forms, Bootstrap 4 templates |
+| Website surface (`[web]`) | 12 views (board list, board, new board, edit board, archive board, restore board, archived boards, post, mark read, new post, reply, edit post), accessible forms, Bootstrap 4 templates |
 | DRF API (`[web]`) | Read-only `BoardViewSet` + `PostViewSet` with cursor pagination |
 | `integrations/xp.py` (`[xp]`) | Cutscene XP collector + anti-gaming sweep |
 
@@ -116,6 +116,8 @@ That makes an OOC board at the end of the list. Change it with:
 | `+bb/type <board>=<ic or ooc>` | Changes the type; see below |
 | `+bb/order <board>=<position>` | Moves the board to that number in `+bb` and renumbers the others |
 | `+bb/readonly <board>=<on or off>` | Sets whether only staff can post |
+| `+bb/archive <board>` | Hides a board and closes it to posts, after you confirm |
+| `+bb/restore [<board>]` | Lists archived boards, or brings one back, last in the list |
 
 With the web UI, **New board** on `/boards/` and **Edit board** on a board's
 page do the same, for anyone your web staff policy (`evennia_links.is_staff_user`)
@@ -128,6 +130,23 @@ Names are unique without regard to case. A name can't be only digits or contain
 Changing a board's type also affects its recent posts, because the weekly XP
 batch reads the type when it runs. If the board has posts from the past 7 days,
 the change first shows how many and asks you to confirm it.
+
+#### Archiving
+
+Archiving takes a board out of use without deleting it. It leaves `+bb`,
+`/boards/`, the numbering, unread counts, notices and the API's lists, and nobody
+can post, reply or edit there. Links to it and its posts still open, marked
+archived. Its name stays taken, and its IC posts still earn XP. Restoring it
+brings back its posts, subscriptions and read state. On the website, use
+**Archive board** on a board's page and **Archived boards** on `/boards/`.
+Deleting a board also deletes its posts, and is only possible in the Django
+admin.
+
+In code, `Board.objects` leaves out archived boards and `Board.all_objects` has
+every board. `Post.create_post` raises `evennia_boards.models.BoardArchived`, a
+`PermissionDenied`, on an archived one. Use `archive_board` and `restore_board`
+from `evennia_boards.services`, which keep the numbers right. The API's `order`
+means nothing for an archived board.
 
 To create boards from code, such as a game's setup script, use the same service:
 
@@ -153,8 +172,9 @@ urlpatterns = [
 
 The routes are `/boards/` (board list), `/boards/<board>/` (a board's posts),
 `/boards/<board>/posts/<post>/` (one post), `/boards/<board>/mark-read/` (POST
-only), the new post, reply and edit forms, and staff's `/boards/new/` and
-`/boards/<board>/edit/`.
+only), the new post, reply and edit forms, and staff's `/boards/new/`,
+`/boards/archived/`, `/boards/<board>/edit/`, `/boards/<board>/archive/` and
+`/boards/<board>/restore/` (POST only).
 
 ---
 
@@ -218,7 +238,7 @@ and when nothing is left no message is sent. Reading never moves the checkpoint.
 The login signal is wired automatically. A subscription belongs to the account
 across characters and sessions.
 
-To use the shared Inbox, install `evennia-notices>=0.1.7`, migrate, and add
+To use the shared Inbox, install `evennia-notices>=0.1.8`, migrate, and add
 Boards to the host's `LINKS_NOTICE_SOURCES`:
 
 ```python

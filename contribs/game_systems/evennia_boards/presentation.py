@@ -771,7 +771,7 @@ def unread_on_board(policy, board_id, *, marks=None, will_show_ids=(), persist_h
 
     This applies ``unread_posts`` to the posts above the account's mark, the
     same candidates ``+bb/new`` walks. No account, no read state: nothing is
-    unread.
+    unread. Nothing on an archived board is either.
 
     Args:
         policy (PolicyContext): The viewer's policy and account.
@@ -790,7 +790,11 @@ def unread_on_board(policy, board_id, *, marks=None, will_show_ids=(), persist_h
     if marks is None:
         marks = read_marks(policy.account, [board_id])
     candidates = (
-        Post.objects.filter(board_id=board_id, post_number__gt=marks.get(board_id, 0))
+        Post.objects.filter(
+            board_id=board_id,
+            board__is_archived=False,
+            post_number__gt=marks.get(board_id, 0),
+        )
         .select_related(*_POST_RELATIONS)
         .order_by("post_number")
     )

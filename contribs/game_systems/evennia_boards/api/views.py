@@ -7,6 +7,7 @@ Authentication: SessionAuthentication (explicit — does not rely on global
 REST_FRAMEWORK defaults). Requires IsAuthenticated.
 
 Both viewsets are read-only. Posts can be filtered by board with ?board=<id>.
+Lists leave out archived boards and their posts. Both still open by id.
 """
 
 from rest_framework.authentication import SessionAuthentication
@@ -42,7 +43,7 @@ class BoardViewSet(_PrivateResponseMixin, ReadOnlyModelViewSet):
     ordering = ["order", "name"]  # noqa: RUF012
 
     def get_queryset(self):
-        return Board.objects.all()
+        return Board.all_objects.all() if self.action == "retrieve" else Board.objects.all()
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
@@ -53,7 +54,8 @@ class BoardViewSet(_PrivateResponseMixin, ReadOnlyModelViewSet):
 class PostViewSet(_PrivateResponseMixin, ReadOnlyModelViewSet):
     """Board posts. Filter by board with ?board=<id>.
 
-    Archived posts are excluded (uses the default ArchivedManager).
+    Archived posts are excluded. Posts on an archived board open by id but
+    aren't listed, even with ?board=<id>.
 
     Usage::
 
@@ -81,6 +83,8 @@ class PostViewSet(_PrivateResponseMixin, ReadOnlyModelViewSet):
 
     def get_queryset(self):
         qs = Post.objects.order_by("post_number")
+        if self.action != "retrieve":
+            qs = qs.filter(board__is_archived=False)
         board_id = self.request.query_params.get("board")
         if board_id:
             qs = qs.filter(board_id=board_id)

@@ -653,7 +653,7 @@ def emit_topic_demo(account, character):
     from django.apps import apps
 
     from evennia_boards.models import Board, Post, Subscription
-    from evennia_boards.services import create_board
+    from evennia_boards.services import create_board, restore_board
     from evennia_links.topics import make_topic, producer_unit
     from evennia_lore.models import LoreEntry, LoreRegionLink, LoreTag
     from evennia_notices.services import set_preference
@@ -683,10 +683,14 @@ def emit_topic_demo(account, character):
         )
         entry.tags.add(tag)
         plot.tags.add(plot_tag)
-        # Board names are unique whatever their case.
-        board = Board.objects.filter(name__iexact=TOPIC_DEMO_BOARD_NAME).first() or create_board(
-            TOPIC_DEMO_BOARD_NAME, "Synthetic posts linked from the Topics demo."
-        )
+        # Board names are unique whatever their case, archived boards included.
+        board = Board.all_objects.filter(name__iexact=TOPIC_DEMO_BOARD_NAME).first()
+        if board is None:
+            board = create_board(
+                TOPIC_DEMO_BOARD_NAME, "Synthetic posts linked from the Topics demo."
+            )
+        elif board.is_archived:
+            board = restore_board(board)
         subscription, _ = Subscription.objects.get_or_create(account=account, board=board)
         post_title = f"Example Coast linked post {character.pk}"
         post_body = "A synthetic Board post linked to the Example Coast topic."

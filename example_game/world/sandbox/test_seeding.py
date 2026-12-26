@@ -85,6 +85,14 @@ class TestSeededSandbox(SeededSandboxMixin, EvenniaTest):
         call_command("seed_sandbox", verbosity=0)
         self.assertEqual(list(Board.objects.values_list("name", flat=True)), seeded)
 
+    def test_reseeding_replaces_an_archived_board(self):
+        from evennia_boards.models import Board
+
+        seeded = [board["name"] for board in content.BOARDS]
+        Board.objects.get(name=seeded[0]).archive()
+        call_command("seed_sandbox", verbosity=0)
+        self.assertEqual(list(Board.all_objects.values_list("name", flat=True)), seeded)
+
 
 class TestSeededClassTimers(unittest.TestCase):
     """A plain TestCase, so the probe class's transaction is the outermost one."""

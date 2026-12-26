@@ -21,6 +21,7 @@ class BoardSerializer(serializers.ModelSerializer):
             "board_type",
             "order",
             "is_read_only",
+            "is_archived",
             "post_count",
             "created_at",
         ]
@@ -40,6 +41,7 @@ class PostSerializer(serializers.ModelSerializer):
     """Board post with board name denormalized."""
 
     board_name = serializers.CharField(source="board.name", read_only=True)
+    board_is_archived = serializers.BooleanField(source="board.is_archived", read_only=True)
     parent_post_label = serializers.CharField(read_only=True, allow_null=True, required=False)
 
     class Meta:
@@ -48,6 +50,7 @@ class PostSerializer(serializers.ModelSerializer):
             "id",
             "board",
             "board_name",
+            "board_is_archived",
             "post_number",
             "title",
             "content",
@@ -78,6 +81,7 @@ class PostSerializer(serializers.ModelSerializer):
             "id": safe.pk,
             "board": safe.board_id,
             "board_name": safe.board.name,
+            "board_is_archived": instance.board.is_archived,
             "post_number": safe.post_number,
             "title": safe.title,
             "content": safe.content,

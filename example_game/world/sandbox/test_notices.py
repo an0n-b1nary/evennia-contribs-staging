@@ -136,6 +136,18 @@ class NoticeSeams(EvenniaTest):
         self.assertEqual(Board.objects.get(), board)
         self.assertEqual(Post.objects.get().board_id, board.pk)
 
+    def test_topic_demo_restores_its_archived_board(self):
+        from evennia_boards.models import Board, Post
+        from world.sandbox.content import TOPIC_DEMO_BOARD_NAME
+        from world.sandbox.notices_seed import emit_topic_demo
+
+        board = Board.objects.create(name=TOPIC_DEMO_BOARD_NAME)
+        board.archive()
+        with self.captureOnCommitCallbacks(execute=True):
+            emit_topic_demo(self.account, self.char1)
+        self.assertEqual(Board.objects.get(), board)
+        self.assertEqual(Post.objects.get().board_id, board.pk)
+
     def test_seed_without_recipient_creates_no_account_or_notice(self):
         before = AccountDB.objects.count()
         seed_subject_templates()
