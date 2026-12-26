@@ -30,19 +30,22 @@ absolute URLs for MXP telnet clients.
 
 import difflib
 import re
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
 from django.apps import apps
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.db.models import Q
 from django.utils import timezone
+from django.utils.dateformat import format as date_format
 from evennia.commands.default.muxcommand import MuxCommand
+from evennia.utils import logger
 from evennia.utils.eveditor import EvEditor
 
 from evennia_links.command_syntax import StrictSwitchMixin
 from evennia_plots.command_syntax import split_comment
-from evennia_plots.models import PlotArc
+from evennia_plots.models import ArcPlotsChanged, PlotArc, _setting_on
 from evennia_plots.permissions import can_manage_arc, is_plot_staff
 from evennia_plots.signals import arc_currency_changed, arc_type_changed
 
@@ -283,6 +286,8 @@ def _format_thread_header(thread, caller):
         "archived": "|x",
     }.get(thread.status, "")
     arc_str = f" | Arc: {thread.arc}" if thread.arc else ""
+    if thread.arc and thread.arc.ends_notice:
+        arc_str += f" | {thread.arc.ends_notice}"
     web_link = f" |lu{_plot_web_path(thread.pk)}|lt[↗]|le"
     led = " |y[Owner-led]|n" if thread.is_owner_led else ""
     return (
@@ -304,6 +309,62 @@ def _quiet_note(plot):
     if plot.quiet_since is None:
         return ""
     return f" (quiet, no activity since {plot.quiet_since:%Y-%m-%d})"
+
+
+def _arc_end_question(arc, plots):
+    """Ask staff to confirm that concluding *arc* should end *plots*."""
+    from evennia_plots.quiet import mark_quiet
+
+    lines = [f"Concluding arc #{arc.arc_number} '{arc.name}' also ends its plots.", ""]
+    count = len(plots.concluding)
+    if count:
+        lines.append(
+            "This active plot will conclude:"
+            if count == 1
+            else f"These {count} active plots will conclude:"
+        )
+        for plot in mark_quiet(plots.concluding):
+            lines.append(f"  #{plot.plot_number} {plot.name}{_quiet_note(plot)}")
+        if plots.no_bonus:
+            lines.append(
+                f"{'It' if count == 1 else 'They'} will earn no conclusion bonus, because "
+                "this arc's Plot Bonus multiplier is 0x."
+            )
+        lines.append("")
+    count = len(plots.archiving)
+    if count:
+        lines.append(
+            "This proposed plot never started and will be archived:"
+            if count == 1
+            else f"These {count} proposed plots never started and will be archived:"
+        )
+        lines.extend(f"  #{plot.plot_number} {plot.name}" for plot in plots.archiving)
+        lines.append("")
+    lines.append(
+        f"To leave a plot out, cancel and use +arc/unlink #{arc.arc_number}=<plot#> first."
+    )
+    lines.append("Type yes to go ahead. Anything else cancels.")
+    return "\n".join(lines)
+
+
+def _arc_end_report(arc, outcome):
+    """Say what concluding *arc* did to its plots."""
+    lines = [f"|gArc #{arc.arc_number} '{arc.name}' concluded.|n"]
+    if outcome.concluded:
+        lines.append("Concluded with it:")
+        lines.extend(f"  #{plot.plot_number} {plot.name}" for plot in outcome.concluded)
+    if outcome.archived:
+        lines.append("Archived, because they never started:")
+        lines.extend(f"  #{plot.plot_number} {plot.name}" for plot in outcome.archived)
+    if outcome.failed:
+        lines.append(
+            "These plots could not be ended and are unchanged. Try each one with the "
+            "command shown, which will say what's wrong:"
+        )
+        for plot in outcome.failed:
+            switch = "archive" if plot.status == "proposed" else "conclude"
+            lines.append(f"  #{plot.plot_number} {plot.name}: +plot/{switch} #{plot.plot_number}")
+    return "\n".join(lines)
 
 
 def _thread_counts(plot, caller):
@@ -526,6 +587,8 @@ def _display_thread(thread, caller):
             f" | Owners: {_owner_names(thread)}{arc_str}",
             f"  Tags: {tags_str}",
         ]
+        if thread.arc and thread.arc.ends_notice:
+            lines.append(f"  {thread.arc.ends_notice}")
         if quiet_line:
             lines.insert(2, f"  {quiet_line}")
         if thread.is_owner_led:
@@ -808,8 +871,15 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             if thread.status != "proposed":
                 caller.msg(f"Plot is already {thread.get_status_display()}.")
                 return
-            thread.activate()
-            caller.msg(f"|gPlot #{thread.plot_number} '{thread.name}' is now active.|n")
+            try:
+                thread.activate(require_proposed=True)
+            except ValueError as exc:
+                caller.msg(str(exc))
+                return
+            joined = ""
+            if _setting_on("PLOTS_JOIN_CURRENT_ARC") and thread.arc:
+                joined = f" It's part of arc #{thread.arc.arc_number} '{thread.arc.name}'."
+            caller.msg(f"|gPlot #{thread.plot_number} '{thread.name}' is now active.|n{joined}")
             return
 
         if "desc" in sw:
@@ -2048,6 +2118,8 @@ class CmdArc(StrictSwitchMixin, MuxCommand):
         +arc/untag <#N>=<tag>          Remove a tag
         +arc/link <#N>=<plot#>         Add a plot to this arc
         +arc/unlink <#N>=<plot#>       Remove a plot from this arc
+        +arc/ends <#N>=<YYYY-MM-DD>    Set the date you plan to end the arc
+        +arc/ends <#N>=none            Clear that date
         +arc/conclude <#N>             Conclude the arc
         +arc/award <#N>=<amt> # <reason>  Distribute manual XP to all arc participants
         +arc/list [<tag>]          List arcs, optional tag filter
@@ -2057,6 +2129,8 @@ class CmdArc(StrictSwitchMixin, MuxCommand):
     default). Use +arc/xp to override any source per arc.
     XP sources: rp_session, cutscene, lore, thread_bonus.
     Exactly one arc may be 'current' at a time.
+    Some games end an arc's plots along with it. If so, +arc/conclude lists them
+    and asks you before doing anything.
     """  # noqa: RUF002
 
     key = "+arc"
@@ -2079,6 +2153,7 @@ class CmdArc(StrictSwitchMixin, MuxCommand):
         "untag",
         "link",
         "unlink",
+        "ends",
         "conclude",
         "award",
     )
@@ -2367,6 +2442,9 @@ class CmdArc(StrictSwitchMixin, MuxCommand):
             caller.msg(f"Plot #{thread.plot_number} removed from arc #{arc.arc_number}.")
             return
 
+        if "ends" in sw:
+            return self._do_ends(lhs, rhs)
+
         if "conclude" in sw:
             from evennia_plots.quiet import mark_quiet
 
@@ -2377,6 +2455,8 @@ class CmdArc(StrictSwitchMixin, MuxCommand):
             if arc.status == "concluded":
                 caller.msg(f"Arc #{arc.arc_number} is already concluded.")
                 return
+            if _setting_on("PLOTS_ARC_END_CONCLUDES_PLOTS"):
+                return self._conclude_with_plots(arc)
             arc.conclude()
             lines = [f"|gArc #{arc.arc_number} '{arc.name}' concluded.|n"]
             active = arc.threads.filter(status="active").order_by("plot_number")
@@ -2391,6 +2471,85 @@ class CmdArc(StrictSwitchMixin, MuxCommand):
             return self._do_award(lhs or args, rhs)
 
         caller.msg("Unknown switch. See |w+help +arc|n for options.")
+
+    def _do_ends(self, arc_arg, rhs):
+        """Set or clear an arc's planned end date."""
+        caller = self.caller
+        if not arc_arg or not rhs:
+            caller.msg(
+                "Usage: +arc/ends <#N>=<YYYY-MM-DD>, or +arc/ends <#N>=none to clear the date."
+            )
+            return
+        arc, err = _resolve_arc(arc_arg, caller)
+        if err:
+            caller.msg(err)
+            return
+        if not can_manage_arc(caller, arc):
+            caller.msg("You do not have permission to change this arc's end date.")
+            return
+        if rhs.lower() == "none":
+            arc.ends_on = None
+            arc.save(update_fields=["ends_on"])
+            caller.msg(f"Arc #{arc.arc_number} has no planned end date.")
+            return
+        try:
+            ends_on = datetime.strptime(rhs, "%Y-%m-%d").date()
+        except ValueError:
+            caller.msg(f"'{rhs}' is not a date. Use YYYY-MM-DD, such as 2027-01-15.")
+            return
+        arc.ends_on = ends_on
+        arc.save(update_fields=["ends_on"])
+        if arc.status == PlotArc.Status.ACTIVE:
+            shown = "It's shown until the arc concludes, and nothing happens on its own."
+        else:
+            shown = f"It isn't shown, because the arc is {arc.get_status_display()}."
+        caller.msg(
+            f"Arc #{arc.arc_number}'s planned end date is {date_format(ends_on, 'j F Y')}. {shown}"
+        )
+
+    def _conclude_with_plots(self, arc):
+        """Conclude *arc*, asking first if that would end plots.
+
+        A generator, which Evennia resumes with the answer to each question. func()
+        returns it rather than yielding, so the other switches still run as usual.
+        """
+        caller = self.caller
+        number = arc.arc_number
+        plots, lead = arc.plots_to_end(), ""
+        while True:
+            if plots.concluding or plots.archiving:
+                answer = yield lead + _arc_end_question(arc, plots)
+                if (answer or "").strip().lower() not in ("y", "yes"):
+                    caller.msg(f"Cancelled. Arc #{number} was not concluded.")
+                    return
+                if not is_plot_staff(caller):
+                    caller.msg("You do not have permission to use +arc.")
+                    return
+            # An error raised after the answer reaches only the log, so report each one.
+            try:
+                outcome = arc.conclude(concluded_by=caller, confirmed=plots)
+            except ArcPlotsChanged as exc:
+                plots = exc.plots
+                lead = (
+                    "The plots in this arc have changed since you were asked, "
+                    "so nothing has been done yet.\n\n"
+                )
+            except PlotArc.DoesNotExist:
+                caller.msg(f"Arc #{number} no longer exists.")
+                return
+            except ValueError as exc:
+                caller.msg(str(exc))
+                return
+            except DatabaseError:
+                logger.log_trace(f"Arc #{number} could not be concluded")
+                caller.msg(
+                    f"Arc #{number} could not be concluded just now, and nothing has "
+                    "changed. Try again."
+                )
+                return
+            else:
+                caller.msg(_arc_end_report(arc, outcome))
+                return
 
     def _do_award(self, arc_arg, rhs):
         """Distribute a manual XP grant to every PlotParticipant in arc's threads.
@@ -2512,6 +2671,8 @@ class CmdArc(StrictSwitchMixin, MuxCommand):
             f"Tags: {tags}",
             f"Status: {arc.get_status_display()} | Type: {type_badge}{current_marker} | Creator: {arc.creator_name}",
         ]
+        if arc.ends_notice:
+            lines.append(arc.ends_notice)
         if arc.pauses_xp:
             lines.append("|y** XP gain paused (Downtime arc) **|n")
         overrides = {

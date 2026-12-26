@@ -41,9 +41,11 @@ Bridge models included here (forced relocate from the hub's links layer):
 - PlotBonusCredit  — per-(thread, character) XP-eligibility row
 """  # noqa: RUF002
 
+import logging
 from datetime import timedelta
 from decimal import Decimal
 from time import sleep
+from typing import NamedTuple
 
 from django.core.exceptions import PermissionDenied
 from django.core.validators import MinValueValidator
@@ -53,11 +55,20 @@ from django.db.models import F, Max, Q
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
 from django.utils import timezone
+from django.utils.dateformat import format as date_format
 from django.utils.text import normalize_newlines
 
 from evennia_links import AbstractAuthoredLink, AbstractVersion
 from evennia_plots import signals as plot_signals
 from evennia_plots.permissions import is_plot_staff
+
+logger = logging.getLogger("evennia")
+
+
+def _setting_on(name):
+    from django.conf import settings
+
+    return bool(getattr(settings, name, False))
 
 
 def with_topic_plot_writer(plot, write):
@@ -85,10 +96,15 @@ def with_plot_writer(plot_id, write, *, using=None):
 def with_plot_writers(plot_ids, write, *, using=None):
     """Reserve the SQLite writer, then acquire the full set of parents in PK order."""
     using = using or router.db_for_write(PlotThread) or DEFAULT_DB_ALIAS
+    return _as_writer(using, lambda: write(lock_plot_parents(plot_ids, using)))
+
+
+def _as_writer(using, body):
+    """Run *body* in a transaction, retrying while another SQLite writer holds the database."""
     for attempt in range(3):
         try:
             with transaction.atomic(using=using):
-                return write(lock_plot_parents(plot_ids, using))
+                return body()
         except OperationalError as exc:
             if (
                 transaction.get_connection(using).in_atomic_block
@@ -173,6 +189,30 @@ class PlotTag(models.Model):
 # ---------------------------------------------------------------------------
 # PlotArc (defined before PlotThread so PlotThread can FK to it)
 # ---------------------------------------------------------------------------
+
+
+class ArcPlots(NamedTuple):
+    """The plots concluding an arc would end. Compares equal while they're the same plots."""
+
+    concluding: tuple = ()
+    archiving: tuple = ()
+    no_bonus: bool = False  # active plots would conclude at a 0x plot bonus
+
+
+class ArcOutcome(NamedTuple):
+    """What concluding an arc did to its plots."""
+
+    concluded: list
+    archived: list
+    failed: list
+
+
+class ArcPlotsChanged(Exception):
+    """The arc's plots are no longer the ones staff agreed to end."""
+
+    def __init__(self, plots):
+        super().__init__("The plots in this arc have changed.")
+        self.plots = plots
 
 
 class PlotArc(models.Model):
@@ -276,6 +316,15 @@ class PlotArc(models.Model):
     )
     created_at = models.DateTimeField(auto_now_add=True)
     concluded_at = models.DateTimeField(null=True, blank=True)
+    ends_on = models.DateField(
+        null=True,
+        blank=True,
+        verbose_name="planned end date",
+        help_text=(
+            "Optional. Shown on the arc and its plots until the arc concludes. "
+            "Nothing happens on this date."
+        ),
+    )
 
     class Meta:
         ordering = ["-created_at"]  # noqa: RUF012
@@ -298,6 +347,13 @@ class PlotArc(models.Model):
         get_xp_multiplier() / resolve_xp_multiplier() from evennia_plots.integrations.gating.
         """
         return self.arc_type == self.ArcType.DOWNTIME
+
+    @property
+    def ends_notice(self):
+        """Return "Arc ends 15 January 2027" while the arc is active and has a date, else ""."""
+        if self.ends_on is None or self.status != self.Status.ACTIVE:
+            return ""
+        return f"Arc ends {date_format(self.ends_on, 'j F Y')}"
 
     # ------------------------------------------------------------------
     # XP multiplier resolution
@@ -348,7 +404,7 @@ class PlotArc(models.Model):
     # ------------------------------------------------------------------
 
     @classmethod
-    def create_arc(cls, name, creator, description="", arc_type=None):
+    def create_arc(cls, name, creator, description="", arc_type=None, ends_on=None):
         """Create a new PlotArc with an auto-assigned arc_number.
 
         Args:
@@ -356,6 +412,7 @@ class PlotArc(models.Model):
             creator: ObjectDB character instance (staff).
             description: Brief tagline (optional).
             arc_type: One of ArcType choices; defaults to STORY.
+            ends_on: Planned end date (optional).
 
         Returns:
             The newly created PlotArc instance.
@@ -368,6 +425,7 @@ class PlotArc(models.Model):
             name=name,
             description=description,
             arc_type=arc_type,
+            ends_on=ends_on,
             creator=creator,
             creator_name=creator.key if creator else "Unknown",
         )
@@ -395,8 +453,47 @@ class PlotArc(models.Model):
             super().save(**kwargs)
             ArcCurrencyPeriod.sync(using)
 
-    def conclude(self):
-        """Transition to CONCLUDED, auto-clearing is_current if set."""
+    @classmethod
+    def lock_current_story(cls, using):
+        """Lock and return the current arc if it's an active story arc, else None.
+
+        Call it inside the plot writer. It looks twice: if another arc was made
+        current while this waited for the lock, PostgreSQL returns no row rather
+        than the new one. Rolling back the savepoint gives up the first lock, so
+        only one arc is ever held.
+        """
+        arcs = cls.objects.using(using).filter(
+            is_current=True, status=cls.Status.ACTIVE, arc_type=cls.ArcType.STORY
+        )
+        for _ in range(2):
+            sid = transaction.savepoint(using=using)
+            arc = arcs.select_for_update().first()
+            if arc is not None:
+                transaction.savepoint_commit(sid, using=using)
+                return arc
+            transaction.savepoint_rollback(sid, using=using)
+        return None
+
+    def plots_to_end(self):
+        """Return the plots that concluding this arc would end; none with the setting off."""
+        if not _setting_on("PLOTS_ARC_END_CONCLUDES_PLOTS"):
+            return ArcPlots()
+        using = self._state.db or router.db_for_read(PlotThread)
+        status = PlotThread.Status
+        plots = list(
+            PlotThread.objects.using(using)
+            .filter(arc_id=self.pk, status__in=(status.ACTIVE, status.PROPOSED))
+            .order_by("plot_number")
+        )
+        concluding = tuple(plot for plot in plots if plot.status == status.ACTIVE)
+        return ArcPlots(
+            concluding=concluding,
+            archiving=tuple(plot for plot in plots if plot.status == status.PROPOSED),
+            no_bonus=bool(concluding) and self.get_xp_multiplier("thread_bonus") == 0,
+        )
+
+    def _mark_concluded(self):
+        """Save the arc as concluded and not current. Returns whether it was current."""
         update_fields = ["status", "concluded_at"]
         self.status = self.Status.CONCLUDED
         self.concluded_at = timezone.now()
@@ -405,10 +502,73 @@ class PlotArc(models.Model):
             self.is_current = False
             update_fields.append("is_current")
         self.save(update_fields=update_fields)
+        return was_current
+
+    def conclude(self, concluded_by=None, *, confirmed=None):
+        """Conclude the arc and, with PLOTS_ARC_END_CONCLUDES_PLOTS on, end its plots.
+
+        Active plots conclude and proposed ones are archived. Each ends in its own
+        transaction after the arc's own, so call this outside a transaction. A plot
+        that fails is logged and listed, and the rest carry on.
+
+        Args:
+            concluded_by: The staff character, recorded on each plot.
+            confirmed: The ArcPlots staff agreed to, from plots_to_end().
+
+        Returns:
+            ArcOutcome, whose ``concluded`` lists the plots this call concluded.
+
+        Raises:
+            ArcPlotsChanged: if the plots differ from *confirmed*. Nothing changes.
+            ValueError: if the setting is on and the arc is already concluded.
+        """
+        if not _setting_on("PLOTS_ARC_END_CONCLUDES_PLOTS"):
+            if self._mark_concluded():
+                plot_signals.arc_currency_changed.send(
+                    sender=type(self), arc=self, became_current=False
+                )
+            return ArcOutcome([], [], [])
+
+        using = router.db_for_write(type(self), instance=self)
+
+        def write():
+            arcs = PlotArc.objects.using(using)
+            if connections[using].vendor == "sqlite":
+                arcs.filter(pk=self.pk).update(status=F("status"))
+            arc = arcs.select_for_update().get(pk=self.pk)
+            if arc.status == self.Status.CONCLUDED:
+                raise ValueError(f"Arc #{arc.arc_number} is already concluded.")
+            # Listed after the lock, so a plot that joined while this waited is included.
+            plots = arc.plots_to_end()
+            if confirmed is not None and plots != confirmed:
+                raise ArcPlotsChanged(plots)
+            return arc, plots, arc._mark_concluded()
+
+        arc, plots, was_current = _as_writer(using, write)
+        self.status, self.concluded_at = arc.status, arc.concluded_at
+        self.is_current = arc.is_current
         if was_current:
-            plot_signals.arc_currency_changed.send(
+            # Robust, because a receiver that raises would leave every plot unended.
+            plot_signals.arc_currency_changed.send_robust(
                 sender=type(self), arc=self, became_current=False
             )
+        outcome = ArcOutcome([], [], [])
+        for plot in (*plots.concluding, *plots.archiving):
+            try:
+                ended = plot._end_with_arc(arc, concluded_by)
+            except Exception:
+                logger.exception(
+                    "Plot #%s could not be ended with arc #%s", plot.plot_number, arc.arc_number
+                )
+                outcome.failed.append(plot)
+                continue
+            if ended is None:
+                continue
+            if ended.status == PlotThread.Status.CONCLUDED:
+                outcome.concluded.append(ended)
+            else:
+                outcome.archived.append(ended)
+        return outcome
 
     def archive(self):
         """Transition to ARCHIVED."""
@@ -702,13 +862,31 @@ class PlotThread(models.Model):
         )
         self.last_activity_at = max(self.last_activity_at, at)
 
-    def activate(self):
-        """Transition from PROPOSED to ACTIVE."""
+    def activate(self, *, require_proposed=False):
+        """Transition from PROPOSED to ACTIVE.
+
+        With PLOTS_JOIN_CURRENT_ARC on, a plot with no arc joins the current story arc.
+
+        Args:
+            require_proposed: Raise ValueError if the plot is no longer proposed.
+        """
+        using = router.db_for_write(type(self), instance=self)
 
         def write(plot):
+            if require_proposed and plot.status != self.Status.PROPOSED:
+                raise ValueError(f"Plot is already {plot.get_status_display()}.")
             activated = plot.status != self.Status.ACTIVE
             self.status = plot.status = self.Status.ACTIVE
-            self.save(update_fields=["status"])
+            fields = ["status"]
+            if _setting_on("PLOTS_JOIN_CURRENT_ARC"):
+                # Decide from the locked row: staff may have linked an arc since self was read.
+                if activated and plot.arc_id is None:
+                    arc = PlotArc.lock_current_story(using)
+                    if arc is not None:
+                        plot.arc = arc
+                        fields.append("arc")
+                self.arc = plot.arc
+            self.save(update_fields=fields)
             if activated:
                 plot.record_activity()
             self.last_activity_at = plot.last_activity_at
@@ -789,6 +967,44 @@ class PlotThread(models.Model):
         _, closed = plot._close_story_threads_locked(actor)
         stage(occurrence(Kind.ARCHIVED, plot, actor), *closed)
         plot_signals.plot_thread_archived.send(sender=type(self), thread=self)
+
+    def _end_with_arc(self, arc, actor):
+        """Conclude or archive this plot because *arc* concluded.
+
+        Returns the plot as saved, or None if it had already ended or left the arc.
+        """
+        done = []
+
+        def write(plot):
+            if plot.arc_id != arc.pk:
+                return
+            if plot.status == self.Status.ACTIVE:
+                verb, end = "concluded", plot._conclude_locked
+            elif plot.status == self.Status.PROPOSED:
+                verb, end = "archived", plot._archive_locked
+            else:
+                return
+            # Log first: a receiver that adds its own entry would otherwise be overwritten.
+            plot.log_staff_action(actor, f"{verb} with arc #{arc.arc_number}")
+            end(plot, actor)
+            done.append(plot)
+
+        try:
+            with_topic_plot_writer(self, write)
+        except Exception:
+            # An on_commit callback can raise after the plot is saved.
+            using = router.db_for_write(type(self), instance=self)
+            saved = type(self).objects.using(using).filter(pk=self.pk)
+            if not done or not saved.filter(status=done[-1].status).exists():
+                raise
+            logger.exception(
+                "Plot #%s ended with arc #%s, but a follow-up failed",
+                self.plot_number,
+                arc.arc_number,
+            )
+        # "Locked" from a callback makes the writer run write() again, which then finds
+        # the plot already ended, so report what this call did rather than its last return.
+        return done[-1] if done else None
 
     def close_story_threads(self):
         """Close open and requested threads, returning their respective counts."""

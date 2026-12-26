@@ -1238,6 +1238,7 @@ class PlotArcCreateView(AuthoringMixin, FormView):
             creator=character,
             description=form.cleaned_data.get("description", ""),
             arc_type=form.cleaned_data["arc_type"],
+            ends_on=form.cleaned_data["ends_on"],
         )
         return HttpResponseRedirect(reverse("evennia_plots:plot-arc-detail", kwargs={"pk": arc.pk}))
 
@@ -1246,7 +1247,7 @@ class PlotArcCreateView(AuthoringMixin, FormView):
 
 
 class PlotArcEditView(AuthoringMixin, FormView):
-    """Edit an existing arc's name, description, arc_type, or XP multipliers. Builder+ only."""
+    """Edit an arc's name, description, type, end date or XP multipliers. Builder+ only."""
 
     form_class = PlotArcEditForm
     template_name = "evennia_plots/plot_arc_form.html"
@@ -1284,6 +1285,7 @@ class PlotArcEditView(AuthoringMixin, FormView):
         arc.name = form.cleaned_data["name"]
         arc.description = form.cleaned_data.get("description", "")
         arc.arc_type = form.cleaned_data["arc_type"]
+        arc.ends_on = form.cleaned_data["ends_on"]
         arc.xp_mult_rp_session = form.cleaned_data.get("xp_mult_rp_session")
         arc.xp_mult_cutscene = form.cleaned_data.get("xp_mult_cutscene")
         arc.xp_mult_lore = form.cleaned_data.get("xp_mult_lore")
@@ -1293,6 +1295,7 @@ class PlotArcEditView(AuthoringMixin, FormView):
                 "name",
                 "description",
                 "arc_type",
+                "ends_on",
                 "xp_mult_rp_session",
                 "xp_mult_cutscene",
                 "xp_mult_lore",

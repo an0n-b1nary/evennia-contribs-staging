@@ -4,13 +4,14 @@
 
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier, Event
 from unittest.mock import patch
 
-from django.db import connections, transaction
+from django.db import OperationalError, connections, transaction
 from django.db.backends.sqlite3.base import DatabaseWrapper
 from django.db.models.query import QuerySet
 from django.test import TransactionTestCase, override_settings
@@ -19,11 +20,19 @@ from evennia.utils.create import create_account, create_object
 
 from evennia_links.notices import NoticeContext
 from evennia_plots import notices, signals, threads
-from evennia_plots.models import PlotNoticeReceipt, PlotThread, StoryThread
+from evennia_plots.models import (
+    ArcPlotsChanged,
+    PlotArc,
+    PlotNoticeReceipt,
+    PlotThread,
+    StoryThread,
+)
 from evennia_plots.test_notice_adapter import HAS_INBOX, REGISTRY, SESSION_LIST, connected
 
 State = PlotNoticeReceipt.State
 Kind = PlotNoticeReceipt.Kind
+
+ARC_SETTINGS = override_settings(PLOTS_JOIN_CURRENT_ARC=True, PLOTS_ARC_END_CONCLUDES_PLOTS=True)
 
 
 @override_settings(LINKS_NOTICE_SOURCES=REGISTRY, NOTICES_ENABLED=False)
@@ -74,11 +83,11 @@ class PlotNoticeConcurrencyTests(TransactionTestCase):
     def request(self, plot):
         return threads.add_thread(plot, self.requester, "Pending race request")
 
-    def overlap(self, winner, later):
+    def overlap(self, winner, later, table="evennia_plots_plotthread"):
         entered = Event()
 
         def observe(execute, sql, params, many, context):
-            if sql.startswith('UPDATE "evennia_plots_plotthread"'):
+            if sql.startswith(f'UPDATE "{table}"'):
                 entered.set()
             return execute(sql, params, many, context)
 
@@ -95,7 +104,7 @@ class PlotNoticeConcurrencyTests(TransactionTestCase):
             with transaction.atomic():
                 prior = winner()
                 future = pool.submit(worker)
-                self.assertTrue(entered.wait(timeout=5), "Second writer did not reach plot guard")
+                self.assertTrue(entered.wait(timeout=5), "Second writer did not reach its guard")
             return prior, future.result(timeout=10)
 
     def test_accept_and_decline_race_records_exactly_one_original_decision(self):
@@ -479,3 +488,147 @@ class PlotNoticeConcurrencyTests(TransactionTestCase):
         self.assertIsInstance(loser, threads.ThreadError)
         self.assertEqual(PlotActivity.objects.filter(thread=old_thread, kind="carried").count(), 1)
         self.assertEqual(PlotActivity.objects.filter(thread=new_thread, kind="opened").count(), 1)
+
+    def current_arc(self, *plots):
+        """Create a current story arc holding *plots*."""
+        PlotArc.objects.filter(is_current=True).delete()
+        arc = PlotArc.create_arc("Race arc", self.owner)
+        arc.is_current = True
+        arc.save(update_fields=["is_current"])
+        PlotThread.objects.filter(pk__in=[plot.pk for plot in plots]).update(arc=arc)
+        return arc
+
+    def ending(self, arc, **kwargs):
+        """Return a call that concludes a fresh copy of *arc*, giving back any refusal."""
+
+        def conclude():
+            try:
+                return PlotArc.objects.get(pk=arc.pk).conclude(self.owner, **kwargs)
+            except (ArcPlotsChanged, ValueError) as exc:
+                return exc
+
+        return conclude
+
+    def endings(self, plot):
+        """Return the plot's status and how often an arc's end was logged on it."""
+        plot = PlotThread.objects.get(pk=plot.pk)
+        return plot.status, sum("with arc" in entry["action"] for entry in plot.staff_log)
+
+    @ARC_SETTINGS
+    def test_a_plot_that_joins_first_is_not_missed_by_the_arcs_end(self):
+        for asked in (True, False):
+            with self.subTest(asked=asked):
+                arc = self.current_arc()
+                plot = PlotThread.create_thread("Joining", self.owner)
+                kwargs = {"confirmed": arc.plots_to_end()} if asked else {}
+                _, result = self.overlap(
+                    plot.activate, self.ending(arc, **kwargs), table="evennia_plots_plotarc"
+                )
+                arc.refresh_from_db()
+                if asked:
+                    self.assertIsInstance(result, ArcPlotsChanged)
+                    self.assertEqual(result.plots.concluding, (plot,))
+                    self.assertEqual(arc.status, PlotArc.Status.ACTIVE)
+                    self.assertEqual(self.endings(plot), ("active", 0))
+                else:
+                    self.assertEqual(result.concluded, [plot])
+                    self.assertEqual(self.endings(plot), ("concluded", 1))
+
+    @ARC_SETTINGS
+    def test_a_plot_activated_after_the_arc_ends_does_not_join_it(self):
+        arc = self.current_arc()
+        plot = PlotThread.create_thread("Too late", self.owner)
+        self.overlap(self.ending(arc), plot.activate)
+        plot.refresh_from_db()
+        self.assertEqual((plot.status, plot.arc), (PlotThread.Status.ACTIVE, None))
+
+    @ARC_SETTINGS
+    def test_two_staff_ending_one_arc_end_its_plots_once(self):
+        plot = self.plot()
+        arc = self.current_arc(plot)
+        concluded = signals.plot_thread_concluded
+        with patch.object(concluded, "send", wraps=concluded.send) as send:
+            first, second = self.overlap(
+                self.ending(arc), self.ending(arc), table="evennia_plots_plotarc"
+            )
+        self.assertEqual(first.concluded, [plot])
+        self.assertIsInstance(second, ValueError)
+        send.assert_called_once()
+        self.assertEqual(self.endings(plot), ("concluded", 1))
+
+    @ARC_SETTINGS
+    def test_owners_and_the_arcs_end_finish_each_plot_once(self):
+        def refused(operation):
+            try:
+                return operation()
+            except ValueError as exc:
+                return exc
+
+        active, proposed = self.plot(), PlotThread.create_thread("Unstarted", self.owner)
+        for plot, act, expected in (
+            (active, active.conclude_with_checklist, "concluded"),
+            (proposed, lambda: proposed.activate(require_proposed=True), "archived"),
+        ):
+            with self.subTest(expected):
+                arc = self.current_arc(plot)
+                _, result = self.overlap(self.ending(arc), lambda act=act: refused(act))
+                self.assertIsInstance(result, ValueError)
+                self.assertEqual(self.endings(plot), (expected, 1))
+
+        plot = self.plot()
+        arc = self.current_arc(plot)
+        _, outcome = self.overlap(
+            plot.conclude_with_checklist, self.ending(arc), table="evennia_plots_plotarc"
+        )
+        self.assertEqual(outcome.concluded, [])
+        self.assertEqual(self.endings(plot), ("concluded", 0))
+
+    @ARC_SETTINGS
+    def test_each_plot_is_saved_before_the_next_one_ends(self):
+        first, second, third = self.plot(), self.plot(), self.plot()
+        arc = self.current_arc(first, second, third)
+        seen = []
+
+        def look(thread, **kwargs):
+            if thread.pk != second.pk:
+                return
+            with closing(sqlite3.connect(connections.databases["default"]["NAME"])) as db:
+                seen.extend(
+                    db.execute("SELECT status FROM evennia_plots_plotthread ORDER BY id").fetchall()
+                )
+            raise RuntimeError("Partner refused")
+
+        signals.plot_thread_concluded.connect(look)
+        self.addCleanup(signals.plot_thread_concluded.disconnect, look)
+        with self.assertLogs("evennia", "ERROR"):
+            outcome = self.ending(arc)()
+        self.assertEqual(seen, [("concluded",), ("active",), ("active",)])
+        self.assertEqual(outcome.concluded, [first, third])
+        self.assertEqual(outcome.failed, [second])
+        self.assertEqual(self.endings(second), ("active", 0))
+
+    @ARC_SETTINGS
+    def test_a_failing_commit_callback_does_not_hide_an_ended_plot(self):
+        for error in (RuntimeError("Follow-up failed"), OperationalError("database is locked")):
+            with self.subTest(error=error):
+                first, second = self.plot(), self.plot()
+                arc = self.current_arc(first, second)
+
+                def fail(error=error):
+                    raise error
+
+                def follow_up(thread, first=first, fail=fail, **kwargs):
+                    if thread.pk == first.pk:
+                        transaction.on_commit(fail)
+
+                signals.plot_thread_concluded.connect(follow_up)
+                try:
+                    with patch("evennia_plots.models.logger.exception") as logged:
+                        outcome = self.ending(arc)()
+                finally:
+                    signals.plot_thread_concluded.disconnect(follow_up)
+                # The writer retries a "locked" error itself, so only the other is logged.
+                self.assertEqual(logged.call_count, isinstance(error, RuntimeError))
+                self.assertEqual(outcome.concluded, [first, second])
+                self.assertEqual(outcome.failed, [])
+                self.assertEqual(self.endings(first), ("concluded", 1))

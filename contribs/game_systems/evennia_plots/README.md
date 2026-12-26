@@ -150,6 +150,8 @@ These settings are no-ops unless `evennia-xp` is installed.
 | `PLOTS_BOARDS_APP_LABEL` | `"evennia_boards"` | Same, for `PlotBoardLink.post_id`. |
 | `PLOTS_MAPS_APP_LABEL` | `"evennia_maps"` | When that app is installed (evennia-maps 0.9+), adds a "Plots here" section to the live map's room panel. See below. |
 | `PLOTS_QUIET_AFTER_DAYS` | `60` | Days without activity before an active plot goes quiet: a whole number from 1 to 36500, or `None` to turn quiet plots off. Any other value also turns them off and raises system check `evennia_plots.W001`. See [Quiet plots](#quiet-plots). |
+| `PLOTS_JOIN_CURRENT_ARC` | `False` | A plot activated with no arc joins the current arc, if that is an active story arc. See [Arcs and their plots](#arcs-and-their-plots). |
+| `PLOTS_ARC_END_CONCLUDES_PLOTS` | `False` | Concluding an arc concludes its active plots and archives its proposed ones. `+arc/conclude` asks first. |
 | `SITE_URL` | `""` | When set, `+plot` output includes a clickable web URL link to the plot's detail page. |
 
 When Boards is installed, linked-post titles on the plot detail page use the
@@ -349,6 +351,35 @@ Bonus".
 
 ---
 
+## Arcs and their plots
+
+By default an arc is a folder: staff link plots to it, and concluding it leaves
+them running. Two settings, both off, tie plots to their arc more closely.
+
+- `PLOTS_JOIN_CURRENT_ARC`: a plot activated with no arc joins the current arc,
+  if that is an active story arc. It never joins a downtime arc, replaces an arc
+  staff chose, or moves plots that are already active. Staff move a plot with
+  `+arc/unlink` and `+arc/link`; owners can't.
+- `PLOTS_ARC_END_CONCLUDES_PLOTS`: concluding an arc, downtime arcs included,
+  concludes its active plots and archives its proposed ones. `+arc/conclude`
+  lists them first and goes ahead only on a yes. A plot that can't be ended is
+  listed and doesn't stop the rest. Each plot's `staff_log` records the arc.
+  Archiving an arc never touches its plots.
+
+`PlotArc.ends_on` is an optional planned end date, set with `+arc/ends` or the
+web arc form. It shows on the arc and its plots while the arc is active. It's
+information only: nothing ends on that date and nobody is reminded.
+
+Changing a plot's or an arc's status in the Django admin triggers neither setting.
+
+In code, `plot.activate()` joins the arc and `arc.conclude(concluded_by=...)` ends
+its plots **without asking**. `conclude()` returns an `ArcOutcome` whose
+`concluded`, `archived` and `failed` list the plots. Each plot commits separately,
+so call it outside a transaction. Pass `confirmed=arc.plots_to_end()` to raise
+`ArcPlotsChanged`, and change nothing, if the plots have changed since that call.
+
+---
+
 ## Arc XP multipliers
 
 `PlotArc` stores a per-source multiplier for each of the five XP sources:
@@ -402,6 +433,12 @@ ScenePlotLink.create_link(scene=scene_obj, thread=thread, linked_by=character)
 # Look up the arc-adjusted multiplier for any XP source
 mult = resolve_xp_multiplier("rp_session", thread=thread)
 ```
+
+## Upgrading to 0.8.10
+
+Apply the Plots migrations before starting this version; it can't read arcs
+without them. Both new settings are off, so nothing else changes. Turning them on
+doesn't touch existing plots.
 
 ## Upgrading to 0.8.8
 
