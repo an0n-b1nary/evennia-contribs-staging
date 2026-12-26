@@ -102,6 +102,9 @@ class CmdListPager(CmdMore):
         "abort",
         "a",
     ]
+    # Only the bare word turns a page. "p Bob=hi" or an exit called "top of the
+    # stairs" is an ordinary command, which closes the list and runs.
+    arg_regex = r"\s*$"
 
     def func(self):
         if self.cmdstring == "quit":

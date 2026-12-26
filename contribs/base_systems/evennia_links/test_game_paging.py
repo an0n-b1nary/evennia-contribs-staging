@@ -12,8 +12,12 @@ from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.test import override_settings
 from evennia.accounts.models import AccountDB
+from evennia.commands.cmdset import CmdSet
+from evennia.commands.command import Command
+from evennia.objects.objects import DefaultExit
 from evennia.server.inputfuncs import text as typed_text
 from evennia.utils.ansi import strip_ansi
+from evennia.utils.create import create_object
 from evennia.utils.test_resources import EvenniaTest
 
 from evennia_links import game_paging
@@ -28,6 +32,22 @@ except ImportError:
 def _rows(rows, plain):
     lines = [f"row {row}" for row in rows]
     return "\n".join(lines if plain else ["-----", *lines])
+
+
+class CmdPageShortcut(Command):
+    """A game's own command with the same name as a pager letter."""
+
+    key = "p"
+
+    def func(self):
+        self.caller.msg(f"You page{self.args}")
+
+
+class GameCmdSet(CmdSet):
+    key = "game"
+
+    def at_cmdset_creation(self):
+        self.add(CmdPageShortcut())
 
 
 class PagerCase(EvenniaTest):
@@ -137,6 +157,28 @@ class TestListPager(PagerCase):
         self.assertIn("Exited pager.", shown)
         self.assertIn(self.room1.key, shown)
         self.assertClosed()
+
+    def test_a_pager_word_with_more_after_it_is_an_ordinary_command(self):
+        self.char1.cmdset.add(GameCmdSet)
+        create_object(
+            DefaultExit, key="top of the stairs", location=self.room1, destination=self.room2
+        )
+        with self.subTest("command"):
+            self.open()
+            shown = self.type("p Bob=hi")
+            self.assertIn("Exited pager.", shown)
+            self.assertIn("You page Bob=hi", shown)
+            self.assertClosed()
+        with self.subTest("exit"):
+            self.open()
+            self.assertIn("Exited pager.", self.type("top of the stairs"))
+            self.assertEqual(self.char1.location, self.room2)
+            self.assertClosed()
+        with self.subTest("bare word"):
+            self.open()
+            self.assertIn("row 11", self.type("n "))
+            self.assertIn("row 1\n", self.type("p"))
+            self.assertOpen()
 
     def test_one_page_does_not_open_the_pager(self):
         shown = self.open(10)
