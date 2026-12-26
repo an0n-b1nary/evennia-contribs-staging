@@ -210,6 +210,26 @@ class TestReadingNPCs(ReadModeMixin, EvenniaTest):
         self.run_as(self.session, "+next")
         self.assertIn("Porter", self.sent())
 
+    @partners("evennia_rp_contest")
+    def test_a_voided_npc_attempt_is_live_for_its_player(self):
+        from evennia_npcs import services as npcs
+        from evennia_rp_contest import services as contest
+        from evennia_rp_contest.models import CheckRecord
+        from evennia_rp_contest.parsing import parse_challenge
+        from evennia_rp_rules.ruleset import get_ruleset
+
+        ratings = {stat: "B" for stat in get_ruleset().stats}
+        blueprint = npcs.create_blueprint(self.char1, "Porter", "template", stat_block=ratings)
+        npcs.control(self.char1, npcs.spawn(self.char1, blueprint))
+        challenge = contest.open_challenge(self.char2, parse_challenge("B=Climb"))
+        self.run_as(self.session, f"+test #{challenge.number}={next(iter(ratings))}")
+        self.char1.read_queued()
+        self.sent()
+        attempt = CheckRecord.objects.get().pk
+        self.run_as(self.peer, f"+challenge/void #{challenge.number}.{attempt}")
+        self.assertIn("voids attempt", self.sent())
+        self.assertEqual(self.char1.unread_count(), 0)
+
     def test_a_full_puppet_keeps_its_own_queue(self):
         from evennia_npcs import services as npcs
 
