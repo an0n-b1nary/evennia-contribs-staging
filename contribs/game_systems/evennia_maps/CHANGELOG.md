@@ -9,6 +9,11 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-25
+
+- Page links on the map list come from the shared `evennia_links/_pagination.html`, and `evennia_maps/_pagination.html` is gone. They keep every other query parameter, show the total ("Page 2 of 5 · 93 planes"), and a wrong or out-of-range page number shows the first or last page instead of a 404. The web pages need `evennia_links` in `INSTALLED_APPS`.
+- The map list shows 20 rows on a page instead of 25. `LINKS_WEB_PAGE_SIZE` changes it.
+
 ## [0.16.0] - 2026-12-24
 
 ### Added

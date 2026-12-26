@@ -17,7 +17,7 @@ Extracted from a private Evennia game project.
 | `web/website/views/jobs.py` | `views.py` | Imports rebased; deprecated aliases removed |
 | `web/website/urls.py` (jobs patterns) | `urls.py` | Extracted |
 | `web/templates/website/job_*.html` | `templates/evennia_jobs/job_*.html` | Form partials rebased to `evennia_accessibility/` namespace |
-| `web/templates/website/partials/_pagination.html` | `templates/evennia_jobs/_pagination.html` | Shipped copy (source game-local generic partial) |
+| `web/templates/website/partials/_pagination.html` | `evennia_links/_pagination.html` | Now shared by every contrib from evennia-links |
 | `web/templates/website/partials/_empty_state.html` | `templates/evennia_jobs/_empty_state.html` | Shipped copy (source game-local generic partial) |
 | `web/api/serializers.py` (JobSerializer) | `api/serializers.py` | Rebased; permission helper imported locally |
 | `web/api/filters.py` (JobFilter) | `api/filters.py` | Direct copy |

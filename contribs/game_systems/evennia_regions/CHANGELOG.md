@@ -4,6 +4,11 @@ All notable changes to `evennia-regions` will be documented here.
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-25
+
+- Page links on the region list come from the shared `evennia_links/_pagination.html`, and `evennia_regions/_pagination.html` is gone. They keep every other query parameter, show the total ("Page 2 of 5 · 93 regions"), and a wrong or out-of-range page number shows the first or last page instead of a 404. The web pages need `evennia_links` in `INSTALLED_APPS`.
+- The region list shows 20 rows on a page instead of 25. `LINKS_WEB_PAGE_SIZE` changes it.
+
 - Preserve editor buffers and their save context across reloads and restarts.
 
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.

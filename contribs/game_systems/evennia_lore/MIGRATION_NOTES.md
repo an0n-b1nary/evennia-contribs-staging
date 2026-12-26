@@ -23,7 +23,7 @@ Extracted from a private Evennia game project.
 | `web/website/views/lore.py` | `views.py` | 11 CBVs; imports rebased; soft-ref resolution for sidebar; `AuthoringMixin` (renamed from source game mixin) |
 | `web/website/urls.py` (lore patterns) | `urls.py` | Extracted; flat URL names |
 | `web/templates/website/lore_*.html` | `templates/evennia_lore/lore_*.html` | Form partials rebased to `evennia_accessibility/`; `cov-*` CSS class names replaced with generic Bootstrap |
-| `web/templates/website/partials/_pagination.html` | `templates/evennia_lore/_pagination.html` | Shipped copy |
+| `web/templates/website/partials/_pagination.html` | `evennia_links/_pagination.html` | Now shared by every contrib from evennia-links |
 | `web/templates/website/partials/_empty_state.html` | `templates/evennia_lore/_empty_state.html` | Shipped copy |
 | `web/api/serializers.py` (Lore serializers) | `api/serializers.py` | Rebased; permission helper imported from contrib's permissions module |
 | `web/api/filters.py` (LoreEntryFilter) | `api/filters.py` | Rebased; region filter via LoreRegionLink method |

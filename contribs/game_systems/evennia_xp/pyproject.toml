@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "evennia-xp"
-version = "0.7.0"
+version = "0.7.1"
 description = "Registry-driven weekly XP batch engine (earn, ledger, +xp command) for Evennia games."
 readme = "README.md"
 license = { text = "BSD-3-Clause" }
@@ -21,8 +21,9 @@ classifiers = [
 ]
 # Core: models + awards + batch engine + Script + commands. No web/API deps.
 # evennia-links supplies +xp's strict switches, the web staff policy and the
-# character a web account acts as. It needn't be in INSTALLED_APPS.
-dependencies = ["evennia>=6.0", "evennia-links>=0.8.13"]
+# character a web account acts as. Only the web pages need it in INSTALLED_APPS,
+# for their page links.
+dependencies = ["evennia>=6.0", "evennia-links>=0.8.22"]
 
 [project.optional-dependencies]
 # [web] enables website views, DRF API, and accessible templates.

@@ -302,4 +302,4 @@ one for your game, add a page with the same key to `GUIDES_DIRS`.
 
 *Extracted from a source MUSH project at commit `7091d1e` on 2026-05-17.*
 
-Command validation and room line marks require `evennia-links>=0.8.22`, installed automatically with this package.
+Command validation and room line marks require `evennia-links>=0.8.23`, installed automatically with this package.

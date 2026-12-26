@@ -44,7 +44,7 @@ or `+plot/unfollow` behavior.
 | `gating.py` | `resolve_xp_multiplier()` — arc-aware XP rate resolver |
 | `collectors.py` (`[xp]`) | Plot-bonus + arc-bonus XP collectors |
 | `antigaming.py` (`[xp]`) | Flag <24h-old plot conclusions before XP award |
-| Website surface (`[web]`) | ~24 views, accessible forms, 20 templates |
+| Website surface (`[web]`) | ~24 views, accessible forms, 19 templates |
 | DRF API (`[web]`) | `PlotThreadViewSet` with privacy gating, owners and threads |
 
 ---
@@ -54,7 +54,7 @@ or `+plot/unfollow` behavior.
 | Dep | Kind | Reason |
 |---|---|---|
 | `evennia>=6.0` | required | framework |
-| `evennia-links>=0.8.15` | required | `AbstractVersion`, `AbstractAuthoredLink`, `connect_soft_ref_cleanup`, `connect_on_ready`, shared web staff policy |
+| `evennia-links>=0.8.22` | required | `AbstractVersion`, `AbstractAuthoredLink`, `connect_soft_ref_cleanup`, `connect_on_ready`, shared web staff policy, page links |
 | `evennia-accessibility>=0.1` | `[web]` | accessible forms/templates |
 | `djangorestframework>=3.14` | `[web]` | REST API |
 | `django-filter>=23` | `[web]` | `PlotThreadFilter` |

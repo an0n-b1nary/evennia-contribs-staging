@@ -2,10 +2,23 @@
 
 ## [Unreleased]
 
-## [0.8.22] - 2026-12-25
+## [0.8.23] - 2026-12-26
 
 - Add `room_lines`, marks a sender puts beside a room line (its kind, whose action it is,
   whom it is about) for a receiver's `msg()` hook. They never reach a player's client.
+
+## [0.8.22] - 2026-12-25
+
+- Add shared page links for web lists: `web_paging.PagedListMixin`, `paging_context`
+  and the `evennia_links/_pagination.html` partial. Links keep every other query
+  parameter, a page number that is wrong or out of range shows the first or last page,
+  and the count reads "Page 2 of 5 · 93 posts". `LINKS_WEB_PAGE_SIZE` sets the default
+  page size (20). A game that uses the partial needs `evennia_links` in `INSTALLED_APPS`.
+- Add `game_paging.page_list` for long lists in the game: a fixed number of rows on a
+  page (`LINKS_GAME_PAGE_SIZE`, 10), the total in the heading, and a pager that closes
+  by itself on the last page. Screen-reader mode gets a plain "Page 2 of 5" line that
+  names the commands. Its letters work where those of Evennia 6.0.0's own pager are
+  refused with "More than one match".
 
 ## [0.8.21] - 2026-12-24
 

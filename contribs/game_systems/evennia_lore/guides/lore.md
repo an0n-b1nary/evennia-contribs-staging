@@ -7,7 +7,7 @@ summary: How lore entries work, how characters learn them, what the OOC notes pr
 ---
 Lore is the world's shared memory, and players write most of it. Anyone can write an entry, and characters pick entries up as they play, from each other, and from books.
 
-- `+lore` browses published entries, and `+lore/read <id>` reads one.
+- `+lore` browses published entries a page at a time: `n` shows the next page, `p` the previous one, and `q` closes the list. `+lore/read <id>` reads an entry.
 - `+lore/submit <title>` writes a new entry in the editor.
 - `+lore/acquired` lists the entries your character knows.
 - `+share <id>=<character>` passes an entry you know to someone else.

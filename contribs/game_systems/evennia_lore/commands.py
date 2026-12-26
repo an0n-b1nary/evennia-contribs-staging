@@ -24,6 +24,7 @@ from evennia.utils.eveditor import EvEditor
 
 from evennia_links import EditingMixin
 from evennia_links.command_syntax import StrictSwitchMixin
+from evennia_links.game_paging import page_list
 from evennia_lore import layers, queues
 from evennia_lore.item_commands import CmdLoreCraft as CmdLoreCraft
 from evennia_lore.item_commands import CmdReadTome as CmdReadTome
@@ -66,7 +67,20 @@ def _web_link(entry):
         return ""
 
 
-_PAGE_SIZE = 10
+def _browse_rows(entries, plain):
+    """Return one page of ``+lore``. *plain* is for a screen reader."""
+    rule = [] if plain else ["-" * 50]
+    lines = [*rule]
+    for e in entries:
+        tags_str = " ".join(f"|c[{t.name}]|n" for t in e.tags.all()[:3]) or ""
+        lock_badge = " |r[RESTRICTED]|n" if e.privacy == LoreEntry.Privacy.RESTRICTED else ""
+        lines.append(
+            f"  |w#{e.entry_number}|n {e.title}{_badges(e)}{lock_badge}{_web_link(e)} {tags_str}"
+        )
+        if e.summary:
+            lines.append(f"      {e.summary[:80]}{'...' if len(e.summary) > 80 else ''}")
+    lines += [*rule, "Use |w+lore/read #N|n to read an entry."]
+    return "\n".join(lines)
 
 
 def _resolve_entry(arg, caller, require_published=False):
@@ -215,7 +229,7 @@ class CmdLore(StrictSwitchMixin, EditingMixin, MuxCommand):
     View and manage the lore compendium.
 
     Usage:
-        +lore                              Browse PUBLISHED entries (paginated)
+        +lore                              Browse published entries, a page at a time
         +lore/read <id>                    Read an entry's full body
         +lore/search <term>                Search by title or body text
         +lore/submit <title>               Open editor to write a new entry
@@ -304,8 +318,13 @@ class CmdLore(StrictSwitchMixin, EditingMixin, MuxCommand):
         rhs = self.rhs.strip() if self.rhs else ""
 
         if not sw:
-            page = int(args) if args.isdigit() else 1
-            return self._do_browse(page=page)
+            if args:
+                caller.msg(
+                    "Use |w+lore|n to browse, |w+lore/read <id>|n to read an entry, "
+                    "or |w+lore/search <term>|n to search."
+                )
+                return
+            return self._do_browse()
 
         if "read" in sw:
             if not args and not lhs:
@@ -489,37 +508,19 @@ class CmdLore(StrictSwitchMixin, EditingMixin, MuxCommand):
 
         caller.msg("Unknown switch. See |w+help +lore|n for options.")
 
-    def _do_browse(self, page=1):
-        caller = self.caller
-        qs = LoreEntry.objects.filter(status=LoreEntry.Status.PUBLISHED).order_by("-created_at")
-        total = qs.count()
-        if total == 0:
-            caller.msg("The lore compendium is empty.")
-            return
-
-        total_pages = max(1, (total + _PAGE_SIZE - 1) // _PAGE_SIZE)
-        page = max(1, min(page, total_pages))
-        start = (page - 1) * _PAGE_SIZE
-        entries = list(qs[start : start + _PAGE_SIZE])
-
-        lines = [
-            f"|w== Lore Compendium ==|n (page {page}/{total_pages}, {total} entries)",
-            "-" * 50,
-        ]
-        for e in entries:
-            tags_str = " ".join(f"|c[{t.name}]|n" for t in e.tags.all()[:3]) or ""
-            lock_badge = " |r[RESTRICTED]|n" if e.privacy == LoreEntry.Privacy.RESTRICTED else ""
-            lines.append(
-                f"  |w#{e.entry_number}|n {e.title}{_badges(e)}{lock_badge}{_web_link(e)} {tags_str}"
-            )
-            if e.summary:
-                lines.append(f"      {e.summary[:80]}{'...' if len(e.summary) > 80 else ''}")
-        lines.append("-" * 50)
-        if total_pages > 1:
-            lines.append(
-                "Use |w+lore <page#>|n to navigate. Use |w+lore/read #N|n to read an entry."
-            )
-        caller.msg("\n".join(lines))
+    def _do_browse(self):
+        page_list(
+            self.caller,
+            # The pk settles ties, so separately loaded pages can't overlap.
+            LoreEntry.objects.filter(status=LoreEntry.Status.PUBLISHED).order_by(
+                "-created_at", "-pk"
+            ),
+            _browse_rows,
+            title="Lore Compendium",
+            noun=("entry", "entries"),
+            empty="The lore compendium is empty.",
+            session=self.session,
+        )
 
     def _do_read(self, arg):
         caller = self.caller

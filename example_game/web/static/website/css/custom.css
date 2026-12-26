@@ -75,6 +75,13 @@
   padding: 1rem;
 }
 
+/* Help text keeps its line breaks and indentation, and still wraps to the page.
+ * Bootstrap's .text-wrap would join every line into one paragraph. */
+.sandbox-help-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* Wide tables scroll inside their own container rather than making the page
  * scroll sideways. tabindex makes the scroll area keyboard-reachable, which is
  * why it carries a role and a label too. */

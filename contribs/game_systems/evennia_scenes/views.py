@@ -40,13 +40,18 @@ from django.utils.text import slugify
 from django.views.generic import DetailView, FormView, ListView, TemplateView
 from evennia.objects.models import ObjectDB
 
+from evennia_links.web_paging import (
+    SITE_PAGE_SIZE,
+    PagedListMixin,
+    paging_context,
+    web_page_size,
+)
 from evennia_scenes.authoring import ScenesAuthoringMixin
 from evennia_scenes.forms import LogEntryEditForm
 from evennia_scenes.models import LogEntry, LogEntryVersion, Scene, SceneParticipant
 from evennia_scenes.permissions import can_view_scene, get_character_id, is_staff_user
 
 ENTRIES_PER_PAGE = 25
-VERSIONS_PER_PAGE = 20
 
 
 def _with_participant_count(queryset):
@@ -63,13 +68,14 @@ def _can_view_scene(scene, request):
     return can_view_scene(scene, get_character_id(request.user), staff=is_staff_user(request))
 
 
-class SceneListView(ListView):
+class SceneListView(PagedListMixin, ListView):
     """Paginated list of closed public scenes."""
 
     model = Scene
     template_name = "evennia_scenes/scene_list.html"
     context_object_name = "scenes"
-    paginate_by = 20
+    paginate_by = SITE_PAGE_SIZE
+    page_noun = "scenes"
 
     def get_queryset(self):
         return _with_participant_count(
@@ -153,7 +159,8 @@ class SceneDetailView(DetailView):
                 paginator.num_pages if context["is_live"] or page_number == "latest" else 1
             )
         page_obj = paginator.get_page(page_number)
-        context["page_obj"] = page_obj
+        # A poll shows the same page, so its links mustn't ask for a poll.
+        context.update(paging_context(self.request, page_obj, "entries", drop=("poll",)))
         context["log_entries"] = page_obj.object_list
         context["include_ooc"] = include_ooc
         # Participants only: observers are never listed.
@@ -365,11 +372,11 @@ class LogEntryHistoryView(TemplateView):
         context = super().get_context_data(**kwargs)
         entry = self._entry
         qs = LogEntryVersion.objects.filter(parent=entry).order_by("-version_number")
-        paginator = Paginator(qs, VERSIONS_PER_PAGE)
+        paginator = Paginator(qs, web_page_size())
         page_obj = paginator.get_page(self.request.GET.get("page", 1))
         context["entry"] = entry
         context["scene"] = entry.scene
-        context["page_obj"] = page_obj
+        context.update(paging_context(self.request, page_obj, "versions"))
         context["versions"] = page_obj.object_list
         context["page_title"] = "Edit History — Log Entry"
         context["is_staff"] = is_staff_user(self.request)

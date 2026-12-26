@@ -195,6 +195,8 @@ Then `git commit` will run the anonymity guards, the template sweep, Ruff format
 `scripts/check_templates.py` compiles every Django template in the repo and checks
 markup conventions for web-surface contribs as well: no inline styles, namespaced
 custom classes, scroll wrappers around tables, and empty branches for content loops.
+It rejects a list template that writes its own page links instead of including
+`evennia_links/_pagination.html`.
 It also fails on multi-line `{# ... #}` comments and templates that include or extend
 themselves.
 
@@ -254,8 +256,9 @@ The established pattern:
   which assigns `""` on `NoReverseMatch` instead of raising. Test both halves: the
   degraded render under your own URLconf, and the linked render under a second URLconf
   that mounts stub partner routes.
-- Include partials your own contrib ships, or ones from a package your `[web]` extra
-  requires. Never reach into the host game's template tree (`website/partials/...`) —
+- Include partials your own contrib ships, or ones from a package it requires, in
+  its dependencies or its `[web]` extra. Page links always come from
+  `evennia_links/_pagination.html`. Never reach into the host game's template tree (`website/partials/...`) —
   nothing puts those files there, and an `{% include %}` of a file that does not exist
   is invisible until the page renders.
 - Render the *empty* state as well as the populated one. It is what a fresh install

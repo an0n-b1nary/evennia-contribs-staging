@@ -1114,6 +1114,20 @@ class TestWebPagesRender(EvenniaTest):
         Scene.objects.all().delete()
         self.assertIn("No scenes have been archived yet.", self._render(SceneListView))
 
+    def test_scene_archive_pages(self):
+        for number in range(20):
+            _open_scene(self.room1, self.char1, title=f"Brawl {number}").close(closer=self.char1)
+        html = self._render(SceneListView, path_="/scenes/?ref=a+%26+b")
+        self.assertIn('href="?ref=a+%26+b&page=2"', html)
+        self.assertIn("Page 1 of 2 · 21 scenes", html)
+        self.assertNotIn("Tavern Fight", html)
+        for query in ("?page=2", "?page=99"):
+            with self.subTest(query=query):
+                html = self._render(SceneListView, path_=f"/scenes/{query}")
+                self.assertIn("Tavern Fight", html)
+                self.assertNotIn("Brawl", html)
+                self.assertIn("Page 2 of 2 · 21 scenes", html)
+
     # -- scene detail -------------------------------------------------------
 
     def test_scene_detail_renders_the_log_and_participants(self):
@@ -1241,6 +1255,31 @@ class TestWebPagesRender(EvenniaTest):
             entry_id=self.entry.pk,
         )
         self.assertIn("No edit history found for this entry.", html)
+
+    def test_log_history_pages(self):
+        for number in range(21):
+            self._version(f"Draft {number}.")
+
+        def page(query):
+            return self._render(
+                LogEntryHistoryView,
+                path_=f"/scenes/{self.scene.pk}/log/{self.entry.pk}/history/{query}",
+                pk=self.scene.pk,
+                entry_id=self.entry.pk,
+            )
+
+        html = page("?ref=a+%26+b")
+        self.assertIn('href="?ref=a+%26+b&page=2"', html)
+        self.assertIn("Page 1 of 2 · 21 versions", html)
+        self.assertNotIn("Draft 0.", html)
+        for query in ("?page=2", "?page=99"):
+            with self.subTest(query=query):
+                html = page(query)
+                self.assertIn("Draft 0.", html)
+                self.assertNotIn("Draft 1.", html)
+                self.assertIn("Page 2 of 2 · 21 versions", html)
+        with override_settings(LINKS_WEB_PAGE_SIZE=5):
+            self.assertIn("Page 1 of 5 · 21 versions", page(""))
 
     def test_log_diff_renders_both_sides(self):
         version = self._version()
@@ -1724,7 +1763,38 @@ class TestLiveSceneReading(EvenniaTest):
         earlier = self.detail("?page=1&include_ooc=1")
         earlier.render()
         self.assertIn("Pose 0", earlier.content.decode())
-        self.assertIn("&amp;include_ooc=1", earlier.content.decode())
+        self.assertIn('href="?include_ooc=1&page=2"', earlier.content.decode())
+        self.assertIn("Page 1 of 2 · 28 entries", earlier.content.decode())
+        self.assertIn("Page 2 of 2 · 27 entries", html)
+
+    def test_poll_and_page_have_the_same_page_links(self):
+        import json
+
+        for index in range(55):
+            LogEntry.create_entry(scene=self.scene, author=self.char1, content=f"Pose {index}")
+        for query in ("?", "?page=latest", "?include_ooc=1", "?include_ooc=1&page=latest"):
+            with self.subTest(query=query):
+                page = self.detail(query).render().content.decode()
+                polled = json.loads(self.detail(f"{query}&poll=1&page=latest").content)["html"]
+                self.assertIn("Page 3 of 3 · 55 entries", polled)
+                self.assertIn("Pose 54", polled)
+                self.assertNotIn("poll=", polled)
+                self.assertIn(polled.strip(), page)
+                self.assertRegex(polled, r'href="\?(include_ooc=1&)?page=2"')
+                self.assertIn('href="?page=latest', polled)
+
+    def test_live_list_pages(self):
+        from evennia_scenes.views import SceneLiveListView
+
+        for number in range(20):
+            _open_scene(self.room1, self.char1, title=f"Now {number}")
+        for query, number in (("?ref=a+%26+b", 1), ("?page=2", 2), ("?page=99", 2)):
+            with self.subTest(query=query):
+                html = SceneLiveListView.as_view()(self.request(query)).render().content.decode()
+                self.assertIn(f"Page {number} of 2 · 21 scenes", html)
+                self.assertEqual("Live rehearsal" in html, number == 2)
+                if number == 1:
+                    self.assertIn('href="?ref=a+%26+b&page=2"', html)
 
     def test_poll_updates_entries_participants_and_stops_when_closed(self):
         import json

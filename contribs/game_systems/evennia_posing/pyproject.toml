@@ -20,7 +20,7 @@ classifiers = [
     "Topic :: Games/Entertainment :: Multi-User Dungeons (MUD)",
 ]
 # evennia-links supplies communication policy and strict command validation.
-dependencies = ["evennia>=6.0", "evennia-links>=0.8.22"]
+dependencies = ["evennia>=6.0", "evennia-links>=0.8.23"]
 
 [project.optional-dependencies]
 # +pot renders a screen-reader-friendly plain list when this is installed

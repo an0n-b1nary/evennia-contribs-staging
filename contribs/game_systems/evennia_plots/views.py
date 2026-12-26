@@ -43,12 +43,12 @@ from django.db.models import Count, Exists, OuterRef, Q
 from django.http import Http404, HttpResponseBadRequest, HttpResponseRedirect
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
-from django.utils.http import urlencode
 from django.utils.text import normalize_newlines
 from django.views import View
 from django.views.generic import DetailView, FormView, ListView, TemplateView
 from evennia.objects.models import ObjectDB
 
+from evennia_links.web_paging import SITE_PAGE_SIZE, PagedListMixin
 from evennia_plots import threads as thread_services
 from evennia_plots.authoring import AuthoringMixin
 from evennia_plots.forms import (
@@ -142,7 +142,7 @@ class _PlotTableView:
 # ---------------------------------------------------------------------------
 
 
-class PlotListView(_PlotTableView, ListView):
+class PlotListView(_PlotTableView, PagedListMixin, ListView):
     """Paginated list of active public plots, with optional tag and quiet filters.
 
     Quiet plots are left out unless a tag or the quiet filter asks for them.
@@ -151,7 +151,8 @@ class PlotListView(_PlotTableView, ListView):
     model = PlotThread
     template_name = "evennia_plots/plot_list.html"
     context_object_name = "threads"
-    paginate_by = 20
+    paginate_by = SITE_PAGE_SIZE
+    page_noun = "plots"
 
     @property
     def _tag(self):
@@ -181,8 +182,6 @@ class PlotListView(_PlotTableView, ListView):
         context["tag_filter"] = self._tag
         context["quiet_only"] = self._quiet_only
         context["quiet_enabled"] = quiet_after_days() is not None
-        filters = {"tag": self._tag, "quiet": "1" if self._quiet_only else ""}
-        context["filter_query"] = urlencode({key: value for key, value in filters.items() if value})
         context["all_major_tags"] = PlotTag.objects.filter(is_major=True).order_by("name")
         context["threads"] = self._with_visible_scene_counts(
             context["threads"], staff=is_staff_user(self.request)
@@ -1180,13 +1179,14 @@ class StoryThreadCarryView(_StoryThreadMixin, AuthoringMixin, FormView):
 # ---------------------------------------------------------------------------
 
 
-class PlotArcListView(AuthoringMixin, ListView):
+class PlotArcListView(AuthoringMixin, PagedListMixin, ListView):
     """Staff-only paginated list of all arcs with status and type filters."""
 
     model = PlotArc
     template_name = "evennia_plots/plot_arc_list.html"
     context_object_name = "arcs"
-    paginate_by = 20
+    paginate_by = SITE_PAGE_SIZE
+    page_noun = "arcs"
 
     def check_permission(self, character_id, target):
         if not is_staff_user(self.request):

@@ -13,7 +13,7 @@ All notable changes to `evennia_accessibility` are documented here.
   options, and `evennia migrate`: the contrib now has tables. See the README.
 - **Added:** `ReadModeRoomMixin`, which shows "(reading at own pace)" in the stock room
   listing, and the `read-mode` guide page.
-- Require evennia-links 0.8.22 for room line marks.
+- Require evennia-links 0.8.23 for room line marks.
 
 - Reject unknown, ambiguous and stacked switches before command lookups or changes, including stock command replacements.
 - Require evennia-links for the shared command switch validator.
