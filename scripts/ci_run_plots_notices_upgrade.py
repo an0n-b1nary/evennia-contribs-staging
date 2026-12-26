@@ -24,12 +24,15 @@ SESSIONS = "evennia.server.sessionhandler.SESSIONS.get_sessions"
 
 
 def domain_snapshot(ids):
-    from evennia_plots.models import PlotOwner, PlotThread, StoryThread
+    from evennia_plots.models import PlotArc, PlotOwner, PlotThread, StoryThread
 
     return json.loads(
         json.dumps(
             {
                 "plots": list(PlotThread.objects.filter(pk__in=ids).order_by("pk").values()),
+                "arcs": list(
+                    PlotArc.objects.filter(threads__in=ids).distinct().order_by("pk").values()
+                ),
                 "owners": list(PlotOwner.objects.filter(plot_id__in=ids).order_by("pk").values()),
                 "threads": list(
                     StoryThread.objects.filter(plot_id__in=ids).order_by("pk").values()
@@ -58,7 +61,7 @@ def prior_history():
     from evennia.utils.create import create_account, create_object
 
     from evennia_plots import threads
-    from evennia_plots.models import PlotThread
+    from evennia_plots.models import PlotArc, PlotThread
 
     accounts = [
         create_account(f"Plot upgrade account {number}", None, secrets.token_urlsafe(48))
@@ -83,6 +86,8 @@ def prior_history():
     threads.accept(open_thread, staff)
     declined = threads.add_thread(public, requester, "Historical declined")
     threads.decline(declined, owner, "Historical reason")
+    public.arc = PlotArc.create_arc("Historical arc", staff)
+    public.save(update_fields=["arc"])
     private = PlotThread.create_thread("Historical private plot", owner, privacy="private")
     private.activate()
     threads.add_owner(private, owner, requester)
@@ -142,6 +147,7 @@ def upgrade_phase(state, phase):
         assert_history_preserved(
             state["history"], domain_snapshot(state["plots"]), state["recorded_at"]
         )
+        assert PlotThread.objects.get(pk=state["plots"][0]).arc.ends_on is None
         assert not PlotNoticeReceipt.objects.exists()
         session = _session(account, owner)
         with patch(SESSIONS, return_value=[session]):
