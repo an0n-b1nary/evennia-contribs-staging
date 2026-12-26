@@ -17,6 +17,9 @@ left out when:
   an empty queue.
 
 The count functions do not check permissions. The view does, before building.
+
+``ADMIN_GROUPS`` and the tables after it sort the Django admin index under the
+same headings; ``web/admin/site.py`` reads them.
 """
 
 import logging
@@ -155,6 +158,135 @@ QUEUE_GROUPS = (
 
 # (label, route name, gate), as in nav.py. Django's own flag opens the admin.
 ADMIN_LINKS = (("Django admin", "admin:index", DJANGO_STAFF),)
+
+# The Django admin index: (group label, ("app_label.ModelName", ...)). The first six
+# labels match QUEUE_GROUPS. A model that is not registered is skipped, and a group with
+# nothing to show is left out. The two empty groups have no registered models yet, apart
+# from those in ADMIN_HISTORY.
+ADMIN_GROUPS = (
+    ("Moderation and safety", ()),
+    (
+        "Requests and review queues",
+        (
+            "evennia_jobs.Job",
+            "evennia_jobs.JobComment",
+        ),
+    ),
+    (
+        "Story and events",
+        (
+            "evennia_plots.PlotArc",
+            "evennia_plots.PlotThread",
+            "evennia_plots.StoryThread",
+            "evennia_plots.PlotUpdate",
+            "evennia_plots.PlotParticipant",
+            "evennia_plots.PlotTag",
+            "evennia_plots.ThreadLink",
+            "evennia_plots.ScenePlotLink",
+            "evennia_plots.PlotCalendarLink",
+            "evennia_plots.PlotBoardLink",
+            "evennia_lore.LoreEntry",
+            "evennia_lore.LoreTag",
+            "evennia_lore.LoreAcquisition",
+            "evennia_scenes.Scene",
+            "evennia_scenes.LogEntry",
+            "evennia_scenes.SceneParticipant",
+            "evennia_calendar.CalendarEvent",
+            "evennia_calendar.EventCluster",
+            "evennia_calendar.RSVP",
+            "evennia_calendar.ClusterRSVP",
+            "evennia_calendar.EventTag",
+            "evennia_calendar.EventExclusion",
+            "evennia_calendar.PriorityToken",
+            "evennia_calendar.SceneCalendarLink",
+            "evennia_boards.Board",
+            "evennia_boards.Post",
+            "evennia_boards.Subscription",
+            "evennia_boards.PostCalendarLink",
+            "evennia_xp.CharacterXP",
+        ),
+    ),
+    (
+        "World and places",
+        (
+            "evennia_building.BuildProject",
+            "evennia_building.BuildSubmission",
+            "evennia_building.BuildPart",
+            "evennia_building.ProjectContributor",
+            "evennia_building.ProjectAgreement",
+            "evennia_building.AttachmentConsent",
+            "evennia_building.AttachmentAgreement",
+            "evennia_building.PassageChange",
+            "evennia_building.Property",
+            "evennia_building.RoomOwnership",
+            "evennia_building.Resident",
+            "evennia_building.GuestInvitation",
+            "evennia_building.RoomOverride",
+            "evennia_building.RegionBuildPolicy",
+            "evennia_building.Frontier",
+            "evennia_building.FrontierRoom",
+            "evennia_building.FrontierConnection",
+            "evennia_building.QuietFlag",
+            "evennia_building.StewardQuietFlag",
+            "evennia_building.BuildingClock",
+            "evennia_maps.MapPlane",
+            "evennia_maps.RoomTile",
+            "evennia_regions.Region",
+        ),
+    ),
+    (
+        "Characters and conflict",
+        (
+            "evennia_rp_chargen.CharacterBuild",
+            "evennia_rp_chargen.CharacterAbility",
+            "evennia_rp_chargen.AbilityDefinition",
+            "evennia_rp_chargen.TagDefinition",
+        ),
+    ),
+    ("Economy and making", ()),
+    (
+        "Accounts and game system",
+        (
+            "accounts.AccountDB",
+            "auth.Group",
+            "objects.ObjectDB",
+            "scripts.ScriptDB",
+            "comms.ChannelDB",
+            "comms.Msg",
+            "help.HelpEntry",
+            "typeclasses.Tag",
+            "server.ServerConfig",
+            "sites.Site",
+            "flatpages.FlatPage",
+        ),
+    ),
+)
+
+# Shown after the task groups as "History and audit", closed on the index: rows that
+# record what already happened and that staff do not work on.
+ADMIN_HISTORY = (
+    "evennia_scenes.LogEntryVersion",
+    "evennia_boards.PostVersion",
+    "evennia_xp.XPLog",
+    "evennia_xp.XPSpend",
+    "evennia_jobs.RequestDecision",
+    "evennia_jobs.RequestWithdrawal",
+    "evennia_rptracker.RPSession",
+    "evennia_rptracker.RPSessionPartner",
+    "evennia_plots.ArcCurrencyPeriod",
+    "evennia_plots.PlotBonusCredit",
+    "evennia_lore.LoreInspirationCredit",
+    "evennia_lore.LoreNotice",
+    "evennia_rp_chargen.AbilityTransaction",
+    "evennia_building.BuildAudit",
+    "evennia_building.BuildReview",
+    "evennia_building.EnvironmentApproval",
+    "evennia_building.GeometryApproval",
+)
+
+# Models left under "Other" on purpose. Any model not listed here or above also shows
+# there, and fails world/sandbox/test_admin_index.py until it is given a place.
+ADMIN_OTHER = ()
 
 
 def _build_row(request, entry, character):

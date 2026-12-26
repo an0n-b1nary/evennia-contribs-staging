@@ -344,7 +344,8 @@ hidden from non-Builders, including direct detail requests.
 `EVENNIA_WEB_STAFF_LOCK` is the game-level, fail-closed lock used for those
 categories and the staff menu. It defaults to `cmd:perm(Builder)` and is
 deliberately independent of Django's `is_staff` flag; Django Admin remains
-gated by that separate Django flag. The `/api/v1/` browsable root also has a
+gated by that separate Django flag. The admin header's link to the staff
+dashboard follows the lock, not the flag. The `/api/v1/` browsable root also has a
 local template whose optional schema links fail quietly when those routes are
 not installed. The webclient keeps Evennia's normal client
 scripts and layout, with a reserved link back to the site, an 80-character
@@ -422,6 +423,13 @@ and either links the queue's page or names its command. The table is in
 `web/website/staff_dashboard.py`, and every count comes from the contrib that owns
 the queue. A queue that is not installed, does not apply or cannot be counted is
 left out rather than shown as empty.
+
+The Django admin index and sidebar list models under those same groups, then
+"Accounts and game system", then "History and audit" for records of what
+already happened. History starts closed on the index and stays expanded in the
+sidebar so its models can be found with the filter. The tables are beside the
+dashboard's, and `world/sandbox/test_admin_index.py` fails when a registered
+model is in none of them. A model with no place still shows, under "Other".
 
 The navbar's **Guide** dropdown links Start here, the full index, the design
 principles and the glossary. Staff also get **Staff guides**, which opens

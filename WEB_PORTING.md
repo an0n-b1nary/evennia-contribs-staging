@@ -58,6 +58,60 @@ The page and its lines use the staff predicate from the navigation, not Django's
 `is_staff` flag. That flag separately decides whether the admin links appear, so
 test accounts with only one of the two.
 
+## Admin index
+
+The Django admin index and its sidebar are grouped by staff task instead of by
+app. Take these files from a revision newer than the one pinned above:
+
+- `example_game/web/admin/apps.py` and `site.py`: the admin app and site;
+- `example_game/web/templates/admin/app_list.html` and `base_site.html`;
+- `ADMIN_GROUPS`, `ADMIN_HISTORY` and `ADMIN_OTHER` from
+  `example_game/web/website/staff_dashboard.py`;
+- `example_game/world/sandbox/test_admin_index.py`.
+
+In the settings, replace Evennia's admin entry in `INSTALLED_APPS`, in place:
+
+```python
+INSTALLED_APPS[INSTALLED_APPS.index("evennia.web.utils.adminsite.EvenniaAdminApp")] = (
+    "web.admin.apps.SandboxAdminApp"
+)
+```
+
+Do not assign a new list: Evennia's test classes hold the original one, and would
+lose the host's apps. The sandbox wraps this in a `find_spec` check for its own
+upgrade tests. Leave that out, so that a missing module is an error.
+
+The sandbox sets `EVENNIA_ADMIN = False`. With Evennia's default, `True`,
+`/admin/` is Evennia's own front page and the grouped index is at
+`/admin/django/`. The sidebar is grouped either way.
+
+Each table entry is `"app_label.ModelName"`, with the model's exact
+capitalization, and rows appear in table order. Put a model in:
+
+- `ADMIN_GROUPS`, under the task staff open it for;
+- `ADMIN_HISTORY`, for rows that record what already happened and that staff do
+  not work on. These are shown after the task groups, in a section that starts
+  closed on the index and stays expanded in the sidebar so filtering can find
+  its models;
+- `ADMIN_OTHER`, to leave it under "Other" on purpose.
+
+An entry whose contrib is not installed is skipped, and a group with nothing to
+show is left out. A registered model in none of the tables still appears, under
+"Other", but the test fails until it is given a place. Add the host's own models
+to the tables and drop the entries it does not register: another test fails on
+those, to catch misspellings. Some of the page tests use the sandbox's boards,
+plots, maps and regions; change those to apps the host has. With
+`EVENNIA_ADMIN = True`, also change `"/admin/"` to `"/admin/django/"` throughout
+the test file. The host's model permissions still decide what each viewer sees.
+Each app's own page, and every list and form, keeps its address.
+
+The header links to the staff dashboard for viewers who can open it. The link
+needs the `site_menu` context processor from the navigation section and a route
+named `staff-dashboard`; without either, it is left out.
+
+Both templates are based on Django 6.0's own. Compare them with Django's when
+upgrading it.
+
 ## Viewer policy and template conventions
 
 The reference web staff policy is mirrored in the sandbox and contrib permission

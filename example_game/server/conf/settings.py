@@ -24,6 +24,8 @@ put secret game- or server-specific settings in secret_settings.py.
 
 """
 
+from importlib.util import find_spec
+
 # Use the defaults from Evennia unless explicitly overridden
 from evennia.settings_default import *
 
@@ -34,12 +36,18 @@ from evennia.settings_default import *
 # This is the name of your game. Make it catchy!
 SERVERNAME = "Contrib Sandbox"
 
-# Use the stock Django admin site instead of Evennia's customized one. Evennia's
-# admin only surfaces its own registered models; with the base site, the
-# contribs' custom models (boards, plots, lore, calendar, jobs, etc.) appear too.
-# Tradeoff: Evennia's own account/object/script admin pages aren't registered on
-# the default site, so they won't show here.
+# Keep Django's index as the front page of /admin/. True would put Evennia's own
+# front page there instead. Every registered model, Evennia's and the contribs', is
+# in the admin either way.
 EVENNIA_ADMIN = False
+
+# Group the admin index by staff task: web/admin/site.py. The upgrade tests in
+# scripts/ run these settings on older copies of this game, which lack that module.
+# Replace the entry in place: Evennia's test classes hold this same list.
+if find_spec("web.admin.apps"):
+    INSTALLED_APPS[INSTALLED_APPS.index("evennia.web.utils.adminsite.EvenniaAdminApp")] = (
+        "web.admin.apps.SandboxAdminApp"
+    )
 
 ######################################################################
 # Communication identity (evennia-links) — players meet as characters

@@ -317,6 +317,28 @@ class TestRPPartners(RPSeedMixin, EvenniaTest):
             hooks.at_server_stop()
 
 
+class TestAdminIndex(EvenniaTest):
+    """The admin index lists the partners that are installed and skips the rest."""
+
+    @override_settings(ROOT_URLCONF="web.urls")
+    def test_index_follows_installed_apps(self):
+        from django.conf import settings
+        from django.contrib import admin
+
+        self.account.is_staff = self.account.is_superuser = True
+        request = RequestFactory().get("/admin/")
+        request.user = self.account
+        request.session = import_module(settings.SESSION_ENGINE).SessionStore()
+        response = admin.site.index(request)
+        response.render()
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        self.assertIn("Accounts and game system", html)
+        for label in ("evennia_scenes", "evennia_rptracker", "evennia_xp", "evennia_rp_chargen"):
+            with self.subTest(label=label):
+                self.assertEqual(f"/admin/{label}/" in html, apps.is_installed(label))
+
+
 class TestLoginXPSummary(EvenniaTest):
     """The first-login summary through the game's real puppet hook.
 
