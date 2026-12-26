@@ -732,7 +732,9 @@ def join(actor, side="", *, subject=None, boss=1, turn_limit=None, batch=False, 
             npc=bool(record),
         )
         row["last_activity"] = time.time()
-        state["invitations"].pop(str(subject.pk), None)
+        invitation = state["invitations"].pop(str(subject.pk), None)
+        if invitation:  # The inviter can act on them now.
+            state.setdefault("concerns", []).append(str(invitation["by"]))
         if existing is None:
             subject.attributes.remove("join_cap", category="rp_combat")
             row["partner_subjects"] = partners.subject_snapshots(
@@ -1854,8 +1856,10 @@ def reading_markers(state):
     markers = {}
     for subject in ObjectDB.objects.filter(pk__in=rows):
         key = str(subject.pk)
-        player = owner(subject) if rows[key]["npc"] else subject
-        marker = getattr(player, "reading_marker", "")
+        # A fully puppeted NPC reads for itself.
+        marker = getattr(subject, "reading_marker", "")
+        if not marker and rows[key]["npc"]:
+            marker = getattr(owner(subject), "reading_marker", "")
         if marker:
             markers[key] = f" {marker}"
     return markers

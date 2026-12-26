@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from django.apps import apps
 from django.test import SimpleTestCase, override_settings
+from evennia.objects.objects import DefaultCharacter
 from evennia.utils.test_resources import EvenniaCommandTest
 
 from evennia_links import room_lines
@@ -2018,6 +2019,29 @@ class TestCoordinator(EvenniaCommandTest):
         # The outcome is the attacker's action, whoever's reaction completed it.
         self.assertEqual(lines[-1][1], ({first}, {second}))
 
+    def test_joining_concerns_the_inviter(self):
+        third = self.character("Third")
+        services.invite(self.char1, third)
+        [(_, people)] = emitted(self, lambda: services.join(third, "two"))
+        self.assertEqual(people, ({third.pk}, {self.char1.pk, third.pk}))
+        self.assertNotIn("concerns", services.open_fight(self.char1.location).state)
+        # Without an invitation there is nobody else to tell.
+        fourth = self.character("Fourth")
+        [(_, people)] = emitted(self, lambda: services.join(fourth, "two"))
+        self.assertEqual(people, ({fourth.pk}, {fourth.pk}))
+
+    def test_spread_support_concerns_the_allies_it_reaches(self):
+        from . import partners
+
+        target, ally = self.character("Target", "one"), self.character("Ally", "one")
+        spread = partners.SupportSpread((str(target.pk), str(ally.pk)), "1/2")
+        with patch("evennia_rp_combat.partners.support_spread", return_value=spread):
+            lines = emitted(self, lambda: services.declare(self.char1, [target], action="assist"))
+        self.assertGreater(len(lines), 1)
+        for text, people in lines[1:]:
+            with self.subTest(text=text):
+                self.assertEqual(people, ({self.char1.pk}, {target.pk, ally.pk}))
+
     def test_requests_and_their_answers_concern_both_sides(self):
         third = self.character("Third", "two")
         everyone = {self.char1.pk, self.char2.pk, third.pk}
@@ -2246,11 +2270,33 @@ class TestNPCWithoutSheets(RulesetTestMixin, EvenniaCommandTest):
             "test stale activity",
             lambda state: engine.participant(state, npc.pk).update(last_activity=0),
         )
-        services.declare(self.char1, [self.char2], subject=npc)
+        lines = emitted(self, lambda: services.declare(self.char1, [self.char2], subject=npc))
+        # Following the NPC shows its actions; its player only directs them.
+        self.assertEqual(lines[0][1][0], {self.char1.pk, npc.pk})
+        self.assertEqual(lines[1][1], ({npc.pk}, {self.char1.pk, self.char2.pk}))
         with override_settings(RP_COMBAT_IDLE_SECONDS=900):
             maintain(services.open_fight(self.char1.location), now=time.time())
         row = services.state_for(self.char1)["participants"][str(npc.pk)]
         self.assertEqual((row["status"], bool(row["outgoing"])), ("active", True))
+
+    @override_settings(NPCS_ALLOW_FULL_PUPPET=True)
+    def test_status_marks_a_fully_puppeted_npc(self):
+        from evennia_npcs import services as npcs
+
+        self.account.puppet_object(self.session, self.char1)
+        blueprint = npcs.create_blueprint(
+            self.char1, "Visitor", "template", stat_block={key: "B" for key in self.ruleset.stats}
+        )
+        record = npcs.spawn(self.char1, blueprint)
+        npc = npcs.control(self.char1, record)
+        services.setup(self.char1)
+        services.join(self.char1, "practice", subject=npc)
+        marker = property(lambda one: "(reading)" if one.account else "")
+        with patch.object(DefaultCharacter, "reading_marker", marker, create=True):
+            self.assertEqual(services.render(self.char1).count("(reading) [practice]"), 1)
+            npcs.full_puppet(self.char1, record, self.session)
+            self.assertIsNone(self.char1.account)
+            self.assertEqual(services.render(npc).count("(reading) [practice]"), 1)
 
     def test_ordinary_commands_follow_puppet_state_and_attribute_feedback(self):
         from evennia_npcs import services as npcs

@@ -9,6 +9,7 @@
   `partners.Transition.about` name participants a line concerns when their own row doesn't
   change.
 - `+combat` shows a participant's `reading_marker`, or their player's for an NPC.
+- A room line about someone joining also concerns whoever invited them.
 
 - Use Social's shared character/full/exception policy for direct combat, NPC controllers and partner consumers; staff remain exempt. `+combat/unignore` removes only the named entry and warns about account-wide protection only for `/full`. Earlier unnamed full ignores require `+ignore/clear`.
 
