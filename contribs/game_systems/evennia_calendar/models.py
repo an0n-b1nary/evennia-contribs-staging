@@ -348,6 +348,11 @@ class CalendarEvent(models.Model):
         return self.scheduled_time - timedelta(hours=48)
 
     @property
+    def invitations_open(self):
+        """Whether a host may create an invitation before the confirmation deadline."""
+        return timezone.now() < self.confirmation_deadline
+
+    @property
     def is_clustered(self):
         """True if this event belongs to an EventCluster."""
         return self.cluster_id is not None
@@ -525,8 +530,8 @@ class RSVP(models.Model):
     Capped player event:
         RSVP → CONFIRMED (if under cap)
         RSVP → WAITLISTED (if at cap) → CONFIRMED (when slot opens)
-        Host invite: → INVITED → CONFIRMED (on accept, 24h deadline)
-                                → RELEASED (on timeout)
+        Host invite: → INVITED → CONFIRMED (on accept)
+                                → RELEASED (at the confirmation cutoff)
 
     Staff event lottery (is_staff_event=True):
         RSVP → LOTTERY_ENTERED → LOTTERY_SELECTED (72h draw) → CONFIRMED

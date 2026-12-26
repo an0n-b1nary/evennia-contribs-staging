@@ -852,15 +852,14 @@ class CmdRsvp(StrictSwitchMixin, MuxCommand):
     Usage:
         +rsvp <event id>                     - RSVP to an event
         +rsvp/cancel <event id>              - Cancel your RSVP
-        +rsvp/confirm <event id>             - Confirm invitation or lottery
-                                               selection (24h deadline)
+        +rsvp/confirm <event id>             - Confirm invitation or lottery selection
         +rsvp/list <event id>                - View all RSVPs and their status
         +rsvp/waitlist <event id>            - View the waitlist
 
     Host commands:
-        +rsvp/invite <event id>=<character>  - Pre-invite a character (blocked
-                                               for staff events)
-        +rsvp/ping <event id>                - Offer spot to next waitlisted
+        +rsvp/invite <event id>=<character>  - Pre-invite by the 48h cutoff
+                                               (staff events blocked)
+        +rsvp/ping <event id>                - Offer next waitlisted place before cutoff
 
     Priority tokens:
         +rsvp/tokens                         - View your priority tokens
@@ -870,7 +869,7 @@ class CmdRsvp(StrictSwitchMixin, MuxCommand):
     Three RSVP modes:
       Open (no cap):    RSVP and you're confirmed immediately.
       Capped:           First-come-first-serve up to the cap, then waitlisted.
-                        The host may pre-invite characters (+rsvp/invite).
+                        Hosts may pre-invite until 48 hours before the event.
       Lottery (staff):  RSVP enters you into a random draw run 72h before
                         the event. Priority token holders are seated first.
                         Selected players confirm within 24h. Players not
@@ -1137,6 +1136,9 @@ class CmdRsvp(StrictSwitchMixin, MuxCommand):
         if event.is_clustered and event.cluster and event.is_staff_event and _is_staff(self.caller):
             self.caller.msg("|rPre-inviting is blocked for staff events in a cluster.|n")
             return
+        if not event.invitations_open:
+            self.caller.msg("|rInvitations close 48 hours before the event.|n")
+            return
 
         from evennia.utils.search import search_object
 
@@ -1167,6 +1169,12 @@ class CmdRsvp(StrictSwitchMixin, MuxCommand):
                 f"{target.key} already has an active RSVP for this event "
                 f"(status: {existing.get_status_display()})."
             )
+            return
+
+        # Lookups and capacity checks may cross the cutoff. Recheck just
+        # before the shared create/update branch so no stale request writes.
+        if not event.invitations_open:
+            self.caller.msg("|rInvitations close 48 hours before the event.|n")
             return
 
         from evennia_calendar.models import RSVP
@@ -1218,6 +1226,9 @@ class CmdRsvp(StrictSwitchMixin, MuxCommand):
         if not _is_event_owner(self.caller, event):
             self.caller.msg("|rYou can only ping waitlist on your own events.|n")
             return
+        if not event.invitations_open:
+            self.caller.msg("|rInvitations close 48 hours before the event.|n")
+            return
         from evennia_calendar.models import RSVP
         from evennia_calendar.signals import waitlist_promoted
 
@@ -1226,6 +1237,9 @@ class CmdRsvp(StrictSwitchMixin, MuxCommand):
         )
         if not next_up:
             self.caller.msg(f"No one is waitlisted for '{event.title}'.")
+            return
+        if not event.invitations_open:
+            self.caller.msg("|rInvitations close 48 hours before the event.|n")
             return
         next_up.status = RSVP.Status.INVITED
         next_up.waitlist_position = None

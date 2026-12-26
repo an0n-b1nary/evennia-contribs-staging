@@ -520,6 +520,7 @@ class EventInviteView(CalendarAuthoringMixin, FormView):
 
     form_class = EventInviteForm
     template_name = "evennia_calendar/event_invite_form.html"
+    invitation_closed_message = "Invitations close 48 hours before the event."
 
     def _get_event(self):
         if not hasattr(self, "_event"):
@@ -543,6 +544,8 @@ class EventInviteView(CalendarAuthoringMixin, FormView):
         event = self._get_event()
         context["page_title"] = f"Invite to: {event.title}"
         context["event"] = event
+        context["invitations_open"] = event.invitations_open
+        context["invitation_closed_message"] = self.invitation_closed_message
         context["invited_rsvps"] = event.rsvps.filter(status=RSVP.Status.INVITED).order_by(
             "character_name"
         )
@@ -553,10 +556,16 @@ class EventInviteView(CalendarAuthoringMixin, FormView):
 
     def form_valid(self, form):
         event = self._get_event()
+        if not event.invitations_open:
+            form.add_error(None, self.invitation_closed_message)
+            return self.form_invalid(form)
         char_name = form.cleaned_data["character_name"].strip()
         target_char = ObjectDB.objects.filter(db_key__iexact=char_name).first()
         if target_char is None:
             form.add_error("character_name", f"No character named '{char_name}' found.")
+            return self.form_invalid(form)
+        if not event.invitations_open:
+            form.add_error(None, self.invitation_closed_message)
             return self.form_invalid(form)
         rsvp, created = RSVP.objects.get_or_create(
             event=event,

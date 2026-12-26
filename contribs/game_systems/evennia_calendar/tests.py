@@ -36,6 +36,7 @@ from evennia_calendar.integrations import maps as maps_overlays
 from evennia_calendar.models import (
     RSVP,
     CalendarEvent,
+    CalendarNotice,
     ClusterRSVP,
     ClusterRSVPPreference,
     EventCluster,
@@ -133,6 +134,16 @@ def _rsvp_lottery(event, character):
 
 def _seeded_rng(seed=42):
     return random.Random(seed)
+
+
+def _rsvp_snapshot(rsvp):
+    """Capture lifecycle fields which a rejected host action must preserve."""
+    return (
+        rsvp.status,
+        rsvp.waitlist_position,
+        rsvp.notice_generation,
+        rsvp.updated_at,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -986,6 +997,291 @@ class TestCmdRsvp(EvenniaTest):
         rsvp = RSVP.objects.filter(event=ev, character=self.char2).first()
         self.assertIsNone(rsvp)
 
+    def test_host_invite_closes_at_the_confirmation_deadline(self):
+        """The deadline is inclusive and rejects inserts and lifecycle updates."""
+        from evennia.utils.create import create_object
+
+        from evennia_calendar import notices
+        from evennia_calendar.signals import rsvp_status_changed
+
+        char3 = create_object("typeclasses.characters.Character", key="Char3")
+        for offset, existing_status in (
+            (-datetime.timedelta(seconds=1), None),
+            (datetime.timedelta(0), RSVP.Status.WAITLISTED),
+            (datetime.timedelta(seconds=1), RSVP.Status.RELEASED),
+        ):
+            with self.subTest(offset=offset):
+                ev = _make_event(self.char1, hours=96, participant_cap=4)
+                deadline = ev.confirmation_deadline
+                existing = None
+                if existing_status:
+                    existing = RSVP.objects.create(
+                        event=ev,
+                        character=char3,
+                        character_name=char3.key,
+                        status=existing_status,
+                        waitlist_position=3 if existing_status == RSVP.Status.WAITLISTED else None,
+                    )
+                    existing_before = _rsvp_snapshot(existing)
+                notice_count = CalendarNotice.objects.count()
+
+                with (
+                    patch("django.utils.timezone.now", return_value=deadline + offset),
+                    patch.object(rsvp_status_changed, "send") as send,
+                    patch.object(notices, "notify") as notify,
+                    patch.object(self.char1, "msg") as host_msg,
+                ):
+                    # A new invitation must be refused at/after the cutoff;
+                    # existing waitlisted/released rows must remain untouched.
+                    self._run_rsvp(self.char1, ["invite"], f"{ev.pk}={self.char2.key}")
+                    if existing:
+                        self._run_rsvp(self.char1, ["invite"], f"{ev.pk}={char3.key}")
+                        self._run_rsvp(self.char1, ["invite"], f"{ev.pk}={char3.key}")
+
+                new_rsvp = RSVP.objects.filter(event=ev, character=self.char2).first()
+                if offset < datetime.timedelta(0):
+                    self.assertIsNotNone(new_rsvp)
+                    self.assertEqual(new_rsvp.status, RSVP.Status.INVITED)
+                    self.assertEqual(send.call_count, 1)
+                    self.assertEqual(notify.call_count, 1)
+                    self.assertIn("has been invited", host_msg.call_args.args[0])
+                else:
+                    self.assertIsNone(new_rsvp)
+                    self.assertEqual(send.call_count, 0)
+                    self.assertEqual(notify.call_count, 0)
+                    self.assertIn(
+                        "Invitations close 48 hours before the event", host_msg.call_args.args[0]
+                    )
+                    if existing:
+                        existing.refresh_from_db()
+                        self.assertEqual(_rsvp_snapshot(existing), existing_before)
+                self.assertEqual(CalendarNotice.objects.count(), notice_count)
+
+    def test_host_invite_keeps_predeadline_transition_capacity_and_duplicate_rules(self):
+        """Allowed invites retain the existing transition and guard behavior."""
+        from evennia.utils.create import create_object
+
+        from evennia_calendar import notices
+        from evennia_calendar.signals import rsvp_status_changed
+
+        char3 = create_object("typeclasses.characters.Character", key="Char3")
+        ev = _make_event(self.char1, hours=96, participant_cap=4)
+        released = RSVP.objects.create(
+            event=ev,
+            character=self.char2,
+            character_name=self.char2.key,
+            status=RSVP.Status.RELEASED,
+        )
+        waitlisted = RSVP.objects.create(
+            event=ev,
+            character=char3,
+            character_name=char3.key,
+            status=RSVP.Status.WAITLISTED,
+            waitlist_position=2,
+        )
+        at = ev.confirmation_deadline - datetime.timedelta(seconds=1)
+        with (
+            patch("django.utils.timezone.now", return_value=at),
+            patch.object(rsvp_status_changed, "send") as send,
+            patch.object(notices, "notify") as notify,
+        ):
+            self._run_rsvp(self.char1, ["invite"], f"{ev.pk}={self.char2.key}")
+            self._run_rsvp(self.char1, ["invite"], f"{ev.pk}={char3.key}")
+
+            # Active duplicates retain their established refusal behavior.
+            self._run_rsvp(self.char1, ["invite"], f"{ev.pk}={self.char2.key}")
+
+            # Host invitation capacity still counts confirmed and invited rows.
+            full = _make_event(self.char1, hours=96, participant_cap=2)
+            RSVP.objects.create(
+                event=full,
+                character=self.char1,
+                character_name=self.char1.key,
+                status=RSVP.Status.CONFIRMED,
+            )
+            RSVP.objects.create(
+                event=full,
+                character=self.char2,
+                character_name=self.char2.key,
+                status=RSVP.Status.INVITED,
+            )
+            self._run_rsvp(self.char1, ["invite"], f"{full.pk}={char3.key}")
+
+        released.refresh_from_db()
+        waitlisted.refresh_from_db()
+        self.assertEqual(released.status, RSVP.Status.INVITED)
+        self.assertIsNone(released.waitlist_position)
+        self.assertEqual(waitlisted.status, RSVP.Status.INVITED)
+        self.assertIsNone(waitlisted.waitlist_position)
+        self.assertFalse(RSVP.objects.filter(event=full, character=char3).exists())
+        self.assertEqual(send.call_count, 2)
+        self.assertEqual(notify.call_count, 2)
+
+    def test_host_invite_rechecks_after_character_lookup(self):
+        """A request crossing the cutoff during target lookup cannot mutate."""
+        from evennia.utils.search import search_object as real_search_object
+
+        from evennia_calendar import notices
+        from evennia_calendar.signals import rsvp_status_changed
+
+        ev = _make_event(self.char1, hours=96, participant_cap=3)
+        deadline = ev.confirmation_deadline
+        clock = {"now": deadline - datetime.timedelta(seconds=1)}
+
+        def find_and_cross(*args, **kwargs):
+            found = real_search_object(*args, **kwargs)
+            clock["now"] = deadline
+            return found
+
+        with (
+            patch("django.utils.timezone.now", side_effect=lambda: clock["now"]),
+            patch("evennia.utils.search.search_object", side_effect=find_and_cross),
+            patch.object(rsvp_status_changed, "send") as send,
+            patch.object(notices, "notify") as notify,
+            patch.object(self.char1, "msg") as host_msg,
+        ):
+            self._run_rsvp(self.char1, ["invite"], f"{ev.pk}={self.char2.key}")
+
+        self.assertFalse(RSVP.objects.filter(event=ev, character=self.char2).exists())
+        self.assertEqual(send.call_count, 0)
+        self.assertEqual(notify.call_count, 0)
+        self.assertIn("Invitations close 48 hours before the event", host_msg.call_args.args[0])
+        self.assertEqual(CalendarNotice.objects.count(), 0)
+
+    def test_invite_and_ping_still_enforce_owner_permissions_at_both_times(self):
+        """The deadline does not replace existing owner checks."""
+        from evennia.utils.create import create_object
+
+        from evennia_calendar.signals import rsvp_status_changed, waitlist_promoted
+
+        char3 = create_object("typeclasses.characters.Character", key="Char3")
+        ev = _make_event(self.char1, hours=96, participant_cap=3)
+        waiting = RSVP.objects.create(
+            event=ev,
+            character=char3,
+            character_name=char3.key,
+            status=RSVP.Status.WAITLISTED,
+            waitlist_position=1,
+        )
+        snapshot = _rsvp_snapshot(waiting)
+        for now in (
+            ev.confirmation_deadline - datetime.timedelta(seconds=1),
+            ev.confirmation_deadline,
+            ev.confirmation_deadline + datetime.timedelta(seconds=1),
+        ):
+            with self.subTest(now=now):
+                with (
+                    patch("django.utils.timezone.now", return_value=now),
+                    patch.object(rsvp_status_changed, "send") as invite_send,
+                    patch.object(waitlist_promoted, "send") as ping_send,
+                    patch.object(self.char2, "msg") as actor_msg,
+                ):
+                    self._run_rsvp(self.char2, ["invite"], f"{ev.pk}={char3.key}")
+                    self.assertIn("your own events", actor_msg.call_args.args[0])
+                    actor_msg.reset_mock()
+                    self._run_rsvp(self.char2, ["ping"], str(ev.pk))
+                    self.assertIn("your own events", actor_msg.call_args.args[0])
+                self.assertEqual(invite_send.call_count, 0)
+                self.assertEqual(ping_send.call_count, 0)
+                waiting.refresh_from_db()
+                self.assertEqual(_rsvp_snapshot(waiting), snapshot)
+
+    def test_host_ping_closes_at_the_confirmation_deadline(self):
+        """Ping offers only the first row before the cutoff and nothing after."""
+        from evennia.utils.create import create_object
+
+        from evennia_calendar.signals import waitlist_promoted
+
+        char3 = create_object("typeclasses.characters.Character", key="Char3")
+        for offset in (
+            -datetime.timedelta(seconds=1),
+            datetime.timedelta(0),
+            datetime.timedelta(seconds=1),
+        ):
+            with self.subTest(offset=offset):
+                ev = _make_event(self.char1, hours=96, participant_cap=2)
+                first = RSVP.objects.create(
+                    event=ev,
+                    character=self.char2,
+                    character_name=self.char2.key,
+                    status=RSVP.Status.WAITLISTED,
+                    waitlist_position=1,
+                )
+                second = RSVP.objects.create(
+                    event=ev,
+                    character=char3,
+                    character_name=char3.key,
+                    status=RSVP.Status.WAITLISTED,
+                    waitlist_position=2,
+                )
+                first_before = _rsvp_snapshot(first)
+                second_before = _rsvp_snapshot(second)
+                deadline = ev.confirmation_deadline
+                notice_count = CalendarNotice.objects.count()
+                with (
+                    patch("django.utils.timezone.now", return_value=deadline + offset),
+                    patch.object(waitlist_promoted, "send") as promoted,
+                    patch.object(self.char1, "msg") as host_msg,
+                ):
+                    self._run_rsvp(self.char1, ["ping"], str(ev.pk))
+
+                first.refresh_from_db()
+                second.refresh_from_db()
+                if offset < datetime.timedelta(0):
+                    self.assertEqual(first.status, RSVP.Status.INVITED)
+                    self.assertIsNone(first.waitlist_position)
+                    self.assertEqual(second.status, RSVP.Status.WAITLISTED)
+                    self.assertEqual(second.waitlist_position, 2)
+                    self.assertEqual(promoted.call_count, 1)
+                    self.assertIn("has been offered the next spot", host_msg.call_args.args[0])
+                else:
+                    self.assertEqual(_rsvp_snapshot(first), first_before)
+                    self.assertEqual(_rsvp_snapshot(second), second_before)
+                    self.assertEqual(promoted.call_count, 0)
+                    self.assertIn(
+                        "Invitations close 48 hours before the event", host_msg.call_args.args[0]
+                    )
+                self.assertEqual(CalendarNotice.objects.count(), notice_count)
+
+    def test_host_ping_rechecks_after_waitlist_lookup(self):
+        """A request crossing the cutoff while selecting the row is rejected."""
+        from django.db.models.query import QuerySet
+
+        from evennia_calendar.signals import waitlist_promoted
+
+        ev = _make_event(self.char1, hours=96, participant_cap=2)
+        waiting = RSVP.objects.create(
+            event=ev,
+            character=self.char2,
+            character_name=self.char2.key,
+            status=RSVP.Status.WAITLISTED,
+            waitlist_position=1,
+        )
+        before = _rsvp_snapshot(waiting)
+        deadline = ev.confirmation_deadline
+        clock = {"now": deadline - datetime.timedelta(seconds=1)}
+        real_first = QuerySet.first
+
+        def first_and_cross(queryset):
+            result = real_first(queryset)
+            if queryset.model is RSVP and result and result.event_id == ev.pk:
+                clock["now"] = deadline
+            return result
+
+        with (
+            patch("django.utils.timezone.now", side_effect=lambda: clock["now"]),
+            patch.object(QuerySet, "first", first_and_cross),
+            patch.object(waitlist_promoted, "send") as promoted,
+            patch.object(self.char1, "msg") as host_msg,
+        ):
+            self._run_rsvp(self.char1, ["ping"], str(ev.pk))
+
+        waiting.refresh_from_db()
+        self.assertEqual(_rsvp_snapshot(waiting), before)
+        self.assertEqual(promoted.call_count, 0)
+        self.assertIn("Invitations close 48 hours before the event", host_msg.call_args.args[0])
+        self.assertEqual(CalendarNotice.objects.count(), 0)
+
     def _run_cluster(self, caller, args):
         from evennia_calendar.commands import CmdCluster
 
@@ -1171,6 +1467,38 @@ class TestWebPagesRender(EvenniaTest):
         html = response.content.decode()
         self.assertIn("evennia_calendar/css/evennia_calendar.css", html)
         return html
+
+    def _dispatch_at(
+        self,
+        view,
+        *,
+        method,
+        path_,
+        when,
+        user,
+        puppet,
+        data=None,
+        **kwargs,
+    ):
+        if method == "post":
+            request = self.factory.post(path_, data=data or {})
+        else:
+            request = self.factory.get(path_)
+        request.user = user
+        request.session = import_module(settings.SESSION_ENGINE).SessionStore()
+        now_patch = (
+            patch("django.utils.timezone.now", side_effect=when)
+            if callable(when)
+            else patch("django.utils.timezone.now", return_value=when)
+        )
+        with (
+            patch.object(user, "get_all_puppets", return_value=[puppet]),
+            now_patch,
+        ):
+            response = view.as_view()(request, **kwargs)
+            if hasattr(response, "render"):
+                response.render()
+        return response
 
     def _as_owner(self, view, **kwargs):
         """Render an authoring page as account/char1, who created the fixtures."""
@@ -1369,6 +1697,302 @@ class TestWebPagesRender(EvenniaTest):
             EventInviteView, path_=f"/calendar/{self.event.pk}/invite/", pk=self.event.pk
         )
         self.assertIn(self.char2.key, html)
+
+    @override_settings(ROOT_URLCONF=__name__)
+    def test_invite_detail_and_form_render_closed_state_at_and_after_deadline(self):
+        """The rendered action disappears exactly when invitation closes."""
+        from evennia.utils.create import create_object
+
+        ev = _make_event(self.char2, title="Deadline Gathering", hours=96)
+        char3 = create_object("typeclasses.characters.Character", key="Char3")
+        deadline = ev.confirmation_deadline
+        owner = self.account2
+
+        with patch(
+            "django.utils.timezone.now", return_value=deadline - datetime.timedelta(seconds=1)
+        ):
+            before_detail = self._render(
+                CalendarEventDetailView,
+                path_=f"/calendar/{ev.pk}/",
+                user=owner,
+                puppet=self.char2,
+                pk=ev.pk,
+            )
+            before_form = self._render(
+                EventInviteView,
+                path_=f"/calendar/{ev.pk}/invite/",
+                user=owner,
+                puppet=self.char2,
+                pk=ev.pk,
+            )
+        self.assertIn(f'href="/calendar/{ev.pk}/invite/"', before_detail)
+        self.assertIn(f'action="/calendar/{ev.pk}/invite/"', before_form)
+        self.assertIn("Send Invite", before_form)
+
+        with patch("django.utils.timezone.now", return_value=deadline):
+            at_detail = self._render(
+                CalendarEventDetailView,
+                path_=f"/calendar/{ev.pk}/",
+                user=owner,
+                puppet=self.char2,
+                pk=ev.pk,
+            )
+            empty_closed_form = self._render(
+                EventInviteView,
+                path_=f"/calendar/{ev.pk}/invite/",
+                user=owner,
+                puppet=self.char2,
+                pk=ev.pk,
+            )
+        self.assertNotIn(f'href="/calendar/{ev.pk}/invite/"', at_detail)
+        for control in ("Edit", "Tags", "Cancel Event"):
+            self.assertIn(control, at_detail)
+        self.assertIn("No characters have been invited yet.", empty_closed_form)
+        self.assertIn("Invitations close 48 hours before the event", empty_closed_form)
+        self.assertIn('role="status"', empty_closed_form)
+        self.assertIn(f'href="/calendar/{ev.pk}/"', empty_closed_form)
+        self.assertNotIn(f'action="/calendar/{ev.pk}/invite/"', empty_closed_form)
+        self.assertNotIn('name="character_name"', empty_closed_form)
+        self.assertNotIn("Send Invite", empty_closed_form)
+
+        RSVP.objects.create(
+            event=ev,
+            character=char3,
+            character_name=char3.key,
+            status=RSVP.Status.INVITED,
+        )
+        with patch(
+            "django.utils.timezone.now", return_value=deadline + datetime.timedelta(seconds=1)
+        ):
+            after_detail = self._render(
+                CalendarEventDetailView,
+                path_=f"/calendar/{ev.pk}/",
+                user=owner,
+                puppet=self.char2,
+                pk=ev.pk,
+            )
+            populated_closed_form = self._render(
+                EventInviteView,
+                path_=f"/calendar/{ev.pk}/invite/",
+                user=owner,
+                puppet=self.char2,
+                pk=ev.pk,
+            )
+        self.assertNotIn(f'href="/calendar/{ev.pk}/invite/"', after_detail)
+        for control in ("Edit", "Tags", "Cancel Event"):
+            self.assertIn(control, after_detail)
+        self.assertIn(char3.key, populated_closed_form)
+        self.assertIn("Invitations close 48 hours before the event", populated_closed_form)
+        self.assertNotIn(f'action="/calendar/{ev.pk}/invite/"', populated_closed_form)
+        self.assertNotIn("Send Invite", populated_closed_form)
+
+    @override_settings(ROOT_URLCONF=__name__)
+    def test_invite_post_rejects_stale_and_invalid_forms_at_the_deadline(self):
+        """A form opened before close cannot create or change an RSVP later."""
+        from evennia.utils.create import create_object
+
+        from evennia_calendar import notices
+        from evennia_calendar.signals import rsvp_status_changed
+
+        ev = _make_event(self.char2, title="Stale Invite", hours=96, participant_cap=4)
+        char3 = create_object("typeclasses.characters.Character", key="Char3")
+        char4 = create_object("typeclasses.characters.Character", key="Char4")
+        char5 = create_object("typeclasses.characters.Character", key="Char5")
+        existing = RSVP.objects.create(
+            event=ev,
+            character=self.char1,
+            character_name=self.char1.key,
+            status=RSVP.Status.WAITLISTED,
+            waitlist_position=2,
+        )
+        existing_before = _rsvp_snapshot(existing)
+        deadline = ev.confirmation_deadline
+
+        before_form = self._dispatch_at(
+            EventInviteView,
+            method="get",
+            path_=f"/calendar/{ev.pk}/invite/",
+            when=deadline - datetime.timedelta(seconds=1),
+            user=self.account2,
+            puppet=self.char2,
+            pk=ev.pk,
+        )
+        self.assertIn("Send Invite", before_form.content.decode())
+
+        with (
+            patch.object(notices, "notify") as notify,
+            patch.object(rsvp_status_changed, "send") as send,
+        ):
+            pre_response = self._dispatch_at(
+                EventInviteView,
+                method="post",
+                path_=f"/calendar/{ev.pk}/invite/",
+                when=deadline - datetime.timedelta(seconds=1),
+                user=self.account2,
+                puppet=self.char2,
+                data={"character_name": char3.key},
+                pk=ev.pk,
+            )
+            duplicate_pre_response = self._dispatch_at(
+                EventInviteView,
+                method="post",
+                path_=f"/calendar/{ev.pk}/invite/",
+                when=deadline - datetime.timedelta(seconds=1),
+                user=self.account2,
+                puppet=self.char2,
+                data={"character_name": char3.key},
+                pk=ev.pk,
+            )
+            at_response = self._dispatch_at(
+                EventInviteView,
+                method="post",
+                path_=f"/calendar/{ev.pk}/invite/",
+                when=deadline,
+                user=self.account2,
+                puppet=self.char2,
+                data={"character_name": char4.key},
+                pk=ev.pk,
+            )
+            after_existing_response = self._dispatch_at(
+                EventInviteView,
+                method="post",
+                path_=f"/calendar/{ev.pk}/invite/",
+                when=deadline + datetime.timedelta(seconds=1),
+                user=self.account2,
+                puppet=self.char2,
+                data={"character_name": self.char1.key},
+                pk=ev.pk,
+            )
+            after_new_response = self._dispatch_at(
+                EventInviteView,
+                method="post",
+                path_=f"/calendar/{ev.pk}/invite/",
+                when=deadline + datetime.timedelta(seconds=1),
+                user=self.account2,
+                puppet=self.char2,
+                data={"character_name": char5.key},
+                pk=ev.pk,
+            )
+            invalid_response = self._dispatch_at(
+                EventInviteView,
+                method="post",
+                path_=f"/calendar/{ev.pk}/invite/",
+                when=deadline + datetime.timedelta(seconds=1),
+                user=self.account2,
+                puppet=self.char2,
+                data={},
+                pk=ev.pk,
+            )
+
+        self.assertEqual(pre_response.status_code, 302)
+        self.assertEqual(duplicate_pre_response.status_code, 302)
+        pre_invite = RSVP.objects.get(event=ev, character=char3)
+        self.assertEqual(pre_invite.status, RSVP.Status.INVITED)
+        self.assertEqual(notify.call_count, 1)
+        self.assertEqual(send.call_count, 0)
+        for response in (
+            at_response,
+            after_existing_response,
+            after_new_response,
+            invalid_response,
+        ):
+            self.assertEqual(response.status_code, 200)
+            html = response.content.decode()
+            self.assertIn("Invitations close 48 hours before the event", html)
+            self.assertNotIn("Send Invite", html)
+            self.assertNotIn(f'action="/calendar/{ev.pk}/invite/"', html)
+        self.assertFalse(RSVP.objects.filter(event=ev, character=char4).exists())
+        self.assertFalse(RSVP.objects.filter(event=ev, character=char5).exists())
+        existing.refresh_from_db()
+        self.assertEqual(_rsvp_snapshot(existing), existing_before)
+        self.assertEqual(notify.call_count, 1)
+        self.assertEqual(send.call_count, 0)
+
+    @override_settings(ROOT_URLCONF=__name__)
+    def test_invite_post_rechecks_after_character_lookup(self):
+        """A valid web submission crossing close during lookup gets the closed page."""
+        from django.db.models.query import QuerySet
+        from evennia.utils.create import create_object
+
+        from evennia_calendar import notices
+        from evennia_calendar.signals import rsvp_status_changed
+
+        ev = _make_event(self.char2, title="Crossing Invite", hours=96)
+        target = create_object("typeclasses.characters.Character", key="Char3")
+        deadline = ev.confirmation_deadline
+        clock = {"now": deadline - datetime.timedelta(seconds=1)}
+        real_first = QuerySet.first
+
+        def first_and_cross(queryset):
+            result = real_first(queryset)
+            if result is not None and result.pk == target.pk:
+                clock["now"] = deadline
+            return result
+
+        with (
+            patch("django.utils.timezone.now", side_effect=lambda: clock["now"]),
+            patch.object(QuerySet, "first", first_and_cross),
+            patch.object(notices, "notify") as notify,
+            patch.object(rsvp_status_changed, "send") as send,
+        ):
+            response = self._dispatch_at(
+                EventInviteView,
+                method="post",
+                path_=f"/calendar/{ev.pk}/invite/",
+                when=lambda: clock["now"],
+                user=self.account2,
+                puppet=self.char2,
+                data={"character_name": target.key},
+                pk=ev.pk,
+            )
+
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        self.assertIn("Invitations close 48 hours before the event", html)
+        self.assertNotIn("Send Invite", html)
+        self.assertFalse(RSVP.objects.filter(event=ev, character=target).exists())
+        self.assertEqual(notify.call_count, 0)
+        self.assertEqual(send.call_count, 0)
+        self.assertEqual(CalendarNotice.objects.count(), 0)
+
+    @override_settings(ROOT_URLCONF=__name__)
+    def test_invite_permissions_precede_deadline_and_staff_event_stays_blocked(self):
+        """Unauthorized visitors cannot use closure to learn an invite roster."""
+        from django.core.exceptions import PermissionDenied
+
+        ev = _make_event(self.char1, title="Private Invite", hours=96)
+        times = (
+            ev.confirmation_deadline - datetime.timedelta(seconds=1),
+            ev.confirmation_deadline,
+            ev.confirmation_deadline + datetime.timedelta(seconds=1),
+        )
+        for now in times:
+            for method in ("get", "post"):
+                with self.subTest(now=now, method=method), self.assertRaises(PermissionDenied):
+                    self._dispatch_at(
+                        EventInviteView,
+                        method=method,
+                        path_=f"/calendar/{ev.pk}/invite/",
+                        when=now,
+                        user=self.account2,
+                        puppet=self.char2,
+                        data={"character_name": self.char2.key},
+                        pk=ev.pk,
+                    )
+
+        staff_event = _make_staff_event(self.char2, hours=96)
+        for method in ("get", "post"):
+            with self.subTest(method=method, staff_event=True), self.assertRaises(PermissionDenied):
+                self._dispatch_at(
+                    EventInviteView,
+                    method=method,
+                    path_=f"/calendar/{staff_event.pk}/invite/",
+                    when=staff_event.confirmation_deadline - datetime.timedelta(seconds=1),
+                    user=self.account2,
+                    puppet=self.char2,
+                    data={"character_name": self.char1.key},
+                    pk=staff_event.pk,
+                )
 
     # -- tags ---------------------------------------------------------------
 
