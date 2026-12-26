@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.8.22] - 2026-12-25
+
+- Add `room_lines`, marks a sender puts beside a room line (its kind, whose action it is,
+  whom it is about) for a receiver's `msg()` hook. They never reach a player's client.
+
 ## [0.8.21] - 2026-12-24
 
 - Add the `manage_places` room action and scalar `active_scene_reference` / `scene_run_revision` helpers for room-local Places and captured scene context.

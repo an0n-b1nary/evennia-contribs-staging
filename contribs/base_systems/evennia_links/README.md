@@ -28,6 +28,7 @@ downstream domain contribs like `evennia-scenes`, `evennia-plots`, etc.).
 | `ignore_mode`, `ignore_mode_requested` | `ignoring.py` | Optional fail-open presentation filtering for comfort preferences |
 | `ignore_policy_changing` | `ignoring.py` | Pre-change hook for transactional policy bookkeeping |
 | `collect_dicts` | `collect.py` | Send a *collector* signal and merge every receiver's dict answer |
+| `marked`, `current` | `room_lines.py` | Marks beside a room line for the `msg()` hooks that receive it |
 | `resolve_dotted` | `collect.py` | Import an object from a `"pkg.mod.attr"` settings path |
 | `TestRunner` | `testing.py` | Evennia test runner that stops each test's leftover tasks, timers and thread work slowing the run |
 | `snapshot_timers`, `stop_new_timers` | `testing.py` | Stop the reactor timers a test class starts in class-level setup |
@@ -739,6 +740,27 @@ continues to call one positional argument. These seams have no Building import.
 `owned_room_ids(character)` optionally calls `LINKS_OWNED_ROOMS(character)` for
 bulk cap lookup. It returns None without a provider and an empty list on provider
 errors; returned values must be saved positive integer room ids.
+
+## Room line marks
+
+A receiver's `msg()` override sometimes needs to know more about a room line than
+its type: that it's a combat line, whose action it is and whom it's aimed at. The
+sender wraps the send, and the receiver reads the marks:
+
+```python
+from evennia_links import room_lines
+
+with room_lines.marked(kind="combat", by=[attacker], about=[defender]):
+    room.msg_contents((text, {"type": "rp_combat"}))
+
+room_lines.current().about  # inside msg(): a frozenset of object ids
+```
+
+`by` and `about` take objects or ids. Nested blocks merge. Pass a fresh `object()` as
+`event` when one line goes to each session separately, so a reader can tell the copies
+are one line. The marks aren't in the text, options or kwargs, so clients never see
+them, and without a reader they do nothing. evennia-accessibility's `+readmode` is the
+first reader.
 
 ## Test runner
 
