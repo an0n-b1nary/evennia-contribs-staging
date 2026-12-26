@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-25
+
+- Mark public room lines with their actor, opponent and controllers, for read mode. Message
+  options are unchanged.
+
 ## [0.3.1] - 2026-12-24
 
 - Use PostgreSQL key-share-compatible identity reservations while an opposed check holds its accepted resources and writes scene-linked records.
