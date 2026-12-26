@@ -1171,29 +1171,16 @@ class CmdRsvp(StrictSwitchMixin, MuxCommand):
             )
             return
 
-        # Lookups and capacity checks may cross the cutoff. Recheck just
-        # before the shared create/update branch so no stale request writes.
-        if not event.invitations_open:
-            self.caller.msg("|rInvitations close 48 hours before the event.|n")
-            return
-
-        from evennia_calendar.models import RSVP
+        from evennia_calendar.models import RSVP, InvitationsClosed
         from evennia_calendar.signals import rsvp_status_changed
 
-        if existing:
-            old_status = existing.status
-            existing.status = RSVP.Status.INVITED
-            existing.waitlist_position = None
-            existing.save(update_fields=["status", "waitlist_position", "updated_at"])
-            rsvp = existing
-        else:
-            rsvp = RSVP.objects.create(
-                event=event,
-                character=target,
-                character_name=target.key,
-                status=RSVP.Status.INVITED,
-            )
-            old_status = None
+        old_status = existing.status if existing else None
+        rsvp = existing or RSVP(event=event, character=target, character_name=target.key)
+        try:
+            rsvp.invite()
+        except InvitationsClosed:
+            self.caller.msg("|rInvitations close 48 hours before the event.|n")
+            return
 
         with contextlib.suppress(Exception):
             rsvp_status_changed.send(
@@ -1229,7 +1216,7 @@ class CmdRsvp(StrictSwitchMixin, MuxCommand):
         if not event.invitations_open:
             self.caller.msg("|rInvitations close 48 hours before the event.|n")
             return
-        from evennia_calendar.models import RSVP
+        from evennia_calendar.models import RSVP, InvitationsClosed
         from evennia_calendar.signals import waitlist_promoted
 
         next_up = (
@@ -1238,12 +1225,11 @@ class CmdRsvp(StrictSwitchMixin, MuxCommand):
         if not next_up:
             self.caller.msg(f"No one is waitlisted for '{event.title}'.")
             return
-        if not event.invitations_open:
+        try:
+            next_up.invite()
+        except InvitationsClosed:
             self.caller.msg("|rInvitations close 48 hours before the event.|n")
             return
-        next_up.status = RSVP.Status.INVITED
-        next_up.waitlist_position = None
-        next_up.save(update_fields=["status", "waitlist_position", "updated_at"])
         with contextlib.suppress(Exception):
             waitlist_promoted.send(
                 sender=next_up.__class__, event=event, rsvp=next_up, actor=self.caller

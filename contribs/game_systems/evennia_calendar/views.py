@@ -29,6 +29,7 @@ import contextlib
 import datetime
 
 from django.core.exceptions import PermissionDenied
+from django.db import IntegrityError
 from django.http import HttpResponseRedirect
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
@@ -56,6 +57,7 @@ from evennia_calendar.models import (
     EventCluster,
     EventExclusion,
     EventTag,
+    InvitationsClosed,
 )
 from evennia_calendar.permissions import get_character_id, is_staff_user
 from evennia_links.characters import web_character
@@ -564,17 +566,20 @@ class EventInviteView(CalendarAuthoringMixin, FormView):
         if target_char is None:
             form.add_error("character_name", f"No character named '{char_name}' found.")
             return self.form_invalid(form)
-        if not event.invitations_open:
-            form.add_error(None, self.invitation_closed_message)
-            return self.form_invalid(form)
-        rsvp, created = RSVP.objects.get_or_create(
-            event=event,
-            character=target_char,
-            defaults={
-                "character_name": target_char.key,
-                "status": RSVP.Status.INVITED,
-            },
-        )
+        current = RSVP.objects.filter(event=event, character=target_char)
+        created = False
+        if not current.exists():
+            rsvp = RSVP(event=event, character=target_char, character_name=target_char.key)
+            try:
+                rsvp.invite()
+                created = True
+            except InvitationsClosed:
+                form.add_error(None, self.invitation_closed_message)
+                return self.form_invalid(form)
+            except IntegrityError:
+                # A concurrent request may have added this character first.
+                if not current.exists():
+                    raise
         if created:
             from evennia_calendar import notices
 

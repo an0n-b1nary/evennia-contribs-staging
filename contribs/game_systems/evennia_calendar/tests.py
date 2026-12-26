@@ -15,6 +15,7 @@ Run with:
     evennia test evennia_calendar --settings test_calendar_settings
 """
 
+import contextlib
 import datetime
 import random
 import unittest
@@ -25,7 +26,7 @@ from unittest.mock import patch
 from django.apps import apps
 from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.test import RequestFactory, override_settings
 from django.urls import include, path
 from django.utils import timezone
@@ -144,6 +145,29 @@ def _rsvp_snapshot(rsvp):
         rsvp.notice_generation,
         rsvp.updated_at,
     )
+
+
+@contextlib.contextmanager
+def _deadline_passes_during_rsvp_write(event):
+    """Start just before the deadline; reach it while an RSVP write is running.
+
+    Stands in for a write that waits on a database lock across the cutoff.
+    """
+    clock = {"now": event.confirmation_deadline - datetime.timedelta(seconds=1)}
+    table = connection.ops.quote_name(RSVP._meta.db_table)
+    writes = (f"INSERT INTO {table}", f"UPDATE {table}")
+
+    def cross(execute, sql, params, many, context):
+        result = execute(sql, params, many, context)
+        if sql.startswith(writes):
+            clock["now"] = event.confirmation_deadline
+        return result
+
+    with (
+        patch("django.utils.timezone.now", side_effect=lambda: clock["now"]),
+        connection.execute_wrapper(cross),
+    ):
+        yield clock
 
 
 # ---------------------------------------------------------------------------
@@ -1302,6 +1326,72 @@ class TestCmdRsvp(EvenniaTest):
         self.assertIn("Invitations close 48 hours before the event", host_msg.call_args.args[0])
         self.assertEqual(CalendarNotice.objects.count(), 0)
 
+    def test_host_invite_is_undone_when_the_deadline_passes_during_the_write(self):
+        """Neither a new row nor a changed one survives a write that ends late."""
+        from evennia_calendar import notices
+        from evennia_calendar.signals import rsvp_status_changed
+
+        for existing_status in (None, RSVP.Status.WAITLISTED, RSVP.Status.RELEASED):
+            with self.subTest(existing_status=existing_status):
+                ev = _make_event(self.char1, hours=96, participant_cap=3)
+                existing = None
+                if existing_status:
+                    existing = RSVP.objects.create(
+                        event=ev,
+                        character=self.char2,
+                        character_name=self.char2.key,
+                        status=existing_status,
+                        waitlist_position=1 if existing_status == RSVP.Status.WAITLISTED else None,
+                    )
+                    before = _rsvp_snapshot(existing)
+                with (
+                    _deadline_passes_during_rsvp_write(ev) as clock,
+                    patch.object(rsvp_status_changed, "send") as send,
+                    patch.object(notices, "notify") as notify,
+                    patch.object(self.char1, "msg") as host_msg,
+                ):
+                    self._run_rsvp(self.char1, ["invite"], f"{ev.pk}={self.char2.key}")
+
+                self.assertEqual(clock["now"], ev.confirmation_deadline)
+                if existing:
+                    existing.refresh_from_db()
+                    self.assertEqual(_rsvp_snapshot(existing), before)
+                else:
+                    self.assertFalse(RSVP.objects.filter(event=ev).exists())
+                self.assertEqual(send.call_count, 0)
+                self.assertEqual(notify.call_count, 0)
+                self.assertEqual(host_msg.call_count, 1)
+                self.assertIn(
+                    "Invitations close 48 hours before the event", host_msg.call_args.args[0]
+                )
+
+    def test_host_ping_is_undone_when_the_deadline_passes_during_the_write(self):
+        """A waitlist offer that ends late leaves the row in its place."""
+        from evennia_calendar.signals import waitlist_promoted
+
+        ev = _make_event(self.char1, hours=96, participant_cap=2)
+        waiting = RSVP.objects.create(
+            event=ev,
+            character=self.char2,
+            character_name=self.char2.key,
+            status=RSVP.Status.WAITLISTED,
+            waitlist_position=1,
+        )
+        before = _rsvp_snapshot(waiting)
+        with (
+            _deadline_passes_during_rsvp_write(ev) as clock,
+            patch.object(waitlist_promoted, "send") as promoted,
+            patch.object(self.char1, "msg") as host_msg,
+        ):
+            self._run_rsvp(self.char1, ["ping"], str(ev.pk))
+
+        self.assertEqual(clock["now"], ev.confirmation_deadline)
+        waiting.refresh_from_db()
+        self.assertEqual(_rsvp_snapshot(waiting), before)
+        self.assertEqual(promoted.call_count, 0)
+        self.assertEqual(host_msg.call_count, 1)
+        self.assertIn("Invitations close 48 hours before the event", host_msg.call_args.args[0])
+
     def _run_cluster(self, caller, args):
         from evennia_calendar.commands import CmdCluster
 
@@ -1990,6 +2080,79 @@ class TestWebPagesRender(EvenniaTest):
         self.assertEqual(notify.call_count, 0)
         self.assertEqual(send.call_count, 0)
         self.assertEqual(CalendarNotice.objects.count(), 0)
+
+    @override_settings(ROOT_URLCONF=__name__)
+    def test_invite_post_is_undone_when_the_deadline_passes_during_the_write(self):
+        """A web invitation whose insert ends late is removed and explained."""
+        from evennia_calendar import notices
+
+        ev = _make_event(self.char2, title="Slow Invite", hours=96)
+        with (
+            _deadline_passes_during_rsvp_write(ev) as clock,
+            patch.object(notices, "notify") as notify,
+        ):
+            response = self._dispatch_at(
+                EventInviteView,
+                method="post",
+                path_=f"/calendar/{ev.pk}/invite/",
+                when=lambda: clock["now"],
+                user=self.account2,
+                puppet=self.char2,
+                data={"character_name": self.char1.key},
+                pk=ev.pk,
+            )
+
+        self.assertEqual(clock["now"], ev.confirmation_deadline)
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        self.assertIn("Invitations close 48 hours before the event", html)
+        self.assertIn("No characters have been invited yet.", html)
+        self.assertNotIn("Send Invite", html)
+        self.assertFalse(RSVP.objects.filter(event=ev).exists())
+        self.assertEqual(notify.call_count, 0)
+
+    @override_settings(ROOT_URLCONF=__name__)
+    def test_invite_post_keeps_an_rsvp_made_by_a_concurrent_request(self):
+        """An RSVP arriving after the lookup wins, with no error and no notice."""
+        from django.db.models.query import QuerySet
+
+        from evennia_calendar import notices
+
+        ev = _make_event(self.char2, title="Raced Invite", hours=96)
+        real_exists = QuerySet.exists
+        raced = []
+
+        def exists_then_lose_race(queryset):
+            found = real_exists(queryset)
+            if queryset.model is RSVP and not raced:
+                raced.append(found)
+                RSVP.objects.create(
+                    event=ev,
+                    character=self.char1,
+                    character_name=self.char1.key,
+                    status=RSVP.Status.CONFIRMED,
+                )
+            return found
+
+        with (
+            patch.object(QuerySet, "exists", exists_then_lose_race),
+            patch.object(notices, "notify") as notify,
+        ):
+            response = self._dispatch_at(
+                EventInviteView,
+                method="post",
+                path_=f"/calendar/{ev.pk}/invite/",
+                when=ev.confirmation_deadline - datetime.timedelta(seconds=1),
+                user=self.account2,
+                puppet=self.char2,
+                data={"character_name": self.char1.key},
+                pk=ev.pk,
+            )
+
+        self.assertEqual(raced, [False])
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(ev.rsvps.get().status, RSVP.Status.CONFIRMED)
+        self.assertEqual(notify.call_count, 0)
 
     @override_settings(ROOT_URLCONF=__name__)
     def test_invite_permissions_precede_deadline_and_staff_event_stays_blocked(self):

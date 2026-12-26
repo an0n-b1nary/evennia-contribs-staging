@@ -518,6 +518,10 @@ class ClusterRSVPPreference(models.Model):
 # ---------------------------------------------------------------------------
 
 
+class InvitationsClosed(Exception):
+    """An invitation could not be written before the event's confirmation deadline."""
+
+
 class RSVP(models.Model):
     """
     A player's concrete attendance record for a single CalendarEvent.
@@ -659,6 +663,22 @@ class RSVP(models.Model):
         except Exception:
             self.notice_generation = original_generation
             raise
+
+    def invite(self):
+        """Save this new or existing RSVP as INVITED, unless invitations have closed.
+
+        The deadline is checked after the write and inside its transaction, because
+        the write itself can wait on a lock until after the cutoff. Raises
+        InvitationsClosed with the database unchanged; discard the instance then.
+        """
+        database = router.db_for_write(type(self), instance=self)
+        fields = None if self._state.adding else ["status", "waitlist_position", "updated_at"]
+        self.status = self.Status.INVITED
+        self.waitlist_position = None
+        with transaction.atomic(using=database):
+            self.save(using=database, update_fields=fields)
+            if not self.event.invitations_open:
+                raise InvitationsClosed
 
     def confirm(self):
         """Confirm this RSVP (INVITED or LOTTERY_SELECTED → CONFIRMED)."""
