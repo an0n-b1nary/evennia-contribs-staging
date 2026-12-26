@@ -2492,6 +2492,34 @@ class TestPhaseOneWebUi(SeededSandboxMixin, EvenniaTest):
             )
         self.assertIn("/admin/help/topic/", html)
 
+    def test_command_help_keeps_its_lines_without_the_source_indent(self):
+        from evennia.commands.command import Command
+        from web.website.views.native import SandboxHelpDetailView
+
+        class CmdPaged(Command):
+            """
+            Turn a page.
+
+            Usage:
+              paged <page>
+            """
+
+            key = "paged"
+
+        with mock.patch(
+            "evennia.web.website.views.help.collect_topics",
+            return_value=({"paged": CmdPaged()}, {}, {}),
+        ):
+            html = self._render(
+                SandboxHelpDetailView, "/help/general/paged/", category="general", topic="paged"
+            )
+        # Bootstrap's text-wrap class would join the lines.
+        self.assertIn(
+            '<pre class="mt-3 sandbox-help-text">Turn a page.\n\n'
+            "Usage:\n  paged &lt;page&gt;</pre>",
+            html,
+        )
+
     def test_django_staff_flag_does_not_replace_builder_lock(self):
         from django.urls import reverse
         from web.website.nav import build_menu

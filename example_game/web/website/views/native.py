@@ -1,5 +1,7 @@
 """Game-level refinements to Evennia's native website list views."""
 
+from inspect import cleandoc
+
 from django.conf import settings
 from django.http import Http404, HttpResponse
 from django.utils.text import slugify
@@ -189,6 +191,12 @@ class SandboxHelpDetailView(_SandboxHelpMixin, HelpDetailView):
         if isinstance(obj, HttpResponse):
             raise Http404("Help topic not found")
         return obj
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        # A command's help is its docstring, indented as it is in the source.
+        context["entry_text"] = cleandoc(context["entry_text"])
+        return context
 
 
 class SandboxChannelListView(PagedListMixin, ChannelMixin, ListView):
