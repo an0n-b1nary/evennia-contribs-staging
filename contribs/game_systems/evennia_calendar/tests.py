@@ -991,11 +991,29 @@ class TestCmdRsvp(EvenniaTest):
 
     def test_invite_blocked_on_staff_event(self):
         """Anti-favoritism: /invite is rejected for staff events."""
+        from evennia_calendar import notices
+        from evennia_calendar.signals import rsvp_status_changed
+
         ev = _make_staff_event(self.char1, hours=96)
-        self._run_rsvp(self.char1, ["invite"], f"{ev.pk}={self.char2.key}")
-        # char2 must NOT have been invited.
-        rsvp = RSVP.objects.filter(event=ev, character=self.char2).first()
-        self.assertIsNone(rsvp)
+        notice_count = CalendarNotice.objects.count()
+        for now in (
+            ev.confirmation_deadline - datetime.timedelta(seconds=1),
+            ev.confirmation_deadline,
+            ev.confirmation_deadline + datetime.timedelta(seconds=1),
+        ):
+            with self.subTest(now=now):
+                with (
+                    patch("django.utils.timezone.now", return_value=now),
+                    patch.object(rsvp_status_changed, "send") as send,
+                    patch.object(notices, "notify") as notify,
+                    patch.object(self.char1, "msg") as host_msg,
+                ):
+                    self._run_rsvp(self.char1, ["invite"], f"{ev.pk}={self.char2.key}")
+                self.assertIn("Staff characters cannot pre-invite", host_msg.call_args.args[0])
+                self.assertFalse(RSVP.objects.filter(event=ev, character=self.char2).exists())
+                self.assertEqual(send.call_count, 0)
+                self.assertEqual(notify.call_count, 0)
+                self.assertEqual(CalendarNotice.objects.count(), notice_count)
 
     def test_host_invite_closes_at_the_confirmation_deadline(self):
         """The deadline is inclusive and rejects inserts and lifecycle updates."""
@@ -1224,6 +1242,8 @@ class TestCmdRsvp(EvenniaTest):
                     patch.object(self.char1, "msg") as host_msg,
                 ):
                     self._run_rsvp(self.char1, ["ping"], str(ev.pk))
+                    if offset >= datetime.timedelta(0):
+                        self._run_rsvp(self.char1, ["ping"], str(ev.pk))
 
                 first.refresh_from_db()
                 second.refresh_from_db()
@@ -1806,6 +1826,7 @@ class TestWebPagesRender(EvenniaTest):
             waitlist_position=2,
         )
         existing_before = _rsvp_snapshot(existing)
+        notice_count = CalendarNotice.objects.count()
         deadline = ev.confirmation_deadline
 
         before_form = self._dispatch_at(
@@ -1838,6 +1859,16 @@ class TestWebPagesRender(EvenniaTest):
                 method="post",
                 path_=f"/calendar/{ev.pk}/invite/",
                 when=deadline - datetime.timedelta(seconds=1),
+                user=self.account2,
+                puppet=self.char2,
+                data={"character_name": char3.key},
+                pk=ev.pk,
+            )
+            after_preinvited_response = self._dispatch_at(
+                EventInviteView,
+                method="post",
+                path_=f"/calendar/{ev.pk}/invite/",
+                when=deadline + datetime.timedelta(seconds=1),
                 user=self.account2,
                 puppet=self.char2,
                 data={"character_name": char3.key},
@@ -1887,11 +1918,13 @@ class TestWebPagesRender(EvenniaTest):
         self.assertEqual(pre_response.status_code, 302)
         self.assertEqual(duplicate_pre_response.status_code, 302)
         pre_invite = RSVP.objects.get(event=ev, character=char3)
+        pre_invite_before = _rsvp_snapshot(pre_invite)
         self.assertEqual(pre_invite.status, RSVP.Status.INVITED)
         self.assertEqual(notify.call_count, 1)
         self.assertEqual(send.call_count, 0)
         for response in (
             at_response,
+            after_preinvited_response,
             after_existing_response,
             after_new_response,
             invalid_response,
@@ -1905,8 +1938,11 @@ class TestWebPagesRender(EvenniaTest):
         self.assertFalse(RSVP.objects.filter(event=ev, character=char5).exists())
         existing.refresh_from_db()
         self.assertEqual(_rsvp_snapshot(existing), existing_before)
+        pre_invite.refresh_from_db()
+        self.assertEqual(_rsvp_snapshot(pre_invite), pre_invite_before)
         self.assertEqual(notify.call_count, 1)
         self.assertEqual(send.call_count, 0)
+        self.assertEqual(CalendarNotice.objects.count(), notice_count)
 
     @override_settings(ROOT_URLCONF=__name__)
     def test_invite_post_rechecks_after_character_lookup(self):
@@ -1959,8 +1995,18 @@ class TestWebPagesRender(EvenniaTest):
     def test_invite_permissions_precede_deadline_and_staff_event_stays_blocked(self):
         """Unauthorized visitors cannot use closure to learn an invite roster."""
         from django.core.exceptions import PermissionDenied
+        from evennia.utils.create import create_object
 
         ev = _make_event(self.char1, title="Private Invite", hours=96)
+        private_target = create_object("typeclasses.characters.Character", key="PrivateGuest")
+        private_rsvp = RSVP.objects.create(
+            event=ev,
+            character=private_target,
+            character_name=private_target.key,
+            status=RSVP.Status.INVITED,
+        )
+        private_snapshot = _rsvp_snapshot(private_rsvp)
+        notice_count = CalendarNotice.objects.count()
         times = (
             ev.confirmation_deadline - datetime.timedelta(seconds=1),
             ev.confirmation_deadline,
@@ -1979,20 +2025,34 @@ class TestWebPagesRender(EvenniaTest):
                         data={"character_name": self.char2.key},
                         pk=ev.pk,
                     )
+                private_rsvp.refresh_from_db()
+                self.assertEqual(_rsvp_snapshot(private_rsvp), private_snapshot)
+                self.assertEqual(CalendarNotice.objects.count(), notice_count)
 
         staff_event = _make_staff_event(self.char2, hours=96)
-        for method in ("get", "post"):
-            with self.subTest(method=method, staff_event=True), self.assertRaises(PermissionDenied):
-                self._dispatch_at(
-                    EventInviteView,
-                    method=method,
-                    path_=f"/calendar/{staff_event.pk}/invite/",
-                    when=staff_event.confirmation_deadline - datetime.timedelta(seconds=1),
-                    user=self.account2,
-                    puppet=self.char2,
-                    data={"character_name": self.char1.key},
-                    pk=staff_event.pk,
-                )
+        staff_notice_count = CalendarNotice.objects.count()
+        for now in (
+            staff_event.confirmation_deadline - datetime.timedelta(seconds=1),
+            staff_event.confirmation_deadline,
+            staff_event.confirmation_deadline + datetime.timedelta(seconds=1),
+        ):
+            for method in ("get", "post"):
+                with (
+                    self.subTest(method=method, staff_event=True, now=now),
+                    self.assertRaises(PermissionDenied),
+                ):
+                    self._dispatch_at(
+                        EventInviteView,
+                        method=method,
+                        path_=f"/calendar/{staff_event.pk}/invite/",
+                        when=now,
+                        user=self.account2,
+                        puppet=self.char2,
+                        data={"character_name": self.char1.key},
+                        pk=staff_event.pk,
+                    )
+                self.assertFalse(RSVP.objects.filter(event=staff_event).exists())
+                self.assertEqual(CalendarNotice.objects.count(), staff_notice_count)
 
     # -- tags ---------------------------------------------------------------
 
