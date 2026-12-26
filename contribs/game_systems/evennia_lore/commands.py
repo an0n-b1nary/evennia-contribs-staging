@@ -1107,7 +1107,7 @@ class CmdLore(StrictSwitchMixin, EditingMixin, MuxCommand):
     def _do_acquired(self):
         caller = self.caller
         acquisitions = (
-            LoreAcquisition.objects.filter(character=caller)
+            LoreAcquisition.objects.filter(character=caller, entry__is_archived=False)
             .select_related("entry")
             .order_by("-acquired_at")
         )

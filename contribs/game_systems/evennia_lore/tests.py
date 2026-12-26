@@ -1164,6 +1164,60 @@ class TestLoreCompendiumRenders(LoreWebRenderTestCase):
                 self.assertEqual(html.count("Chapter "), 1)
 
 
+class TestArchivedAcquisitions(LoreWebRenderTestCase, EvenniaCommandTest):
+    """Archived entries leave a character's lists and counts; the acquisition row stays."""
+
+    def _acquire(self, count):
+        """Give char2 *count* entries and return them, newest acquisition last."""
+        entries = []
+        for number in range(count):
+            entry = _make_entry(f"Chapter {number}.", author=self.char1)
+            LoreAcquisition.objects.create(
+                entry=entry, character=self.char2, character_name=self.char2.key
+            )
+            entries.append(entry)
+        return entries
+
+    def _acquired(self):
+        return self.call(CmdLore(), "/acquired", caller=self.char2)
+
+    def _mine(self):
+        return self._render(
+            LoreCompendiumView, path_="/lore/mine/", user=self.account2, puppet=self.char2
+        )
+
+    def test_acquired_command_skips_archived_entries_until_unarchived(self):
+        newest = self._acquire(31)[-1]
+        row = LoreAcquisition.objects.filter(entry=newest).values().get()
+        newest.archive()
+        output = self._acquired()
+        self.assertEqual(output.count("Chapter "), 30)
+        self.assertNotIn(newest.title, output)
+        self.assertNotIn("... and", output)
+        newest.unarchive()
+        output = self._acquired()
+        self.assertIn(newest.title, output)
+        self.assertIn("... and 1 more", output)
+        self.assertEqual(LoreAcquisition.objects.filter(entry=newest).values().get(), row)
+
+    def test_compendium_skips_archived_entries_until_unarchived(self):
+        newest = self._acquire(21)[-1]
+        newest.archive()
+        html = self._mine()
+        self.assertEqual(html.count("Chapter "), 20)
+        self.assertNotIn(newest.title, html)
+        self.assertNotIn("page=2", html)
+        newest.unarchive()
+        html = self._mine()
+        self.assertIn(newest.title, html)
+        self.assertIn("Page 1 of 2 · 21 entries", html)
+
+    def test_only_archived_entries_reads_as_empty(self):
+        self._acquire(1)[0].archive()
+        self.assertIn("You have not yet acquired any lore entries.", self._acquired())
+        self.assertIn("acquired any lore yet", self._mine())
+
+
 class TestLoreQueueRenders(LoreWebRenderTestCase):
     @override_settings(LORE_REQUIRE_APPROVAL=True)
     def test_queue_lists_submitted_entries_with_review_actions(self):

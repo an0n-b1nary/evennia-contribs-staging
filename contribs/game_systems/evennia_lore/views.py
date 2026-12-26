@@ -260,7 +260,7 @@ class LoreCompendiumView(LoginRequiredMixin, PagedListMixin, ListView):
         if not character_id:
             return LoreAcquisition.objects.none()
         return (
-            LoreAcquisition.objects.filter(character_id=character_id)
+            LoreAcquisition.objects.filter(character_id=character_id, entry__is_archived=False)
             .select_related("entry")
             .order_by("-acquired_at")
         )
