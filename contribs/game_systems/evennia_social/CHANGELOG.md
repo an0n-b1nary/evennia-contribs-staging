@@ -4,6 +4,11 @@ All notable changes to `evennia_social` are documented here.
 
 ## [Unreleased]
 
+## [0.12.4] - 2026-12-25
+
+- Mark the placeholder for an ignored player's pose, say or table talk with the kind of
+  line it replaces, so read mode holds it in order. Its message type is still `system`.
+
 ## [0.12.3] - 2026-12-24
 
 - Apply one combined NPC/controller ignore decision to private table-talk output, then use Posing's normal header and highlight formatting.

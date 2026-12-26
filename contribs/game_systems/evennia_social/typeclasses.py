@@ -33,6 +33,8 @@ any of them must call ``super()``.
 
 from evennia.typeclasses.attributes import AttributeProperty
 
+from evennia_links import room_lines
+
 # Predefined hangout types for +hangouts directory.
 HANGOUT_TYPES = (
     "bar",
@@ -183,6 +185,7 @@ class SocialCharacterMixin:
         replaced with a muted placeholder that preserves conversational
         context without exposing the content.
         """
+        replaced = ""
         if text and from_obj and self.account and from_obj != self:
             if isinstance(text, tuple) and len(text) >= 2:
                 msg_text, msg_opts = text[0], text[1]
@@ -203,14 +206,17 @@ class SocialCharacterMixin:
                     if msg_type == "crafting_event":
                         return
                     text = (_ignore_placeholder(msg_type), {**msg_opts, "type": "system"})
+                    replaced = msg_type
 
-        super().msg(text=text, from_obj=from_obj, session=session, options=options, **kwargs)
+        # Below, a placeholder is still the kind of line it stands in for.
+        with room_lines.marked(kind=replaced):
+            super().msg(text=text, from_obj=from_obj, session=session, options=options, **kwargs)
 
     def receive_table_talk(
         self, rendered_text, *, source, responsible, session=None, source_name=None
     ):
         """Apply one combined NPC/player ignore decision before Posing formats it."""
-        text = rendered_text
+        text, replaced = rendered_text, ""
         if isinstance(text, tuple) and len(text) >= 2 and text[0]:
             msg_opts = text[1]
             msg_type = msg_opts.get("type", "")
@@ -219,16 +225,18 @@ class SocialCharacterMixin:
 
                 if responsible_ignore_level(self, source, responsible) == HIDDEN:
                     text = (_ignore_placeholder(msg_type), {**msg_opts, "type": "system"})
+                    replaced = msg_type
         receiver = getattr(super(), "receive_table_talk", None)
-        if callable(receiver):
-            return receiver(
-                text,
-                source=source,
-                responsible=responsible,
-                session=session,
-                source_name=source_name,
-            )
-        return super().msg(text=text, from_obj=source, session=session)
+        with room_lines.marked(kind=replaced):
+            if callable(receiver):
+                return receiver(
+                    text,
+                    source=source,
+                    responsible=responsible,
+                    session=session,
+                    source_name=source_name,
+                )
+            return super().msg(text=text, from_obj=source, session=session)
 
     def channel_msg(self, message, channel, senders=None, **kwargs):
         filtered = _filter_channel_message(self, message, channel, senders)
