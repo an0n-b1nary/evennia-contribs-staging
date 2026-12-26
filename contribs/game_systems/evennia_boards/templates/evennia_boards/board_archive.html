@@ -1,0 +1,26 @@
+{% extends "website/base.html" %}
+
+{% block header_ext %}
+  {{ block.super }}
+  {% include "evennia_boards/_styles.html" %}
+{% endblock %}
+
+{% block titleblock %}{{ page_title }}{% endblock %}
+
+{% block content %}
+<nav aria-label="Breadcrumb" class="evennia-boards-breadcrumb">
+  <ol class="breadcrumb bg-transparent px-0">
+    <li class="breadcrumb-item"><a href="{% url 'evennia_boards:board-list' %}">Bulletin Boards</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'evennia_boards:board-detail' board.pk %}">{{ board.name }}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">Archive board</li>
+  </ol>
+</nav>
+
+<h1 class="evennia-boards-heading">{{ page_title }}</h1>
+<p>{{ archive_text }}</p>
+
+<form method="post">
+  {% csrf_token %}
+  {% include "evennia_accessibility/_form_actions.html" with submit_label="Archive board" cancel_url=cancel_url %}
+</form>
+{% endblock %}

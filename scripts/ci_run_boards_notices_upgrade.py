@@ -131,6 +131,15 @@ def worker(game, phase):
         assert [event.payload["post"] for event in item.events] == [state["pending"]]
         assert item.text == "New activity on Upgrade fixture board"
         assert list(receipts.values_list("pk", flat=True)) == [receipt.pk]
+        # Archiving the upgraded board holds the notice, and a restore brings it back.
+        board.archive()
+        prepare_account(account.pk)
+        assert not project(context)
+        board.unarchive()
+        prepare_account(account.pk)
+        [restored] = project(context)
+        assert restored.notice.pk == item.notice.pk
+        assert list(receipts.values_list("pk", flat=True)) == [receipt.pk]
         mutate(context, item.notice.public_ref, "clear")
         assert not project(context)
         print("Legacy rows preserved, eligible activity transferred quietly once")

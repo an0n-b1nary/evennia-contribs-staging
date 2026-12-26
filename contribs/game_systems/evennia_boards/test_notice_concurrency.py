@@ -18,6 +18,7 @@ from evennia.accounts.models import AccountDB
 from evennia_boards import notices
 from evennia_boards.models import (
     Board,
+    BoardArchived,
     BoardReadMark,
     Post,
     PostReadReceipt,
@@ -32,7 +33,13 @@ from evennia_boards.presentation import (
     read_marks,
     unread_posts,
 )
-from evennia_boards.services import BoardError, create_board, update_board
+from evennia_boards.services import (
+    BoardError,
+    archive_board,
+    create_board,
+    restore_board,
+    update_board,
+)
 from evennia_boards.test_notice_adapter import SOURCE
 
 
@@ -257,6 +264,42 @@ class BoardsWriterTests(TransactionTestCase):
         self.assertEqual(
             rows, [("Third", 1), ("Concurrent Boards", 2), ("Renamed", 3), ("First", 4)]
         )
+
+    def test_a_post_racing_an_archive_comes_first_or_is_refused(self):
+        def post():
+            try:
+                return self.create_post()
+            except BoardArchived:
+                return None
+
+        for _ in range(5):
+            created, _ = self.run_together(post, lambda: archive_board(self.board))
+            archived_at = Board.all_objects.get(pk=self.board.pk).archived_at
+            if created:
+                self.assertLessEqual(created.created_at, archived_at)
+            self.assertFalse(Post.all_objects.filter(created_at__gt=archived_at).exists())
+            restore_board(self.board)
+
+    def test_concurrent_archives_succeed_once(self):
+        def archive():
+            try:
+                archive_board(self.board)
+            except BoardError as error:
+                return str(error)
+
+        results = self.run_together(archive, archive)
+        self.assertCountEqual(results, [None, f"{self.board.name} is already archived."])
+
+    def test_an_archive_racing_a_move_leaves_no_ties_or_gaps(self):
+        first, second, third = [create_board(name) for name in ("First", "Second", "Third")]
+        self.run_together(
+            lambda: archive_board(second), lambda: update_board(third, {"position": 1})
+        )
+        rows = list(Board.objects.values_list("name", "order"))
+        self.assertEqual([order for _, order in rows], [1, 2, 3])
+        self.assertEqual(rows[0][0], third.name)
+        self.assertNotIn(second.name, dict(rows))
+        self.assertIn(first.name, dict(rows))
 
     def test_concurrent_open_and_hide_receipts_end_ignored(self):
         for _ in range(3):
@@ -786,3 +829,58 @@ class BoardsRowLockTests(TransactionTestCase):
             [("Third", 1), ("First", 2), ("Second", 3)],
         )
         self.assertEqual(Post.objects.get().board_id, first.pk)
+
+    def in_thread(self, pool, operation, started=None):
+        """Run *operation* on its own connection, giving up on a lock after 10 seconds."""
+
+        def worker():
+            try:
+                with connections["default"].cursor() as cursor:
+                    cursor.execute("SET lock_timeout = '10s'")
+                if started:
+                    started.set()
+                return operation()
+            finally:
+                connections.close_all()
+
+        return pool.submit(worker)
+
+    @skipUnlessDBFeature("has_select_for_update_nowait")
+    def test_an_archive_waits_for_an_open_post_then_refuses_the_next(self):
+        from evennia_notices.models import TopicIngress
+
+        TopicIngress.objects.get_or_create(pk=1)
+        board = create_board("First")
+        archiving = Event()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with transaction.atomic():
+                Post.create_post(board, None, "Open post", "Body")
+                result = self.in_thread(pool, lambda: archive_board(board), archiving)
+                self.assertTrue(archiving.wait(timeout=10))
+                with self.assertRaises(TimeoutError):
+                    result.result(timeout=0.5)
+            self.assertTrue(result.result(timeout=15).is_archived)
+        with self.assertRaises(BoardArchived):
+            Post.create_post(board, None, "Late post", "Body")
+        self.assertEqual(Post.objects.get().title, "Open post")
+
+    @skipUnlessDBFeature("has_select_for_update_nowait")
+    def test_concurrent_restores_of_the_only_board_succeed_once(self):
+        # With no board in use, only a lock on the archived row keeps these apart.
+        board = create_board("Only")
+        archive_board(board)
+        together = Barrier(2, timeout=10)
+
+        def restore():
+            together.wait()
+            try:
+                restore_board(board)
+            except BoardError as error:
+                return str(error)
+
+        for _ in range(5):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = [self.in_thread(pool, restore) for _ in range(2)]
+                results = [result.result(timeout=20) for result in results]
+            self.assertCountEqual(results, [None, "Only isn't archived."])
+            archive_board(board)

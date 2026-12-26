@@ -4,7 +4,8 @@
 Board, Post, read-state, Subscription, PostVersion, and PostCalendarLink models.
 
 Models:
-- Board: named bulletin board with OOC/IC type, ordering, and read-only flag.
+- Board(AbstractArchived): named bulletin board with OOC/IC type, ordering, and
+  read-only flag. ``Board.objects`` leaves out archived boards.
 - Post(AbstractArchived): per-board auto-numbered threaded posts with soft-archive
   and XP anti-gaming flags. Archived posts are excluded by the default manager.
 - PostReadReceipt: per-account read receipts for single posts, with a reason
@@ -21,13 +22,25 @@ Models:
 AbstractArchived and AbstractVersion are provided by evennia-links (hard dependency).
 """
 
+from django.core.exceptions import PermissionDenied
 from django.db import OperationalError, connections, models, router, transaction
 from django.db.models import F, Max
+from django.utils import timezone
 
 from evennia_links import AbstractArchived, AbstractAuthoredLink, AbstractVersion
 
 
-class Board(models.Model):
+def archive_credit(editor):
+    """Return the ``archived_by`` fields for a character, an account or None."""
+    from evennia.objects.models import ObjectDB
+
+    return {
+        "archived_by": editor if isinstance(editor, ObjectDB) else None,
+        "archived_by_name": editor.key if editor else "System",
+    }
+
+
+class Board(AbstractArchived):
     """
     A named bulletin board.
 
@@ -35,6 +48,11 @@ class Board(models.Model):
     website or in the Django admin. All of them, and a game's own code, go
     through ``evennia_boards.services``, which checks the values and keeps
     ``order`` equal to the board's number in ``+bb`` (1, 2, …).
+
+    An archived board is hidden and closed, not deleted. ``objects`` leaves it
+    out, so lists, counts and numbers skip it. ``all_objects`` includes it, for
+    links, locks and name checks. It keeps its posts, subscriptions and read
+    state, and an ``order`` that means nothing until it is restored.
 
     board_type controls whether posts are narrative / XP-eligible:
       ``ooc`` — standard out-of-character communication.
@@ -63,15 +81,49 @@ class Board(models.Model):
     )
     created_at = models.DateTimeField(auto_now_add=True)
 
+    # Declared here so that it is the default manager, as on Post. Foreign keys,
+    # the admin and get_object_or_404 then find archived boards.
+    all_objects = models.Manager()
+
     class Meta:
         ordering = ["order", "name"]  # noqa: RUF012
 
     def __str__(self):
         return f"Board: {self.name} ({self.get_board_type_display()})"
 
+    def archive(self, editor=None):
+        """Archive this board through ``evennia_boards.services``, renumbering the others."""
+        from evennia_boards.services import archive_board
+
+        archive_board(self, editor)
+        self.refresh_from_db()
+
+    def unarchive(self):
+        """Restore this board through ``evennia_boards.services``, last in ``+bb``."""
+        from evennia_boards.services import restore_board
+
+        restore_board(self)
+        self.refresh_from_db()
+
+
+class BoardArchived(PermissionDenied):
+    """A write to an archived board. ``board`` is the board."""
+
+    def __init__(self, board):
+        super().__init__("This board is archived.")
+        self.board = board
+
 
 def _lock_board_writer(board_id, using):
-    Board.objects.using(using).filter(pk=board_id).update(order=F("order"))
+    Board.all_objects.using(using).filter(pk=board_id).update(order=F("order"))
+
+
+def _lock_open_board(board_id, using):
+    """Lock a board for a write to its posts or subscriptions, or raise BoardArchived."""
+    _lock_board_writer(board_id, using)
+    board = Board.all_objects.using(using).filter(pk=board_id, is_archived=True).first()
+    if board:
+        raise BoardArchived(board)
 
 
 class Post(AbstractArchived):
@@ -186,9 +238,11 @@ class Post(AbstractArchived):
 
         Returns:
             The newly created Post instance.
-        """
-        from django.core.exceptions import PermissionDenied
 
+        Raises:
+            PermissionDenied: if the author is a guest or can't communicate.
+            BoardArchived: if the board is archived.
+        """
         from evennia_links.guests import is_guest
 
         if is_guest(author):
@@ -209,7 +263,7 @@ class Post(AbstractArchived):
 
         using = router.db_for_write(cls, instance=board)
         with producer_unit(using), transaction.atomic(using=using):
-            _lock_board_writer(board.pk, using)
+            _lock_open_board(board.pk, using)
             current_max = (
                 cls.all_objects.using(using)
                 .filter(board=board)
@@ -230,6 +284,45 @@ class Post(AbstractArchived):
                 record_authored(reader_id, post.pk, using)
         post_created.send(sender=cls, post=post, board=board)
         return post
+
+    def archive(self, editor=None):
+        """Archive this post.
+
+        Args:
+            editor: The character or account archiving it, or None for the system.
+        """
+        self.is_archived = True
+        self.archived_at = timezone.now()
+        for field, value in archive_credit(editor).items():
+            setattr(self, field, value)
+        # save(), not update(): Topics watches is_archived through save().
+        self.save(update_fields=["is_archived", "archived_at", "archived_by", "archived_by_name"])
+
+    def edit(self, editor, content, title=None):
+        """Change this post, keeping the old content as a PostVersion.
+
+        Args:
+            editor: The character making the edit.
+            content: str — new post body.
+            title: str — new title, or None to keep it.
+
+        Raises:
+            BoardArchived: if the board is archived.
+        """
+        using = router.db_for_write(type(self), instance=self)
+        with transaction.atomic(using=using):
+            _lock_open_board(self.board_id, using)
+            # Read again: a form has already changed this instance.
+            old_content = (
+                Post.all_objects.using(using).values_list("content", flat=True).get(pk=self.pk)
+            )
+            PostVersion.create_version(parent=self, content=old_content, editor=editor)
+            self.content = content
+            fields = ["content", "updated_at"]
+            if title is not None:
+                self.title = title
+                fields.append("title")
+            self.save(update_fields=fields)
 
 
 class PostReadReceipt(models.Model):
@@ -344,12 +437,20 @@ class Subscription(models.Model):
         return f"{self.account} → {self.board.name}"
 
     def save(self, *args, **kwargs):
-        """Snapshot the Inbox enrollment boundary under the post writer lock."""
-        if not self._state.adding or self.inbox_start_post_id is not None:
+        """Snapshot the Inbox enrollment boundary under the post writer lock.
+
+        A new subscription given a boundary keeps it.
+
+        Raises:
+            BoardArchived: if this is a new subscription to an archived board.
+        """
+        if not self._state.adding:
             return super().save(*args, **kwargs)
         using = kwargs.get("using") or router.db_for_write(type(self), instance=self)
         with transaction.atomic(using=using):
-            _lock_board_writer(self.board_id, using)
+            _lock_open_board(self.board_id, using)
+            if self.inbox_start_post_id is not None:
+                return super().save(*args, **kwargs)
             self.inbox_start_post_id = (
                 Post.all_objects.using(using)
                 .filter(board_id=self.board_id)
@@ -365,12 +466,12 @@ class Subscription(models.Model):
     def unread_count(self, context=None):
         """Count posts created after last_notified_at that are still unread.
 
-        Uses Post.objects (the ArchivedManager default) so archived posts
-        are excluded. A null last_notified_at considers all active posts.
+        Archived posts and archived boards are left out. A null
+        last_notified_at considers every other post.
         Read marks, read receipts and the current ignore policy apply through
         ``presentation.unread_post_count``; this is the standalone login count.
         """
-        qs = Post.objects.filter(board_id=self.board_id)
+        qs = Post.objects.filter(board_id=self.board_id, board__is_archived=False)
         if self.last_notified_at:
             qs = qs.filter(created_at__gt=self.last_notified_at)
         if subscription_post_handling_ready(self._state.db):

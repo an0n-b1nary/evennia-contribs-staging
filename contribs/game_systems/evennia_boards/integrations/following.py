@@ -72,7 +72,7 @@ def provide(sender, context, provider=None, **kwargs):
     with transaction.atomic(using=using):
         rows = (
             Subscription.objects.using(using)
-            .filter(account_id=account.pk)
+            .filter(account_id=account.pk, board__is_archived=False)
             .select_related("board")
             .order_by("board__order", "board__name", "pk")
         )

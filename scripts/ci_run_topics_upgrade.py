@@ -69,6 +69,8 @@ def worker(game, phase):
         from evennia_boards.models import Board, Post, Subscription
 
         modern_state_path = game / "modern-wheel-state.json"
+        if phase == "modern-boards-restored":
+            call_command("migrate", "evennia_boards", interactive=False, verbosity=0)
         if phase == "modern-prepare":
             from evennia.utils.create import create_account, create_object
 
@@ -129,6 +131,8 @@ def worker(game, phase):
                 )
             )
             print("Prepared modern prior-wheel Board and Topic fixture")
+            # The prior Boards wheel can't add a board while 0008's columns are there.
+            call_command("migrate", "evennia_boards", "0007", interactive=False, verbosity=0)
             return
 
         state = json.loads(modern_state_path.read_text())
