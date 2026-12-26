@@ -348,6 +348,11 @@ class CalendarEvent(models.Model):
         return self.scheduled_time - timedelta(hours=48)
 
     @property
+    def invitations_open(self):
+        """Whether a host may create an invitation before the confirmation deadline."""
+        return timezone.now() < self.confirmation_deadline
+
+    @property
     def is_clustered(self):
         """True if this event belongs to an EventCluster."""
         return self.cluster_id is not None
@@ -513,6 +518,10 @@ class ClusterRSVPPreference(models.Model):
 # ---------------------------------------------------------------------------
 
 
+class InvitationsClosed(Exception):
+    """An invitation could not be written before the event's confirmation deadline."""
+
+
 class RSVP(models.Model):
     """
     A player's concrete attendance record for a single CalendarEvent.
@@ -525,8 +534,8 @@ class RSVP(models.Model):
     Capped player event:
         RSVP → CONFIRMED (if under cap)
         RSVP → WAITLISTED (if at cap) → CONFIRMED (when slot opens)
-        Host invite: → INVITED → CONFIRMED (on accept, 24h deadline)
-                                → RELEASED (on timeout)
+        Host invite: → INVITED → CONFIRMED (on accept)
+                                → RELEASED (at the confirmation cutoff)
 
     Staff event lottery (is_staff_event=True):
         RSVP → LOTTERY_ENTERED → LOTTERY_SELECTED (72h draw) → CONFIRMED
@@ -654,6 +663,22 @@ class RSVP(models.Model):
         except Exception:
             self.notice_generation = original_generation
             raise
+
+    def invite(self):
+        """Save this new or existing RSVP as INVITED, unless invitations have closed.
+
+        The deadline is checked after the write and inside its transaction, because
+        the write itself can wait on a lock until after the cutoff. Raises
+        InvitationsClosed with the database unchanged; discard the instance then.
+        """
+        database = router.db_for_write(type(self), instance=self)
+        fields = None if self._state.adding else ["status", "waitlist_position", "updated_at"]
+        self.status = self.Status.INVITED
+        self.waitlist_position = None
+        with transaction.atomic(using=database):
+            self.save(using=database, update_fields=fields)
+            if not self.event.invitations_open:
+                raise InvitationsClosed
 
     def confirm(self):
         """Confirm this RSVP (INVITED or LOTTERY_SELECTED → CONFIRMED)."""
