@@ -733,8 +733,10 @@ def join(actor, side="", *, subject=None, boss=1, turn_limit=None, batch=False, 
         )
         row["last_activity"] = time.time()
         invitation = state["invitations"].pop(str(subject.pk), None)
-        if invitation:  # The inviter can act on them now.
-            state.setdefault("concerns", []).append(str(invitation["by"]))
+        if invitation:  # The inviter, or their player, can act on them now.
+            inviter = ObjectDB.objects.filter(pk=invitation["by"]).first()
+            people = (inviter, owner(inviter)) if inviter else ()
+            state.setdefault("concerns", []).extend(str(one.pk) for one in people if one)
         if existing is None:
             subject.attributes.remove("join_cap", category="rp_combat")
             row["partner_subjects"] = partners.subject_snapshots(

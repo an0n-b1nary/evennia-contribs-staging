@@ -2298,6 +2298,27 @@ class TestNPCWithoutSheets(RulesetTestMixin, EvenniaCommandTest):
             self.assertIsNone(self.char1.account)
             self.assertEqual(services.render(npc).count("(reading) [practice]"), 1)
 
+    def test_joining_concerns_the_player_of_an_npc_that_invited(self):
+        from evennia_npcs import services as npcs
+
+        ratings = {key: "B" for key in self.ruleset.stats}
+        inviter, guest = (
+            npcs.control(
+                player,
+                npcs.spawn(
+                    player, npcs.create_blueprint(player, name, "template", stat_block=ratings)
+                ),
+            )
+            for player, name in ((self.char1, "Host"), (self.char2, "Guest"))
+        )
+        services.setup(self.char1)
+        services.invite(inviter, guest)  # The inviter hasn't joined.
+        [(_, people)] = emitted(self, lambda: services.join(self.char2, "two", subject=guest))
+        self.assertEqual(
+            people,
+            ({self.char2.pk, guest.pk}, {inviter.pk, self.char1.pk, guest.pk, self.char2.pk}),
+        )
+
     def test_ordinary_commands_follow_puppet_state_and_attribute_feedback(self):
         from evennia_npcs import services as npcs
 
