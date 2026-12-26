@@ -31,6 +31,10 @@
 <p class="text-muted">No characters have been invited yet.</p>
 {% endif %}
 
+{% if not invitations_open %}
+<p class="alert alert-info" role="status">{{ invitation_closed_message }}</p>
+<p><a href="{% url 'evennia_calendar:calendar-event-detail' event.pk %}">Back to event</a></p>
+{% else %}
 {% if form.errors %}
 <div class="alert alert-danger" role="alert">
   {% for error in form.non_field_errors %}<p>{{ error }}</p>{% endfor %}
@@ -63,4 +67,5 @@
     <a href="{% url 'evennia_calendar:calendar-event-detail' event.pk %}" class="btn btn-secondary">Cancel</a>
   </div>
 </form>
+{% endif %}
 {% endblock %}

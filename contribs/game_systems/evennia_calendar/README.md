@@ -126,7 +126,7 @@ Consuming apps that create soft-reference bridges to calendar objects are respon
 | Mode | When | Behaviour |
 |---|---|---|
 | **Open** | No participant cap | RSVP → immediately confirmed |
-| **Capped** | Participant cap set | Confirmed up to cap, then waitlisted. Host can pre-invite via `+rsvp/invite` or web. |
+| **Capped** | Participant cap set | Confirmed up to cap, then waitlisted. Hosts can invite by command or web, or offer a waitlisted place, until 48 hours before the event. |
 | **Lottery** | `is_staff_event=True` | RSVP enters the draw. Draw runs 72 h before the event. Priority token holders are seated first, then random selection fills remaining seats. Selected players confirm within 24 h or are released. Non-selected players receive a priority token. |
 
 ## Cluster RSVP
@@ -197,6 +197,8 @@ The calendar tells players about their own RSVPs, with no wiring:
 - **Given a place** from the waitlist when someone cancels (`waitlist_promoted`
   to confirmed), or **offered one** by a host's `+rsvp/ping` (to invited).
 - **Invited** by a host, with `+rsvp/invite` or the web invite form.
+- Host invitations and waitlist offers close 48 hours before the event, at its
+  confirmation deadline.
 - **Reminded** of an event they're confirmed for, once per RSVP, when the sweep
   fires `event_starting_soon`.
 
