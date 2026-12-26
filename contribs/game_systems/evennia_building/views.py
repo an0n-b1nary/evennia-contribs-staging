@@ -18,7 +18,12 @@ from evennia_links.characters import web_character
 
 from . import attachments, collaboration, doors, frontier_lifecycle, lifecycle, services
 from .access import is_staff, require_revealed
-from .categories import snapshot_category_label
+from .categories import (
+    GRID_EXPANSION,
+    PRIVATE_RESIDENCE,
+    PUBLIC_SHOP_OR_HANGOUT,
+    snapshot_category_label,
+)
 from .models import (
     AttachmentAgreement,
     BuildProject,
@@ -37,7 +42,7 @@ class ProjectForm(forms.Form):
     kind = forms.ChoiceField(
         choices=[
             ("interior", "Interior"),
-            ("frontier", "Grid expansion (public frontier or settlement)"),
+            ("frontier", f"{GRID_EXPANSION} (public frontier or settlement)"),
         ],
         required=False,
         label="Project kind",
@@ -45,11 +50,11 @@ class ProjectForm(forms.Form):
     )
     purpose = forms.ChoiceField(
         choices=[
-            ("home", "Private residence"),
-            ("public", "Grid expansion (frontier)"),
+            ("home", PRIVATE_RESIDENCE),
+            ("public", f"{GRID_EXPANSION} (frontier)"),
             (
                 "shop",
-                "Public shop or hangout (selling requires a separate shop integration)",
+                f"{PUBLIC_SHOP_OR_HANGOUT} (selling requires a separate shop integration)",
             ),
         ],
         label="Interior purpose",
@@ -236,15 +241,15 @@ class ActionForm(forms.Form):
             if action in {"purpose", "review", "policy", "region_policy"}:
                 choices = {
                     "purpose": (
-                        ("home", "Private residence"),
-                        ("shop", "Public shop or hangout"),
+                        ("home", PRIVATE_RESIDENCE),
+                        ("shop", PUBLIC_SHOP_OR_HANGOUT),
                     ),
                     "review": ("approved", "changes_requested", "declined"),
                 }.get(action, ("open", "residential", "commercial", "closed", "reset"))
                 if action == "purpose":
                     self.fields[
                         "value"
-                    ].help_text = "This changes an interior purpose. A frontier project remains a Grid expansion."
+                    ].help_text = f"This changes an interior purpose. A frontier project remains a {GRID_EXPANSION}."
                 self.fields["value"] = forms.ChoiceField(
                     label=self.fields["value"].label,
                     choices=choices

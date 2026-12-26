@@ -696,6 +696,7 @@ class TestFrontier(EvenniaCommandTestMixin, EvenniaTest):
 
         self.interior()
         response = self.web(frontier_views.collaboration_detail, self.recipient, pk=self.project.pk)
+        self.assertContains(response, "Category: Grid expansion")
         self.assertContains(response, "Small home")
         self.assertContains(response, "Accept my proposed ownership")
         self.assertFalse(can_enter(self.recipient, self.entry.room))

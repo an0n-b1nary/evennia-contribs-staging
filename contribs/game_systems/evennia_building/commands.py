@@ -999,7 +999,7 @@ class CmdFrontier(BuildingCommand):
     """Propose public growth and maintain the room you steward.
 
     +frontier [<area>]             List or inspect public frontier areas.
-    +frontier/new <name>           Start a frontier project; edit it with +build.
+    +frontier/new <name>           Start a Grid expansion project; edit it with +build.
     +frontier/desc <text>          Maintain the current public room's description.
     +frontier/mood <text>          Set its mood.
     +frontier/relinquish [<token>] # <reason>  Preview, then give up stewardship.
