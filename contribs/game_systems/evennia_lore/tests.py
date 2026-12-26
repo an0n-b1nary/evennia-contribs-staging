@@ -909,6 +909,16 @@ class TestLorePlotLinks(EvenniaCommandTest):
                 )
                 self.assertFalse(PlotLoreLink.objects.exists())
 
+    def test_a_refusal_with_no_current_reason_still_answers(self):
+        from django.core.exceptions import PermissionDenied
+
+        from evennia_lore import plot_links
+
+        plot = self._plot("Open Tide")
+        with patch.object(plot_links, "create_link", side_effect=PermissionDenied):
+            self.assertEqual(self._link(plot.plot_number), "Nothing was linked. Try again.")
+        self.assertFalse(PlotLoreLink.objects.exists())
+
     def test_an_existing_link_survives_a_later_refusal(self):
         plot = self._plot("Open Tide")
         n = plot.plot_number
