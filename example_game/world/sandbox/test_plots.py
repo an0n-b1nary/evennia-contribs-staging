@@ -9,7 +9,7 @@ its prequel, The Quiet Before. Pages render through the game's own URLconf and
 website/base.html, so a broken reverse or include fails here.
 """
 
-from datetime import timedelta
+from datetime import date, timedelta
 from importlib import import_module
 from unittest import mock
 
@@ -354,3 +354,117 @@ class TestSeededQuietPlot(SeededSandboxMixin, EvenniaTest):
         quiet = only_quiet(PlotThread.objects.all())
         self.assertEqual([plot.name for plot in quiet], [self.name])
         self.assertEqual(ArcCurrencyPeriod.objects.filter(ended_at=None).count(), 1)
+
+
+class TestArcEndings(SeededSandboxMixin, EvenniaTest):
+    """Plots that join and end with their arc, with every partner installed."""
+
+    character_typeclass = Character
+    room_typeclass = Room
+
+    def setUp(self):
+        super().setUp()
+        from evennia_plots.models import PlotArc, PlotThread
+
+        self.arc = PlotArc.create_arc("The Long Night", self.char1)
+        self.storm = PlotThread.objects.get(name=content.PLOT_THREAD["name"])
+        self.storm.arc = self.arc
+        self.storm.save(update_fields=["arc"])
+
+    def _conclude_arc(self):
+        """Conclude the arc and type yes, through the game's own command handler."""
+        messages, resumed = [], []
+
+        def record(text=None, **kwargs):
+            messages.append(str(text[0] if isinstance(text, tuple) else text))
+
+        with (
+            mock.patch.object(self.char1, "msg", side_effect=record),
+            mock.patch(
+                "evennia.commands.cmdhandler.deferLater",
+                side_effect=lambda clock, delay, call, *args, **kw: resumed.append(
+                    (call, args, kw)
+                ),
+            ),
+        ):
+            self.char1.execute_cmd(f"+arc/conclude #{self.arc.arc_number}")
+            question = "\n".join(messages)
+            self.assertIn("Type yes to go ahead.", question)
+            self.storm.refresh_from_db()
+            self.assertEqual(self.storm.status, "active")
+            messages.clear()
+            self.char1.execute_cmd("yes")
+            # The handler resumes on the next reactor tick, once the prompt is gone.
+            [(call, args, kwargs)] = resumed
+            call(*args, **kwargs)
+        return question, "\n".join(messages)
+
+    def test_both_settings_ship_off(self):
+        self.assertIs(settings.PLOTS_JOIN_CURRENT_ARC, False)
+        self.assertIs(settings.PLOTS_ARC_END_CONCLUDES_PLOTS, False)
+
+    @override_settings(PLOTS_JOIN_CURRENT_ARC=True)
+    def test_a_new_plot_joins_the_current_arc(self):
+        from evennia_plots.models import PlotArc, PlotThread
+
+        PlotArc.objects.filter(is_current=True).update(is_current=False)
+        self.arc.is_current = True
+        self.arc.save(update_fields=["is_current"])
+        plot = PlotThread.create_thread("Salt and Iron", self.char1)
+        plot.activate()
+        plot.refresh_from_db()
+        self.assertEqual(plot.arc, self.arc)
+
+    @override_settings(PLOTS_ARC_END_CONCLUDES_PLOTS=True)
+    def test_ending_an_arc_concludes_the_storm_and_reminds_about_lore(self):
+        from evennia_lore.models import LoreNotice
+        from evennia_plots.models import StoryThread
+
+        with mock.patch("evennia_lore.notices.is_online", return_value=False):
+            question, report = self._conclude_arc()
+        self.assertIn(self.storm.name, question)
+        self.assertIn("Concluded with it:", report)
+        self.storm.refresh_from_db()
+        self.assertEqual(self.storm.status, "concluded")
+        statuses = set(self.storm.story_threads.values_list("status", flat=True))
+        self.assertEqual(statuses, {StoryThread.Status.LOOSE_END, StoryThread.Status.DECLINED})
+        self.assertTrue(LoreNotice.objects.filter(character=self.char1).exists())
+
+    @override_settings(PLOTS_ARC_END_CONCLUDES_PLOTS=True)
+    def test_an_unapproved_payout_keeps_only_its_own_plot_open(self):
+        from evennia_plots.models import PlotThread
+        from evennia_rp_resources.models import ResourceDefinition
+        from evennia_rp_resources.payouts import propose
+
+        unpaid = PlotThread.create_thread("Unpaid", self.char1)
+        unpaid.activate()
+        unpaid.arc = self.arc
+        unpaid.save(update_fields=["arc"])
+        resource = ResourceDefinition.objects.filter(archived=False).first()
+        propose(self.char1, unpaid.pk, resource.key, 1)
+        with self.assertLogs("evennia", "ERROR"):
+            _, report = self._conclude_arc()
+        self.assertIn(f"+plot/conclude #{unpaid.plot_number}", report)
+        unpaid.refresh_from_db()
+        self.storm.refresh_from_db()
+        self.arc.refresh_from_db()
+        self.assertEqual(
+            (unpaid.status, self.storm.status, self.arc.status),
+            ("active", "concluded", "concluded"),
+        )
+
+    def test_the_site_shows_the_planned_end(self):
+        from evennia_plots.views import PlotArcEditView
+
+        self.arc.ends_on = date(2027, 1, 15)
+        self.arc.save(update_fields=["ends_on"])
+        for path in (f"/plots/{self.storm.pk}/", f"/plots/arc/{self.arc.pk}/"):
+            with self.subTest(path):
+                response = self.client.get(path)
+                self.assertContains(response, "Arc ends 15 January 2027")
+        request = RequestFactory().get("/")
+        request.user = self.account
+        request.session = import_module(settings.SESSION_ENGINE).SessionStore()
+        with mock.patch.object(self.account, "get_all_puppets", return_value=[self.char1]):
+            response = PlotArcEditView.as_view()(request, pk=self.arc.pk)
+        self.assertIn('value="2027-01-15"', response.render().content.decode())
