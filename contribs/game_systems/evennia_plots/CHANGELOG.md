@@ -9,6 +9,28 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.10] - 2026-12-26
+
+**Apply the Plots migrations before starting this version.** It can't read arcs
+without them.
+
+### Added
+
+- `PLOTS_JOIN_CURRENT_ARC` (off by default): a plot activated with no arc joins
+  the current story arc.
+- `PLOTS_ARC_END_CONCLUDES_PLOTS` (off by default): `+arc/conclude` lists the arc's
+  plots, asks for a yes, then concludes the active ones and archives the proposed
+  ones. A plot that fails is listed and doesn't stop the rest.
+- Arcs can have a planned end date, set with `+arc/ends` or the web form and shown
+  on the arc and its plots.
+- `PlotArc.conclude()` takes `concluded_by` and returns the plots it concluded,
+  archived or couldn't end.
+
+### Fixed
+
+- `+plot/activate` no longer reactivates a plot that was concluded or archived at
+  the same moment.
+
 ## [0.8.9] - 2026-12-25
 
 - **Fixed:** page 2 of the web arc list keeps the status and type filters.
