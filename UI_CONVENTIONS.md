@@ -5,8 +5,8 @@ the host game's CSS, design tokens, template partials, or custom template tags.
 It may *read* the shared colour tokens below, always with their default as the
 fallback, so it looks the same when the host defines none. Presentation rules
 are mirrored in each contrib and checked by `scripts/check_templates.py`. Page
-links are the exception: every contrib takes those from `evennia_links`, which
-it already requires.
+links are the exception: a contrib with a list that spans pages takes those from
+`evennia_links`, and requires it.
 
 ## Content and metadata
 
