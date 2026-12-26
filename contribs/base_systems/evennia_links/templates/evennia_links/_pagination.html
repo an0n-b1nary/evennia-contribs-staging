@@ -19,7 +19,7 @@
 {% endcomment %}
 {% if page_obj and page_obj.paginator.num_pages > 1 %}
 <nav aria-label="Pagination" class="mt-4">
-  <ul class="pagination justify-content-center">
+  <ul class="pagination justify-content-center flex-wrap">
 
     {# Previous #}
     {% if page_obj.has_previous %}
