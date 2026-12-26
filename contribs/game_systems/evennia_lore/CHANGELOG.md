@@ -9,6 +9,12 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.10] - 2026-12-25
+
+- **Breaking:** `+lore <page>` is gone. `+lore` opens a list that shows ten entries at a time: `n`, `p`, `t`, `e` and `q` turn its pages or close it, and it closes by itself on the last page. `LINKS_GAME_PAGE_SIZE` changes the size. `+lore <anything>` now says how to browse, read and search instead of ignoring the argument.
+- `+lore` in screen-reader mode leaves out the rules and ends each page with a plain "Page 2 of 5." line that names the commands.
+- Page links on `/lore/` and `/lore/mine/` come from the shared `evennia_links/_pagination.html`, and `evennia_lore/_pagination.html` is gone. They keep every other query parameter, show the total ("Page 2 of 5 · 93 entries"), and a wrong or out-of-range page number shows the first or last page instead of a 404. The web pages need `evennia_links` in `INSTALLED_APPS`.
+
 ## [0.10.9] - 2026-12-24
 
 - Add `evennia_lore.queues`: `submissions()`, `affirmation_requests()`, `review_submissions()` and `review_count()`. `/lore/queue/` and `+lore/queue` list from them, and the count matches the page.

@@ -64,6 +64,10 @@ def main(argv=None):
         source += "\nLINKS_ROOM_PERMISSION = None\nLINKS_ROOM_OWNER = None\nLINKS_ROOM_LIVE = None\nLINKS_ROOM_LOCK = None\nLINKS_OWNED_ROOMS = None\nSOCIAL_ROOM_MOOD_PERMISSION = None\n"
     settings.write_text(source, encoding="utf-8")
     (game / "crafting_test_urls.py").write_text("urlpatterns = []\n", encoding="utf-8")
+    # Links' list pager falls back to its visual form without accessibility.
+    fallback_labels = (
+        ["evennia_links.test_game_paging"] if "evennia_accessibility" in args.absent else []
+    )
     result = subprocess.run(
         [
             launcher,
@@ -81,6 +85,7 @@ def main(argv=None):
             "world.sandbox.test_item_details",
             "world.sandbox.test_states",
             "world.sandbox.test_patterns",
+            *fallback_labels,
         ],
         cwd=game,
         stdin=subprocess.DEVNULL,

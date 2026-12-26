@@ -9,6 +9,12 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-12-25
+
+- **Fixed:** page 2 of the event list keeps the past, staff and clusters-only filters, and a tag with `&` or a space.
+- The event list's page links come from the shared `evennia_links/_pagination.html`. They show the total ("Page 2 of 5 · 93 events"), and a wrong or out-of-range page number shows the first or last page instead of a 404. The web pages need `evennia_links` in `INSTALLED_APPS`.
+- The event list shows 20 rows on a page instead of 25. `LINKS_WEB_PAGE_SIZE` changes it.
+
 ## [0.6.3] - 2026-12-11
 
 - Provide canonical Calendar tag topics and direct scene and Board post links.

@@ -12,7 +12,9 @@ from check_templates import (
     SHARED_COLOR_TOKENS,
     check_list_loops,
     check_markup_conventions,
+    check_page_links,
     check_stylesheet,
+    check_template,
     iter_stylesheets,
     iter_templates,
 )
@@ -123,6 +125,68 @@ class TemplateConventionTests(unittest.TestCase):
 
     def test_malformed_loop_is_left_for_the_compilation_check(self):
         self.assertEqual(check_list_loops(self.path, "{% for item in %}x{% endfor %}"), [])
+
+
+class PageLinkTests(unittest.TestCase):
+    """Only the shared partial writes links to the pages of a list."""
+
+    contrib = REPO_ROOT / "contribs/game_systems/evennia_boards/templates/evennia_boards/x.html"
+    game = REPO_ROOT / "example_game/web/templates/website/x.html"
+
+    def test_hand_written_page_links_fail(self):
+        for source in (
+            '<a href="?page=2">2</a>',
+            '<a href="?tag=a&page={{ number }}">Next</a>',
+            '<a href="?tag=a&amp;page={{ number }}">Next</a>',
+            '<a href="?q=x&{{ rest }}page={{ number }}">Next</a>',
+            "{{ page_obj.next_page_number }}",
+            "{{ page_obj.previous_page_number }}",
+            "{% for n in page_obj.paginator.page_range %}{{ n }}{% endfor %}",
+            "{% for n in page_obj.paginator.get_elided_page_range %}{{ n }}{% endfor %}",
+        ):
+            for path in (self.contrib, self.game):
+                with self.subTest(source=source, path=path):
+                    errors = check_page_links(path, f"<p>\n{source}")
+                    self.assertEqual(len(errors), 1)
+                    self.assertIn(f"{path}:2: writes its own page links", errors[0])
+                    self.assertIn("evennia_links/_pagination.html", errors[0])
+
+    def test_other_links_pass(self):
+        for source in (
+            '{% include "evennia_links/_pagination.html" %}',
+            '<a href="?page=latest&amp;include_ooc=1">Refresh latest entries</a>',
+            '<a href="?cursor={{ next_cursor }}">Older</a>',
+            '<a href="?homepage=1">Home</a>',
+            '<a href="?per-page=5">Five</a>',
+            "{# href='?page=2' #}",
+            '{% comment %}\n<a href="?page=2">2</a>\n{% endcomment %}',
+            "Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(check_page_links(self.contrib, source), [])
+
+    def test_the_shared_partial_may(self):
+        partial = (
+            REPO_ROOT
+            / "contribs/base_systems/evennia_links/templates/evennia_links/_pagination.html"
+        )
+        source = partial.read_text(encoding="utf-8")
+        self.assertIn("page=", source)
+        self.assertEqual(check_page_links(partial, source), [])
+
+    def test_a_copy_of_the_partial_fails(self):
+        copy = self.contrib.with_name("_pagination.html")
+        self.assertTrue(check_page_links(copy, '<a href="?page=2">2</a>'))
+
+    def test_the_sweep_runs_the_check(self):
+        try:
+            from django.template import Engine
+        except ImportError:
+            self.skipTest("Django is not importable")
+        with TemporaryDirectory() as scratch:
+            path = Path(scratch) / "list.html"
+            path.write_text('<a href="?page=2">2</a>', encoding="utf-8")
+            self.assertTrue(any("own page links" in e for e in check_template(path, Engine())))
 
 
 class StylesheetTokenTests(unittest.TestCase):

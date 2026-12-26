@@ -334,11 +334,11 @@ for `RP_RESOURCES_REVEALED`.
 `web/website/urls.py` shadows Evennia's native Help index and detail, Channels,
 Characters, and Manage Characters routes while leaving their URL shapes and
 the remaining edit and account flows intact. They use the same wide
-`website/base.html` frame, and any list that paginates includes its own pager
-so pages without a list stay uncluttered. Help keeps Evennia's original detail
+`website/base.html` frame, and any list that paginates includes the shared page
+links from `evennia_links` so pages without a list stay uncluttered. Help keeps Evennia's original detail
 URLs, merges the displayed `Comms` label into `Communication`, preserves
 command spelling on both index and detail pages, and searches topic, category,
-and body text. The `Building`, `Staff`, `Admin`, and `System` categories are
+and body text. Its category links filter the index with `?category=`. The `Building`, `Staff`, `Admin`, and `System` categories are
 hidden from non-Builders, including direct detail requests.
 
 `EVENNIA_WEB_STAFF_LOCK` is the game-level, fail-closed lock used for those

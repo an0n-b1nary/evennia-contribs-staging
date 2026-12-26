@@ -99,7 +99,7 @@
 </table>
 </div>
 
-{% include "evennia_plots/_pagination.html" with extra_params=filter_query %}
+{% include "evennia_links/_pagination.html" %}
 
 {% else %}
 {% url 'evennia_plots:plot-create' as action_url %}

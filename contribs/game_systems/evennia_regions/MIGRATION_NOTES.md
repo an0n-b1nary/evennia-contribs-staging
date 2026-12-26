@@ -15,7 +15,7 @@ Extracted from a private Evennia game project.
 | `web/website/views/regions.py` | `views.py` | `RegionListView`/`RegionDetailView` ported; see divergences below — the lore-entries stub and the maps mini-map are **not** shipped |
 | `web/website/urls.py` (region patterns) | `urls.py` | Extracted; namespaced (`app_name = "evennia_regions"`) |
 | `web/templates/website/region_*.html` | `templates/evennia_regions/region_*.html` | Rebased to the `evennia_regions/` template namespace; region-maps and lore-entries sections removed to match the trimmed view |
-| `web/templates/website/partials/_pagination.html`, `_empty_state.html` | `templates/evennia_regions/_pagination.html`, `_empty_state.html` | Shipped copies (same partials `evennia-lore` ships), rebased to the `evennia_regions/` namespace |
+| `web/templates/website/partials/_pagination.html`, `_empty_state.html` | `evennia_links/_pagination.html`, `templates/evennia_regions/_empty_state.html` | Page links are now shared by every contrib from evennia-links. The empty state is a shipped copy (same partial `evennia-lore` ships), rebased to the `evennia_regions/` namespace |
 | `web/api/serializers.py` (`RegionSerializer`) | `api/serializers.py` | Rebased; staff check imported from contrib's `permissions.py` |
 | `web/api/filters.py` (`RegionFilter`) | `api/filters.py` | Direct copy |
 | `web/api/views.py` (`RegionViewSet`) | `api/views.py` | Self-contained: explicit pagination/auth/permission/filter classes, matching the `evennia-lore`/`evennia-calendar` API convention (the source game instead relies on one shared `REST_FRAMEWORK` config for all viewsets) |

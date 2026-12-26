@@ -23,6 +23,8 @@ downstream domain contribs like `evennia-scenes`, `evennia-plots`, etc.).
 | `AbstractArchived` + `ArchivedManager` | `archiving.py` | Soft-archive with default-manager filtering |
 | `EditingMixin` | `editing.py` | EvEditor + difflib mixin for version-tracked text editing; pairs with `AbstractVersion` |
 | `Page`, `split_pages`, `page_at`, `contents` | `pagination.py` | Authored IC pages with stable numbering and plain-text contents |
+| `PagedListMixin`, `paging_context`, `_pagination.html` | `web_paging.py` | Numbered pages and accessible page links for web lists |
+| `page_list` | `game_paging.py` | Numbered pages for long lists in the game |
 | `connect_on_ready` | `listeners.py` | Import-order-safe signal-registration helper |
 | `connect_soft_ref_cleanup` | `softref.py` | Cascade compensation for integer soft-reference fields |
 | `ignore_mode`, `ignore_mode_requested` | `ignoring.py` | Optional fail-open presentation filtering for comfort preferences |
@@ -371,6 +373,75 @@ one-based integer page and raises `ValueError` outside the range.
 These helpers do not store progress, check access, apply content limits or wrap
 text to a client's terminal width. Consumers own those policies, so staff tomes
 and crafted books can share the same numbering.
+
+## Paging lists
+
+Every web list with numbered pages in these contribs gets its page links from
+here. The Notices inbox uses a cursor instead. (For the pages of an in-game book,
+see "Authored pages" above.)
+
+```python
+from django.views.generic import ListView
+from evennia_links.web_paging import SITE_PAGE_SIZE, PagedListMixin
+
+class TicketList(PagedListMixin, ListView):
+    paginate_by = SITE_PAGE_SIZE   # or a fixed number
+    page_noun = "tickets"
+```
+
+```django
+{% include "evennia_links/_pagination.html" %}
+```
+
+- Page links keep every other query parameter, encoded, including repeated ones.
+- A malformed page number shows the first page. One that is out of range shows
+  the last. Neither is a 404. `?page=last` works as it does in Django.
+- The count reads "Page 2 of 5 · 93 tickets". A list that fits on one page shows
+  no links and no count.
+
+A view with its own `Paginator` adds
+`paging_context(request, page_obj, "entries")` to its context instead. Pass
+`drop=("poll",)` for parameters that must not end up in a page link.
+
+The partial needs `evennia_links` in `INSTALLED_APPS`, so that Django finds the
+template.
+
+### In the game
+
+```python
+from evennia_links.game_paging import page_list
+
+page_list(
+    caller,
+    entries.order_by("-created_at", "-pk"),
+    render,                       # render(rows, plain) -> text for one page
+    title="Lore Compendium",
+    noun=("entry", "entries"),
+    empty="The lore compendium is empty.",
+    session=self.session,
+)
+```
+
+- Pages have a fixed number of rows, whatever the reader's screen height. Each
+  is loaded when it is asked for, so give a queryset an ordering that never ties.
+- While the list is open, `n`, `p`, `t`, `e` and `q` go to the next, previous,
+  first and last page and quit. The whole words work too, so `quit` on its own
+  closes only the list. Enter also shows the next page. Any other command closes
+  the list and runs.
+- The list closes by itself on the last page. A list that fits on one page never
+  opens the pager. Showing another list closes the one that was open.
+- With `evennia-accessibility` installed and screen-reader mode on, `plain` is
+  True and each page ends with a line such as "Page 2 of 5." and the commands.
+
+### Page sizes
+
+| Setting | Default | Changes |
+|---|---|---|
+| `LINKS_WEB_PAGE_SIZE` | `20` | Rows on a page of a web list |
+| `LINKS_GAME_PAGE_SIZE` | `10` | Rows on a page of an in-game list |
+
+They change only the defaults. Lists with a size of their own keep it: scene logs
+show 25 entries on a page and XP history 50.
 
 ## Bridge-ownership convention
 

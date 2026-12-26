@@ -42,7 +42,7 @@ Add to `INSTALLED_APPS` in `server/conf/settings.py`:
 ```python
 INSTALLED_APPS += ["evennia_jobs"]
 # If using the [web] extra, also add:
-INSTALLED_APPS += ["evennia_accessibility"]
+INSTALLED_APPS += ["evennia_accessibility", "evennia_links"]
 ```
 
 **Run migrations:**

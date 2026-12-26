@@ -1,5 +1,7 @@
 """Game-level refinements to Evennia's native website list views."""
 
+from inspect import cleandoc
+
 from django.conf import settings
 from django.http import Http404, HttpResponse
 from django.utils.text import slugify
@@ -13,6 +15,7 @@ from evennia.web.website.views.characters import (
 )
 from evennia.web.website.views.help import HelpDetailView, HelpListView
 
+from evennia_links.web_paging import SITE_PAGE_SIZE, PagedListMixin
 from web.website.permissions import is_staff_user
 
 
@@ -148,11 +151,36 @@ class _SandboxHelpMixin:
         return context
 
 
-class SandboxHelpListView(_SandboxHelpMixin, HelpListView):
-    """Native help index with a search field and audience-aware categories."""
+class SandboxHelpListView(_SandboxHelpMixin, PagedListMixin, HelpListView):
+    """Native help index with a search field and audience-aware categories.
+
+    The category links cover every topic the reader may see, not only the ones
+    on this page, and `?category=` narrows the list to one of them.
+    """
 
     search_enabled = True
+    paginate_by = SITE_PAGE_SIZE
+    page_noun = "topics"
     template_name = "website/help_list.html"
+    category_labels = ()
+
+    def get_queryset(self):
+        entries = super().get_queryset()
+        self.category_labels = list(dict.fromkeys(e.sandbox_help_category for e in entries))
+        category = self.request.GET.get("category", "").strip().casefold()
+        if category:
+            entries = [e for e in entries if e.sandbox_help_category.casefold() == category]
+        return entries
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        category = self.request.GET.get("category", "").strip().casefold()
+        context["filtered_by_category"] = bool(category)
+        context["category_links"] = [
+            {"label": label, "current": label.casefold() == category}
+            for label in self.category_labels
+        ]
+        return context
 
 
 class SandboxHelpDetailView(_SandboxHelpMixin, HelpDetailView):
@@ -164,12 +192,19 @@ class SandboxHelpDetailView(_SandboxHelpMixin, HelpDetailView):
             raise Http404("Help topic not found")
         return obj
 
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        # A command's help is its docstring, indented as it is in the source.
+        context["entry_text"] = cleandoc(context["entry_text"])
+        return context
 
-class SandboxChannelListView(ChannelMixin, ListView):
+
+class SandboxChannelListView(PagedListMixin, ChannelMixin, ListView):
     """Native channel list without the internal channel or duplicate sidebar."""
 
     page_title = "Channels"
-    paginate_by = 100
+    paginate_by = SITE_PAGE_SIZE
+    page_noun = "channels"
     template_name = "website/channel_list.html"
 
     def get_queryset(self):
@@ -184,10 +219,12 @@ class SandboxChannelListView(ChannelMixin, ListView):
         return context
 
 
-class SandboxCharacterListView(CharacterListView):
+class SandboxCharacterListView(PagedListMixin, CharacterListView):
     """Native public character list using the game's open-canvas template."""
 
+    paginate_by = SITE_PAGE_SIZE
     template_name = "website/character_list.html"
+    page_noun = "characters"
 
     def get_queryset(self):
         from evennia_links.guests import is_guest
@@ -212,10 +249,12 @@ class SandboxCharacterListView(CharacterListView):
         return context
 
 
-class SandboxCharacterManageView(CharacterManageView):
+class SandboxCharacterManageView(PagedListMixin, CharacterManageView):
     """Native account character-management list with explicit pagination."""
 
+    paginate_by = SITE_PAGE_SIZE
     template_name = "website/character_manage_list.html"
+    page_noun = "characters"
 
 
 class SandboxCharacterDetailView(CharacterDetailView):

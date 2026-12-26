@@ -9,6 +9,11 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.9] - 2026-12-25
+
+- **Fixed:** page 2 of the web arc list keeps the status and type filters.
+- Page links on the plot and arc lists come from the shared `evennia_links/_pagination.html`, and `evennia_plots/_pagination.html` is gone. They keep every other query parameter, show the total ("Page 2 of 5 · 93 plots"), and a wrong or out-of-range page number shows the first or last page instead of a 404. The web pages need `evennia_links` in `INSTALLED_APPS`.
+
 ## [0.8.8] - 2026-12-24
 
 **Apply the Plots migrations before starting this version.** It can't read plots

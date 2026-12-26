@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 from importlib import metadata
 from importlib.util import find_spec
 from pathlib import Path
@@ -22,6 +23,9 @@ from ci_run_notices_upgrade import ROOT, install
 
 SESSIONS = "evennia.server.sessionhandler.SESSIONS.get_sessions"
 ATTRIBUTE = "last_xp_summary_week"
+HEAD_VERSION = tomllib.loads(
+    (ROOT / "contribs/game_systems/evennia_xp/pyproject.toml").read_text(encoding="utf-8")
+)["project"]["version"]
 
 
 def accounting():
@@ -97,7 +101,7 @@ def verify(state, phase):
     from evennia_xp.models import XPNoticeReceipt
     from evennia_xp.summary import notify_xp_summary
 
-    assert metadata.version("evennia-xp") == "0.7.0"
+    assert metadata.version("evennia-xp") == HEAD_VERSION
     account = AccountDB.objects.get(pk=state["owner"])
     character, alt, empty, npc = [ObjectDB.objects.get(pk=pk) for pk in state["ids"]]
     session = connected(account, character)

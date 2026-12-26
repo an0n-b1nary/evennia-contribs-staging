@@ -10,8 +10,8 @@ a Bootstrap-compatible web log browser, and a DRF REST API.
 ## Requirements
 
 - `evennia>=6.0`
-- `evennia-links>=0.5` (provides `AbstractArchived`, `AbstractVersion`,
-  `EditingMixin`)
+- `evennia-links>=0.8.22` (provides `AbstractArchived`, `AbstractVersion`,
+  `EditingMixin` and the web page links)
 
 Optional:
 - `evennia-accessibility>=0.1` + `djangorestframework>=3.14` for web/API (`[web]` extra)

@@ -72,7 +72,7 @@ class StandaloneCommandTests(EvenniaCommandTest):
             for requirement in importlib.metadata.requires("evennia-xp")
             if requirement.startswith("evennia-links")
         ]
-        self.assertEqual(links, ["evennia-links>=0.8.13"])
+        self.assertEqual(links, ["evennia-links>=0.8.22"])
 
     def test_xp_command_loads_and_runs(self):
         # Imported here so that a missing dependency fails this test alone.

@@ -732,7 +732,41 @@ class TestCmdXpOtherCharacter(EvenniaCommandTest):
                 self.assertNotIn("40.00", output)
                 self.assertNotRegex(output.lower(), r"\byou")
         self.assertIn("Showing 2 most recent entries for Char2.", self.run_xp("/log Char2"))
-        self.assertIn("Showing the most recent entry for Char2.", self.run_xp("/log Char2=1"))
+        self.assertIn("Showing 1 of 2.", self.run_xp("/log Char2=1"))
+
+    def test_log_says_when_it_leaves_entries_out(self):
+        self.award(self.char1, 41)
+        self.award(self.char1, 42)
+        for _ in range(3):
+            self.award(self.char2, 7)
+        website = " The full history is on the website."
+        for args in ("/log 2", "/log Char2=2"):
+            for screenreader in (False, True):
+                for urlconf, ending in ((__name__, website), ("evennia.web.urls", "")):
+                    with (
+                        self.subTest(args=args, screenreader=screenreader, urlconf=urlconf),
+                        patch("evennia_xp.commands.uses_screenreader", return_value=screenreader),
+                        override_settings(ROOT_URLCONF=urlconf),
+                    ):
+                        output = self.run_xp(args)
+                        self.assertTrue(output.endswith(f"Showing 2 of 3.{ending}"), output)
+                        self.assertNotIn("most recent", output)
+
+    def test_log_that_shows_everything_mentions_no_total(self):
+        self.award(self.char1, 41)
+        for args in ("/log", "/log 2", "/log 100"):
+            for screenreader in (False, True):
+                with (
+                    self.subTest(args=args, screenreader=screenreader),
+                    patch("evennia_xp.commands.uses_screenreader", return_value=screenreader),
+                    override_settings(ROOT_URLCONF=__name__),
+                ):
+                    output = self.run_xp(args)
+                    self.assertNotIn(" of 2", output)
+                    self.assertNotIn("website", output)
+                    self.assertEqual(
+                        "Showing your 2 most recent entries." in output, not screenreader
+                    )
 
     def test_naming_yourself_is_your_own_view(self):
         for name in ("me", self.char1.key, f"#{self.char1.pk}"):
@@ -1581,8 +1615,15 @@ class TestXPCharacterView(_WebFixture, EvenniaTest):
         self.award(self.char2, 90, reason="The first award")
         for number in range(50):
             spend_xp(self.char2.pk, 1, ref_key=f"page-{number}")
-        self.assertNotIn("The first award", self.html(self.char2.pk))
-        self.assertIn("The first award", self.html(self.char2.pk, query="?page=2"))
+        html = self.html(self.char2.pk, query="?ref=a+%26+b")
+        self.assertNotIn("The first award", html)
+        self.assertIn('href="?ref=a+%26+b&page=2"', html)
+        self.assertIn("Page 1 of 2 · 51 entries", html)
+        for query in ("?page=2", "?page=99"):
+            with self.subTest(query=query):
+                html = self.html(self.char2.pk, query=query)
+                self.assertIn("The first award", html)
+                self.assertIn("Page 2 of 2 · 51 entries", html)
 
     @override_settings(LOGIN_URL="/sign-in/")
     def test_anonymous_visitors_go_to_the_hosts_login_page(self):
@@ -1706,7 +1747,13 @@ class TestXPCharacterSearch(_WebFixture, EvenniaTest):
             self.award(self.char1, 1)
         with patch("evennia_xp.views.get_character_id", return_value=self.char1.pk):
             html = self.html("Char & 2")
-        self.assertIn("?character=Char+%26+2&page=2", html)
+            self.assertIn('href="?character=Char+%26+2&page=2"', html)
+            self.assertIn("Page 1 of 2 · 51 entries", html)
+            for page in ("2", "99"):
+                with self.subTest(page=page):
+                    html = self.html("Char & 2", page=page)
+                    self.assertIn("Page 2 of 2 · 51 entries", html)
+                    self.assertIn('value="Char &amp; 2"', html)
 
 
 def _award_for_summary(char, amount, source_type, ref_id, week="2026-W18"):

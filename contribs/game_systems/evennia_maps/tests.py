@@ -2654,8 +2654,8 @@ class TestWebPagesRender(MapsWebTestCase):
         self.plane = _make_plane("Rendered")
         placement.place_tile(self.room1, self.plane, 0, 0)
 
-    def _render(self, view, *, user=None, **kwargs):
-        request = _attach(self.factory.get("/map/"), user or AnonymousUser())
+    def _render(self, view, *, user=None, path_="/map/", **kwargs):
+        request = _attach(self.factory.get(path_), user or AnonymousUser())
         response = view.as_view()(request, **kwargs)
         response.render()
         html = response.content.decode()
@@ -2664,6 +2664,35 @@ class TestWebPagesRender(MapsWebTestCase):
 
     def test_plane_list_renders(self):
         self.assertIn("Rendered", self._render(PlaneListView))
+
+    def test_plane_list_pages_at_the_shared_size_and_keeps_the_query(self):
+        for number in range(20):
+            _make_plane(f"Deep {number:02}")
+
+        def page(query):
+            return self._render(PlaneListView, user=self.account, path_=f"/map/{query}")
+
+        html = page("?ref=a+%26+b")
+        self.assertIn("Deep 19", html)
+        self.assertNotIn("Rendered", html)
+        self.assertIn('href="?ref=a+%26+b&page=2"', html)
+        self.assertIn("Page 1 of 2 · 21 planes", html)
+        for query in ("?page=2", "?page=99"):
+            with self.subTest(query=query):
+                html = page(query)
+                self.assertIn("Rendered", html)
+                self.assertNotIn("Deep 19", html)
+                self.assertIn("Page 2 of 2 · 21 planes", html)
+
+    def test_plane_list_count_leaves_out_hidden_planes(self):
+        for number in range(21):
+            _make_plane(f"Deep {number:02}")
+        hidden = _make_plane("Cellar")
+        hidden.visibility_room = _make_room("Locked cellar")
+        hidden.visibility_room.db.allow_teleport = "secret"
+        hidden.save()
+        self.assertIn("22 planes", self._render(PlaneListView))
+        self.assertIn("23 planes", self._render(PlaneListView, user=self.account))
 
     def test_plane_map_renders_the_grid_and_legend(self):
         html = self._render(PlaneMapView, pk=self.plane.pk)

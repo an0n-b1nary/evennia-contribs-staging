@@ -2373,6 +2373,88 @@ class TestPhaseOneWebUi(SeededSandboxMixin, EvenniaTest):
                 html = self._render(view_class, reverse(route_name), user=self.account)
                 self.assertIn(expected_text, html)
 
+    def test_native_lists_page_and_keep_the_query(self):
+        from django.urls import reverse
+        from evennia.utils.create import create_channel, create_object
+        from web.website.views.native import (
+            SandboxChannelListView,
+            SandboxCharacterListView,
+            SandboxCharacterManageView,
+            SandboxHelpListView,
+        )
+
+        for number in range(3):
+            create_channel(f"Paged {number}", locks="listen:all()")
+            char = create_object(Character, key=f"Paged {number}")
+            self.account.characters.add(char)
+        topics = {f"rule {n}": self.HelpTopic(f"rule {n}", "General", "a & b") for n in range(3)}
+        for route, view, noun in (
+            ("channels", SandboxChannelListView, "channels"),
+            ("characters", SandboxCharacterListView, "characters"),
+            ("character-manage", SandboxCharacterManageView, "characters"),
+            ("help", SandboxHelpListView, "topics"),
+        ):
+            with (
+                self.subTest(route=route),
+                mock.patch.object(view, "paginate_by", 2),
+                mock.patch(
+                    "evennia.web.website.views.help.collect_topics",
+                    return_value=(topics, {}, {}),
+                ),
+            ):
+                html = self._render(view, f"{reverse(route)}?q=a+%26+b", user=self.account)
+                self.assertIn('href="?q=a+%26+b&page=2"', html)
+                self.assertRegex(html, rf"Page 1 of \d+ · \d+ {noun}")
+                html = self._render(view, f"{reverse(route)}?q=a+%26+b&page=99", user=self.account)
+                self.assertRegex(html, rf"Page (\d+) of \1 · \d+ {noun}")
+                if route == "help":
+                    self.assertIn("Page 2 of 2 · 3 topics", html)
+                    self.assertIn("rule 2", html)
+
+    def test_help_categories_filter_and_reach_every_page(self):
+        from django.urls import reverse
+        from web.website.views.native import SandboxHelpDetailView, SandboxHelpListView
+
+        help_url = reverse("help")
+        topics = {f"rule {n:02}": self.HelpTopic(f"rule {n:02}", "General") for n in range(25)}
+        topics |= {f"myth {n:02}": self.HelpTopic(f"myth {n:02}", "Lore & Myth") for n in range(25)}
+        topics["build-rule"] = self.HelpTopic("build-rule", "Building")
+        with mock.patch(
+            "evennia.web.website.views.help.collect_topics", return_value=(topics, {}, {})
+        ):
+            html = self._render(SandboxHelpListView, help_url)
+            self.assertIn("Page 1 of 3 · 50 topics", html)
+            self.assertNotIn("myth 00", html)
+            # Listed although its topics are on a later page.
+            self.assertIn('href="?category=Lore%20%26%20Myth"', html)
+            self.assertNotIn("Building", html)
+
+            html = self._render(SandboxHelpListView, f"{help_url}?category=lore+%26+myth")
+            self.assertIn("Page 1 of 2 · 25 topics", html)
+            self.assertIn("myth 00", html)
+            self.assertNotIn("rule 00", html)
+            self.assertIn('href="?category=lore+%26+myth&page=2"', html)
+            self.assertIn('href="?category=General"', html)
+
+            html = self._render(SandboxHelpListView, f"{help_url}?q=rule")
+            self.assertIn('href="?q=rule&amp;category=General"', html)
+            self.assertNotIn("Myth", html)
+
+            # A hidden category reads the same as one that doesn't exist.
+            for category in ("Building", "Nonesuch"):
+                html = self._render(SandboxHelpListView, f"{help_url}?category={category}")
+                self.assertIn("No help topics match this category.", html)
+                self.assertNotIn("build-rule", html)
+                self.assertNotIn(category, html)
+
+            html = self._render(
+                SandboxHelpDetailView,
+                "/help/lore-myth/myth-00/",
+                category="Lore & Myth",
+                topic="myth 00",
+            )
+            self.assertIn(f'href="{help_url}?category=Lore%20%26%20Myth"', html)
+
     def test_help_search_aliases_comms_and_hides_restricted_categories(self):
         from django.http import Http404
         from django.urls import reverse
@@ -2445,6 +2527,34 @@ class TestPhaseOneWebUi(SeededSandboxMixin, EvenniaTest):
                 topic="dig",
             )
         self.assertIn("/admin/help/topic/", html)
+
+    def test_command_help_keeps_its_lines_without_the_source_indent(self):
+        from evennia.commands.command import Command
+        from web.website.views.native import SandboxHelpDetailView
+
+        class CmdPaged(Command):
+            """
+            Turn a page.
+
+            Usage:
+              paged <page>
+            """
+
+            key = "paged"
+
+        with mock.patch(
+            "evennia.web.website.views.help.collect_topics",
+            return_value=({"paged": CmdPaged()}, {}, {}),
+        ):
+            html = self._render(
+                SandboxHelpDetailView, "/help/general/paged/", category="general", topic="paged"
+            )
+        # Bootstrap's text-wrap class would join the lines.
+        self.assertIn(
+            '<pre class="mt-3 sandbox-help-text">Turn a page.\n\n'
+            "Usage:\n  paged &lt;page&gt;</pre>",
+            html,
+        )
 
     def test_django_staff_flag_does_not_replace_builder_lock(self):
         from django.urls import reverse

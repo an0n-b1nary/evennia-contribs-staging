@@ -59,6 +59,7 @@ from evennia_calendar.models import (
 )
 from evennia_calendar.permissions import get_character_id, is_staff_user
 from evennia_links.characters import web_character
+from evennia_links.web_paging import SITE_PAGE_SIZE, PagedListMixin
 
 
 class CalendarMonthView(TemplateView):
@@ -151,13 +152,14 @@ class CalendarMonthView(TemplateView):
         return context
 
 
-class CalendarListView(ListView):
+class CalendarListView(PagedListMixin, ListView):
     """Chronological list of upcoming (and optionally past) events."""
 
     model = CalendarEvent
     template_name = "evennia_calendar/calendar_list.html"
     context_object_name = "events"
-    paginate_by = 25
+    paginate_by = SITE_PAGE_SIZE
+    page_noun = "events"
 
     def get_queryset(self):
         qs = CalendarEvent.objects.filter(is_cancelled=False).prefetch_related("tags", "cluster")

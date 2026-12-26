@@ -44,8 +44,9 @@ pip install evennia-xp              # core only
 pip install "evennia-xp[web]"       # + web/API surface
 ```
 
-Install `evennia-links>=0.8.13` first, then `evennia-xp`. XP doesn't need
-`evennia_links` in `INSTALLED_APPS`.
+Install `evennia-links>=0.8.22` first, then `evennia-xp`. The XP web pages take
+their page links from `evennia_links`, so add it to `INSTALLED_APPS` to use them.
+The rest of XP doesn't need it there.
 
 ### 2. Add to `INSTALLED_APPS`
 
@@ -54,6 +55,7 @@ INSTALLED_APPS += [
     "evennia_xp",
     # If using [web]:
     # "evennia_accessibility",
+    # "evennia_links",
 ]
 ```
 

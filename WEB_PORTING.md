@@ -72,7 +72,9 @@ checks. The markup checks currently select contrib paths and namespaces;
 explicitly retarget them for host templates instead of copying the selector
 unchanged. Use the host's CSS prefix and existing theme. Preserve labelled
 metadata, attribution wording, status text, separate staff controls, helpful
-empty states, table overflow regions, and mobile cell labels.
+empty states, table overflow regions, and mobile cell labels. List pages take
+their page links from `evennia_links/_pagination.html` through
+`evennia_links.web_paging`; keep the check that rejects hand-written ones.
 
 Run the sweep in hooks and CI with `--require-django`. Add focused regressions
 for rejected markup. Compile-only tests do not resolve includes or reverse URLs:

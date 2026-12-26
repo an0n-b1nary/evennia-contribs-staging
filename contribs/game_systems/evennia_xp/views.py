@@ -12,13 +12,13 @@ XPCharacterView — any one character, by id. Staff only (403 otherwise), using
 """
 
 from decimal import Decimal
-from urllib.parse import urlencode
 
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import PermissionDenied
 from django.http import Http404
 from django.views.generic import ListView
 
+from evennia_links.web_paging import PagedListMixin
 from evennia_xp.history import (
     earned_by_source,
     find_subject,
@@ -35,7 +35,7 @@ except ImportError:
     _accessibility_sr = None
 
 
-class _XPPage(LoginRequiredMixin, ListView):
+class _XPPage(LoginRequiredMixin, PagedListMixin, ListView):
     """One character's balance, lifetime breakdown and paginated history.
 
     Subclasses say whose with ``_character_id`` (None for nobody) and
@@ -45,6 +45,7 @@ class _XPPage(LoginRequiredMixin, ListView):
     template_name = "evennia_xp/xp_summary.html"
     context_object_name = "logs"
     paginate_by = 50
+    page_noun = "entries"
 
     def get_queryset(self):
         character_id = self._character_id()
@@ -126,7 +127,6 @@ class XPSummaryView(_XPPage):
             context["search_query"] = query
             if query:
                 context["search_results"], context["search_more"] = search_characters(query)
-                context["extra_params"] = urlencode({"character": query})
         return context
 
 
