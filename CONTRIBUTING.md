@@ -350,7 +350,7 @@ based on the changed files.
   cause, when the gate fails.
 
 Each partner profile (in the `*-partners`, `notices-sources`, `rp-sandbox`,
-`sandbox` and `crafting-independent` jobs) runs through
+`sandbox`, `crafting-independent` and `accessibility-independent` jobs) runs through
 `scripts/ci_profile.py`, which installs one combination of partners in a fresh
 venv and game of its own and runs the profile's runner there. A family whose
 profiles test for a minute or two runs them as steps of one job, each in its
