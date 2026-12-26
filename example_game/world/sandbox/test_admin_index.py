@@ -220,14 +220,17 @@ class AdminPageTests(AdminIndexTestCase):
         boards = [label for label in registered_labels() if label.startswith("evennia_boards.")]
         self.assertCountEqual(urls, map(admin_url, boards))
 
-    def test_history_is_closed_on_the_index_and_open_in_the_sidebar(self):
+    def test_history_is_collapsible_only_on_the_index(self):
         section = '<details class="app-history-and-audit module"'
         index = self.page()
         self.assertIn(f"{section}>", index)
         self.assertIn(f"<summary>{HISTORY}</summary>", index)
         changelist = self.page("/admin/evennia_boards/postversion/")
-        self.assertIn(f"{section} open>", changelist)
-        history = changelist.partition(section)[2].partition("</details>")[0]
+        self.assertNotIn(section, changelist)
+        sidebar_section = '<div class="app-history-and-audit module">'
+        self.assertIn(sidebar_section, changelist)
+        history = changelist.partition(sidebar_section)[2].partition("</div>")[0]
+        self.assertIn(f"<caption>{HISTORY}</caption>", history)
         self.assertIn('class="model-postversion current-model"', history)
         self.assertEqual(changelist.count("current-model"), 1)
         self.assertNotIn("current-app", changelist)

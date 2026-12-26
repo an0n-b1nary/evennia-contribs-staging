@@ -2,20 +2,20 @@
 {% comment %}
 Django's admin/app_list.html, for groups as well as apps. A group has no page, so its
 app_url is empty and its heading is not a link. The index passes show_changelinks=True
-and the sidebar False: a collapsed group starts closed on the index and open in the
-sidebar, where the filter box cannot reveal rows inside a closed one.
+and the sidebar False: a collapsed group uses details only on the index. In the
+sidebar it stays expanded so the filter box can reveal all matching rows.
 {% endcomment %}
 
 {% if app_list %}
   {% for app in app_list %}
-    {% if app.collapsed %}
-    <details class="app-{{ app.app_label }} module"{% if not show_changelinks %} open{% endif %}>
+    {% if app.collapsed and show_changelinks %}
+    <details class="app-{{ app.app_label }} module">
       <summary>{{ app.name }}</summary>
     {% else %}
     <div class="app-{{ app.app_label }} module{% if app.app_url and app.app_url in request.path|urlencode %} current-app{% endif %}">
     {% endif %}
       <table>
-        <caption{% if app.collapsed or app.app_url %} class="visually-hidden"{% endif %}>{{ app.name }}</caption>
+        <caption{% if app.app_url or app.collapsed and show_changelinks %} class="visually-hidden"{% endif %}>{{ app.name }}</caption>
         <thead class="visually-hidden">
           <tr>
             <th scope="col">{% translate 'Model name' %}</th>
@@ -51,7 +51,7 @@ sidebar, where the filter box cannot reveal rows inside a closed one.
           </tr>
         {% endfor %}
       </table>
-    {% if app.collapsed %}</details>{% else %}</div>{% endif %}
+    {% if app.collapsed and show_changelinks %}</details>{% else %}</div>{% endif %}
   {% endfor %}
 {% else %}
   <p>{% translate 'You don’t have permission to view or edit anything.' %}</p>

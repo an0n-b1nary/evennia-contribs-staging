@@ -91,7 +91,8 @@ capitalization, and rows appear in table order. Put a model in:
 - `ADMIN_GROUPS`, under the task staff open it for;
 - `ADMIN_HISTORY`, for rows that record what already happened and that staff do
   not work on. These are shown after the task groups, in a section that starts
-  closed on the index and open in the sidebar;
+  closed on the index and stays expanded in the sidebar so filtering can find
+  its models;
 - `ADMIN_OTHER`, to leave it under "Other" on purpose.
 
 An entry whose contrib is not installed is skipped, and a group with nothing to
