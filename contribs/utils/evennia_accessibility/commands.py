@@ -17,6 +17,8 @@ the value; the commands report that plainly instead of raising. The read mode
 commands also need ``typeclasses.ReadModeCharacterMixin`` on the character.
 """
 
+from types import SimpleNamespace
+
 from django.apps import apps
 from django.urls import NoReverseMatch, reverse
 from evennia.commands.default.muxcommand import MuxCommand
@@ -311,10 +313,9 @@ class CmdReadMode(ReadModeCommand):
         if not name:
             self.msg("Usage: +readmode/follow <character>")
             return
-        found = character.search(name, global_search=True, quiet=True)
-        # Not search(typeclass=...), which misses subclasses.
-        characters = list({o.pk: o for o in found if isinstance(o, DefaultCharacter)}.values())
-        target = self._one(characters, name, f"No character called '{name}' was found.")
+        target = self._one(
+            self._search(character, name), name, f"No character called '{name}' was found."
+        )
         if not target:
             return
         if target == character:
@@ -335,14 +336,22 @@ class CmdReadMode(ReadModeCommand):
             return
         follows = self._follows(account, character)
         targets = [follow.target for follow in follows.select_related("target")]
+        # Whatever found them for /follow undoes it; part of a name does too.
         target = self._one(
-            [one for one in targets if name.lower() in one.key.lower()],
+            [one for one in self._search(character, name) if one in targets]
+            or [one for one in targets if name.lower() in one.key.lower()],
             name,
             f"You aren't following anyone called '{name}'.",
         )
         if target:
             follows.filter(target_id=target.pk).delete()
             self.msg(f"{target.key}'s lines wait like the rest.")
+
+    def _search(self, character, name):
+        """Every character *character* finds by this name, alias or other search text."""
+        found = character.search(name, global_search=True, quiet=True)
+        # Not search(typeclass=...), which misses subclasses.
+        return list({o.pk: o for o in found if isinstance(o, DefaultCharacter)}.values())
 
     def _one(self, objects, name, missing):
         """The one match, or None after saying what went wrong.
@@ -411,12 +420,17 @@ class CmdCatchup(ReadModeCommand):
 
 
 def scene_links(character, refs):
-    """A line for each scene log *character* may open, in the order of *refs*."""
+    """A line for each scene log *character*'s player may open, in the order of *refs*.
+
+    The link opens on the website, so its staff policy and choice of character decide.
+    """
     if not refs or not apps.is_installed("evennia_scenes"):
         return []
-    from evennia_scenes.permissions import is_scene_staff, visible_scenes
+    from evennia_scenes.permissions import get_character_id, is_staff_user, visible_scenes
 
-    scenes = visible_scenes(character.pk, staff=is_scene_staff(character)).in_bulk(refs)
+    account = character.account
+    staff = is_staff_user(SimpleNamespace(user=account))
+    scenes = visible_scenes(get_character_id(account), staff=staff).in_bulk(refs)
     plain = uses_screenreader(character)
     links = []
     for ref in refs:

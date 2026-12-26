@@ -86,7 +86,11 @@ from `evennia_accessibility.commands` beside `CmdScreenreader`.
   `crafting_event`, `move`, `traverse` or `teleport`, or if its sender marks it
   with a kind in `typeclasses.QUEUED_KINDS`. Use
   `evennia_links.room_lines.marked` to say whose action a line is and whom it
-  concerns; those players get it live.
+  concerns; those players get it live. A follow matches only whose action it is, so
+  name everyone who acted, such as both sides of a contest.
+- **Scene links.** With evennia-scenes installed, `+catchup` links a scene's log if the
+  website would open it for the player, by `EVENNIA_WEB_STAFF_LOCK` or
+  `EVENNIA_WEB_STAFF_PREDICATE` and the character the website uses for them.
 - **Storage.** Unread lines and follows are rows that belong to one account
   playing one character, so the next player of a character or NPC never sees
   them. They aren't in Django admin. A line is deleted when it's read or dropped

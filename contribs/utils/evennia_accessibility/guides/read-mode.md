@@ -25,7 +25,7 @@ Lines with your name or one of your aliases also arrive at once. If your name is
 
 ## Following someone
 
-`+readmode/follow <character>` makes everything that character does arrive at once, which is handy for the person you're playing opposite. `+readmode/unfollow <character>` undoes it. They aren't told, and nobody else can see whom you follow.
+`+readmode/follow <character>` makes everything that character does arrive at once, which is handy for the person you're playing opposite. That includes the result when they answer an attack or a contest. Something merely aimed at them, such as the attack itself, still waits. `+readmode/unfollow <character>` undoes it. They aren't told, and nobody else can see whom you follow.
 
 ## Leaving and coming back
 

@@ -192,6 +192,33 @@ class TestReadingRoomLines(ReadModeMixin, EvenniaTest):
                 self.assertIn("Someone waves.", text)
                 self.assertEqual(f"/scenes/{scene.pk}/" in text, linked)
 
+    @partners("evennia_scenes")
+    def test_catchup_links_follow_the_websites_staff_policy(self):
+        from evennia_scenes.models import Scene
+
+        self.account.permissions.clear()
+        self.account.is_superuser = False
+        self.account.save()
+        self.char1.permissions.clear()
+        scene = Scene.objects.create(
+            title="Rooftop", room=self.room1, creator=self.char2, privacy="private"
+        )
+        self.room1.active_scene_id = scene.pk
+        self.client.force_login(self.account)
+        for in_game, web in (("all", "false"), ("false", "all")):
+            with (
+                self.subTest(in_game=in_game, web=web),
+                override_settings(
+                    SCENES_STAFF_LOCK=f"cmd:{in_game}()", EVENNIA_WEB_STAFF_LOCK=f"cmd:{web}()"
+                ),
+            ):
+                self.room1.msg_contents(("Someone waves.", {"type": "pose"}), from_obj=self.char2)
+                self.run_as(self.session, "+catchup")
+                linked = f"/scenes/{scene.pk}/" in self.sent()
+                self.assertEqual(linked, web == "all")
+                opened = self.client.get(f"/scenes/{scene.pk}/").status_code == 200
+                self.assertEqual(linked, opened)
+
 
 @partners("evennia_npcs")
 @override_settings(NPCS_ALLOW_FULL_PUPPET=True)
@@ -255,7 +282,7 @@ class TestReadingNPCs(ReadModeMixin, EvenniaTest):
 @partners("evennia_rp_contest", "evennia_rp_chargen")
 class TestReadingContests(ReadModeMixin, EvenniaTest):
     def test_an_opposed_result_waits_only_for_bystanders(self):
-        from evennia_accessibility.models import QueuedLine
+        from evennia_accessibility.models import QueuedLine, ReadingFollow
         from evennia_rp_chargen import services as chargen
         from evennia_rp_contest.models import OpposedInvitation
         from evennia_rp_rules.ruleset import get_ruleset
@@ -267,8 +294,13 @@ class TestReadingContests(ReadModeMixin, EvenniaTest):
         third = create_account("Watcher", None, "testpassword123")
         watcher = create_object(Character, key="Watcher", location=self.room1)
         bystander = self.connect(third, watcher)
-        for account in (self.account2, third):
+        fan = create_account("Fan", None, "testpassword123")
+        follower = create_object(Character, key="Fan", location=self.room1)
+        self.connect(fan, follower)
+        for account in (self.account2, third, fan):
             self.read(account)
+        # Only the one who answers, not the one who asked.
+        ReadingFollow.objects.create(account=fan, character=follower, target=self.char2)
         self.sent()
         with self.captureOnCommitCallbacks(execute=True):
             self.run_as(self.session, f"+contest {self.char2.key}=presence")
@@ -279,7 +311,7 @@ class TestReadingContests(ReadModeMixin, EvenniaTest):
         self.assertEqual(invitation.status, OpposedInvitation.Status.RESOLVED)
         self.assertEqual(self.payloads(bystander), [])
         [line] = [line.text for line in QueuedLine.objects.all()]
-        self.assertEqual(watcher.unread_count(), 1)
+        self.assertEqual((watcher.unread_count(), follower.unread_count()), (1, 0))
         self.assertIn(line, str(self.payloads(self.peer)))
         self.assertIn(line, str(self.payloads()))
 
@@ -337,6 +369,27 @@ class TestReadingCombat(RPSeedMixin, ReadModeMixin, EvenniaTest):
         self.assertEqual(self.waiting()[:2], [0, 0])
         self.assertGreater(self.waiting()[2], declared)
         self.assertEqual(services.render(self.first).count(MARKER), 2)
+
+    def test_following_a_defender_makes_their_reaction_and_its_result_live(self):
+        from evennia_accessibility.models import ReadingFollow
+        from evennia_rp_combat import services
+
+        with self.captureOnCommitCallbacks(execute=True):
+            services.setup(self.first)
+            services.join(self.first, "one")
+            services.join(self.second, "two")
+        ReadingFollow.objects.create(account=self.account, character=self.char1, target=self.second)
+        self.char1.read_queued()
+        with self.captureOnCommitCallbacks(execute=True):
+            exchange = services.declare(self.first, [self.second])
+        # Being attacked isn't something the defender does.
+        declared = self.char1.unread_count()
+        self.assertGreater(declared, 0)
+        self.sent()
+        with self.captureOnCommitCallbacks(execute=True):
+            services.react(self.second, f"{exchange}:1", "resist")
+        self.assertEqual(self.char1.unread_count(), declared)
+        self.assertIn(f"{exchange} resolved", self.sent())
 
     @partners("evennia_rp_party")
     def test_a_passed_boss_check_is_live_for_the_party_it_tested(self):

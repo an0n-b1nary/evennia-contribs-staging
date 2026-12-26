@@ -526,6 +526,18 @@ class TestCmdReadMode(ReadModeTestCase):
         self.assertFalse(ReadingFollow.objects.exists())
         self.call(CmdReadMode(), "/unfollow Bob", "You aren't following anyone called 'Bob'.")
 
+    def test_unfollow_takes_the_alias_follow_took(self):
+        self.char2.aliases.add("Red")
+        # Part of another followed name is a weaker match than the alias.
+        fred = create_object(Reader, key="Fred", location=self.room1)
+        ReadingFollow.objects.create(account=self.account, character=self.char1, target=fred)
+        self.call(CmdReadMode(), "/follow red", "Bob's lines arrive at once.")
+        self.call(CmdReadMode(), "/unfollow red", "Bob's lines wait like the rest.")
+        self.assertEqual(ReadingFollow.objects.get().target, fred)
+        # Someone found but not followed doesn't hide a followed name.
+        self.call(CmdReadMode(), "/unfollow red", "Fred's lines wait like the rest.")
+        self.assertFalse(ReadingFollow.objects.exists())
+
     def test_follow_refusals(self):
         self.call(CmdReadMode(), "/follow", "Usage: +readmode/follow")
         self.call(CmdReadMode(), "/unfollow", "Usage: +readmode/unfollow")
