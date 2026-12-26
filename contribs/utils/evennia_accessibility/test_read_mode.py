@@ -5,7 +5,7 @@
 import ast
 import json
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 import evennia
 from django.test import override_settings
@@ -184,6 +184,18 @@ class TestWhatWaits(ReadModeTestCase):
                     self.room_line("A blow lands.", "rp_combat")
                 self.assertLive("A blow lands.")
 
+    def test_lines_from_the_readers_account_are_live(self):
+        self.room_line("A line.", from_obj=self.account)
+        self.assertLive("A line.")
+
+    def test_any_error_is_live(self):
+        self.char1.msg(("Bob waves.", {"type": ["pose"]}), from_obj=self.char2)
+        self.assertLive("Bob waves.")
+        broken = PropertyMock(side_effect=RuntimeError)
+        with patch.object(type(self.account), "options", broken), patch(LOGGER):
+            self.room_line("Bob waves.", from_obj=self.char2)
+        self.assertLive("Bob waves.")
+
     def test_options_that_json_would_change_are_live(self):
         for extra in ({1: "one"}, {"obj": self.char2}, {"pair": (1, 2)}):
             with self.subTest(extra=extra):
@@ -257,6 +269,15 @@ class TestNamesAndFollows(ReadModeTestCase):
         for text in ("Annabel nods.", "Bananas.", "Sparrows land.", "Bob nods."):
             with self.subTest(text=text):
                 self.assertFalse(self.names(text))
+
+    def test_names_in_link_labels(self):
+        for text in (
+            "See |luhttp://x.test/a|ltthe |wAna|n page|le.",
+            "|lclook ana|ltAna|le waits.",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(self.names(text))
+        self.assertFalse(self.names("See |luhttp://x.test/ana|ltthis|le."))
 
     def test_names_with_pattern_characters(self):
         self.char1.key = "J.R. (the 3rd)"
@@ -543,6 +564,11 @@ class TestCmdReadMode(ReadModeTestCase):
         plain.account = self.account
         self.call(CmdNext(), "", "next isn't available for this character.", caller=plain)
         self.call(CmdReadMode(), "", "Reading at your own pace: on.", caller=plain)
+        self.account.options.set("read_mode", "False")
+        answer = self.call(CmdReadMode(), "/on", caller=plain)
+        self.assertIn("this character can't hold lines", answer)
+        self.assertNotIn("wait for", answer)
+        self.assertTrue(self.account.options.get("read_mode"))
 
     def test_unregistered_options(self):
         for key in ("read_mode", "read_names_live"):
@@ -565,6 +591,10 @@ class TestMarker(ReadModeTestCase):
         self.assertEqual(self.listing(MarkedRoom), f"|wCharacters:|n Ana {READING_MARKER}")
         self.assertEqual(self.listing(MarkedAbove), f"* Ana {READING_MARKER}")
         self.assertEqual(self.listing(ListingAbove), f"* Ana {READING_MARKER}")
+
+    def test_the_stock_heading_is_translated(self):
+        with patch("evennia_accessibility.typeclasses._", side_effect=str.upper):
+            self.assertIn("|wCHARACTERS:|n", self.listing(MarkedRoom))
 
     def test_gone_when_off(self):
         self.account.options.set("read_mode", "False")

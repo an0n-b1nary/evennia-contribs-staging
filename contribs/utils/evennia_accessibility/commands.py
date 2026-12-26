@@ -250,7 +250,14 @@ class CmdReadMode(ReadModeCommand):
         self.msg("\n".join(lines))
 
     def do_on(self, account):
-        if self._store(account, "read_mode", "True"):
+        if not self._store(account, "read_mode", "True"):
+            return
+        if isinstance(self.caller, ObjectDB) and not hasattr(self.caller, "read_queued"):
+            self.msg(
+                "You're reading at your own pace, but this character can't hold lines, "
+                "so they still arrive as they happen."
+            )
+        else:
             self.msg(
                 "You're reading at your own pace. Room lines wait for |w+next|n or "
                 "|w+catchup|n; anything aimed at you still arrives at once."

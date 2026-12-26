@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from django.conf import settings
 from django.db import transaction
 from django.db.models import F
+from django.utils.translation import gettext as _
 from evennia.objects.models import ObjectDB
 from evennia.objects.objects import DefaultObject
 from evennia.utils import logger
@@ -42,6 +43,8 @@ READING_MARKER = "(reading at own pace)"
 QUEUED_KINDS = frozenset(
     {"pose", "say", "combat", "contest", "crafting_event", "move", "traverse", "teleport"}
 )
+
+WEB_LINK = re.compile(r"\|lu.*?\|lt(.*?)\|le", re.DOTALL)
 
 
 @dataclass
@@ -91,23 +94,26 @@ class ReadModeCharacterMixin:
 
     def _hold(self, text, from_obj, session, options, kwargs):
         """Queue the line if it should wait. Returns True when it is held."""
-        account = self._reading_account()
-        if account is None or options or kwargs:
-            return False
-        if not (isinstance(text, tuple) and len(text) == 2 and isinstance(text[1], dict)):
-            return False
-        body, opts = text
-        if not isinstance(body, str) or not body:
-            return False
-        marks = room_lines.current()
-        if session and marks.event is None:
-            return False  # A reply to one session.
-        if (marks.kind or opts.get("type")) not in QUEUED_KINDS:
-            return False
-        seen = self.ndb.reading_event
-        if marks.event is not None and seen and seen[0] is marks.event:
-            return seen[1]  # Another session's copy of the same line.
+        held = False
+        event = None
         try:
+            account = self._reading_account()
+            if account is None or options or kwargs:
+                return False
+            if not (isinstance(text, tuple) and len(text) == 2 and isinstance(text[1], dict)):
+                return False
+            body, opts = text
+            if not isinstance(body, str) or not body:
+                return False
+            marks = room_lines.current()
+            if session and marks.event is None:
+                return False  # A reply to one session.
+            if (marks.kind or opts.get("type")) not in QUEUED_KINDS:
+                return False
+            event = marks.event
+            seen = self.ndb.reading_event
+            if event is not None and seen and seen[0] is event:
+                return seen[1]  # Another session's copy of the same line.
             with transaction.atomic():
                 held = not self._is_live(account, body, opts, from_obj, marks)
                 if held:
@@ -116,8 +122,8 @@ class ReadModeCharacterMixin:
             # The exception may quote private room text.
             logger.log_err(f"evennia_accessibility: line not queued ({type(exc).__name__}).")
             held = False
-        if marks.event is not None:
-            self.ndb.reading_event = (marks.event, held)
+        if event is not None:
+            self.ndb.reading_event = (event, held)
         return held
 
     def _is_live(self, account, body, opts, from_obj, marks):
@@ -150,7 +156,8 @@ class ReadModeCharacterMixin:
 
     def _names_me(self, body):
         """True if the text has the character's key or an alias as whole words."""
-        plain = strip_ansi(body)
+        # strip_ansi keeps a web link's address and drops the label players see.
+        plain = strip_ansi(WEB_LINK.sub(r"\1", body))
         names = [name.strip() for name in (self.key, *self.aliases.all()) if name]
         # Not \b, which fails on a name that ends in punctuation.
         return any(
@@ -164,7 +171,9 @@ class ReadModeCharacterMixin:
         from .models import QueuedLine, ReadingQueue
 
         room = self.location
-        queue, _ = ReadingQueue.objects.get_or_create(account_id=account.pk, character_id=self.pk)
+        queue, _created = ReadingQueue.objects.get_or_create(
+            account_id=account.pk, character_id=self.pk
+        )
         queue.lines.create(
             room_ref=room.pk if room else None,
             room_name=strip_ansi(room.get_display_name(self))[:255] if room else "",
@@ -276,4 +285,6 @@ class ReadModeRoomMixin:
             marker = getattr(char, "reading_marker", "")
             name = char.get_display_name(looker, **kwargs)
             names.append(f"{name} {marker}" if marker else name)
-        return f"|wCharacters:|n {iter_to_str(names, endsep=', and')}" if names else ""
+        if not names:
+            return ""
+        return f"|w{_('Characters')}:|n {iter_to_str(names, endsep=_(', and'))}"

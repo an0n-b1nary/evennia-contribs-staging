@@ -96,7 +96,8 @@ from `evennia_accessibility.commands` beside `CmdScreenreader`.
   when the line is read, with `from_obj=None`, so a host that filters by sender
   there should do it in `msg()` above the mixin instead.
 - **Failures.** If a line can't be queued it's delivered live, and the log gets
-  the error's type but not the text.
+  the error's type but not the text. A held line is lost if the sender's
+  surrounding transaction rolls back, so announce with `transaction.on_commit`.
 
 ## Install
 

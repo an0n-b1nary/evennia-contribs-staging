@@ -41,7 +41,7 @@ contribs/
 The repo is being populated incrementally. The full anticipated slate, grouped by role:
 
 **Foundation**
-- `evennia-accessibility` (utils) — 0.3.0; screen-reader helpers, account ambient mute, accessible Django forms, MXP link conventions
+- `evennia-accessibility` (utils) — 0.4.0; screen-reader helpers, `+readmode` for busy rooms, account ambient mute, accessible Django forms, MXP link conventions
 - `evennia-links` (base_systems) — shared bridge-model base classes, edit-history & soft-delete mixins, optional notification dispatcher
 - [`evennia-guides`](contribs/utils/evennia_guides/README.md) (utils) — preview 0.1.0; player guides written in Markdown and served as web pages, with design-insight asides, links between pages, and pages hidden until a reveal check passes
 
