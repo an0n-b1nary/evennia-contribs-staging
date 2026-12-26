@@ -191,6 +191,7 @@ def void_attempt(caller, challenge, attempt, *, reason=""):
             "reason": f" {reason}" if reason else "",
         },
         actor=caller,
+        about=(record.character_id,),
     )
     return record
 

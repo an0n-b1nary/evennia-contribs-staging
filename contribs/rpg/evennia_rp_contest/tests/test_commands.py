@@ -139,8 +139,15 @@ class CommandTests(ContestCommandTest):
             services.perform_test(self.char2, parse_test("brawn"), roller=self.scripted(0))
             invitation = opposed.issue(self.char1, self.char2, "brawn")
             opposed.answer(self.char2, invitation.pk, "brains", roller=self.scripted(0))
+            challenge = services.open_challenge(self.char1, parse_challenge("Mid=Climb"))
+            attempt = services.perform_test(
+                self.char2, parse_test(f"#{challenge.number}=brawn"), roller=self.scripted(0)
+            )
+            services.void_attempt(self.char1, challenge, attempt.pk)
 
-        test, contest = marks["room"]
+        test, _, _, void, contest = marks["room"]  # The contest announces on commit.
+        # The player whose attempt it was, whom the line doesn't name.
+        self.assertEqual((void.by, void.about), ({self.char1.pk}, {self.char2.pk}))
         self.assertEqual((test.kind, test.by, test.about), ("contest", {self.char2.pk}, set()))
         self.assertEqual((contest.kind, contest.by), ("contest", {self.char1.pk}))
         self.assertEqual(contest.about, {self.char1.pk, self.char2.pk})
