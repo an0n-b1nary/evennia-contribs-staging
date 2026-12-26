@@ -7,13 +7,14 @@ from unittest import skipUnless
 from unittest.mock import patch
 
 import evennia
+from django.apps import apps
 from django.db import IntegrityError, connection, transaction
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from evennia.utils.test_resources import BaseEvenniaCommandTest, EvenniaTest
 
-from evennia_links import runtime
+from evennia_links import room_lines, runtime
 from evennia_rp_rules.ruleset import get_ruleset
 
 from . import services as svc
@@ -207,6 +208,15 @@ class NPCTests(EvenniaTest):
                 result = svc.portray(self.char1, "waves", pose_type=kind)
                 self.assertIn(f"Porter (NPC, played by {self.char1.key})", result)
             record_pc.assert_not_called()
+
+    def test_portrayal_concerns_the_player_portraying(self):
+        svc.control(self.char1, self.spawned())
+        marks = []
+        with patch.object(
+            self.char2, "msg", side_effect=lambda **kwargs: marks.append(room_lines.current())
+        ):
+            svc.portray(self.char1, "waves")
+        self.assertEqual([(mark.by, mark.about) for mark in marks], [(set(), {self.char1.pk})])
 
     def test_npc_marker_and_direct_puppeting_denied(self):
         npc = self.spawned().spawned_object
@@ -663,6 +673,38 @@ class NPCCommandTests(BaseEvenniaCommandTest):
             f"Cameo (NPC, played by {self.char1.key})'s eyes narrow.",
         )
         self.call(CmdNPC(), "/unpuppet", "NPC portrayal released.")
+
+    def test_poses_without_a_pose_recorder_are_typed(self):
+        """Ignores and read mode decide on the type, so every fallback needs one."""
+        for command, args, line in (
+            (CmdNPCPose, "waves.", "Char waves."),
+            (CmdNPCEmit, "A bell rings.", "A bell rings."),
+            (CmdNPCSemipose, "'s eyes narrow.", "Char's eyes narrow."),
+        ):
+            with self.subTest(line=line), patch.object(self.char2, "msg") as witness:
+                self.call(command(), args)
+                self.assertEqual(
+                    witness.call_args.kwargs,
+                    {"text": (line, {"type": "pose"}), "from_obj": self.char1},
+                )
+
+    @skipUnless(apps.is_installed("evennia_rp_contest"), "needs evennia_rp_contest")
+    def test_an_npc_test_concerns_the_player(self):
+        from evennia_rp_contest.commands import CmdTest
+
+        from .commands import contest_command
+
+        marks = []
+
+        def func(command):
+            marks.append((command.caller, room_lines.current().about))
+
+        record = svc.spawn(self.char1, svc.create_blueprint(self.char1, "Porter"))
+        with patch.object(CmdTest, "func", func):
+            self.call(contest_command()(), "brawn")
+            svc.control(self.char1, record)
+            self.call(contest_command()(), "brawn")
+        self.assertEqual(marks, [(self.char1, set()), (record.spawned_object, {self.char1.pk})])
 
     def test_invalid_switch_and_json_report_refusal(self):
         svc.create_blueprint(self.char1, "Porter")
