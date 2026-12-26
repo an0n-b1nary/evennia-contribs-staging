@@ -4,6 +4,13 @@ All notable changes to `evennia_posing` are documented here.
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-25
+
+- Show a character's `reading_marker`, such as evennia-accessibility's "(reading at own
+  pace)", after OBS/AFK in the room listing.
+- Mark each table-talk line as one event about the player responsible for it, so read
+  mode can hold it once for a character with several sessions.
+
 ## [0.1.4] - 2026-12-24
 
 - Add durable room-local Places, capacity and membership, private table talk, optional fixed murmur cues, room-look rosters, and NPC-aware pose order. Posing now includes an initial migration.

@@ -306,6 +306,9 @@ Requires [evennia-accessibility](../../utils/evennia_accessibility). Falls
 back to the standard fixed-width table when not installed — this is a soft
 dependency, not a hard requirement.
 
+The room listing shows a character's `reading_marker`, when it has one, after its
+OBS/AFK tag. evennia-accessibility's `+readmode` supplies "(reading at own pace)".
+
 ---
 
 ## Settings reference

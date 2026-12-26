@@ -368,7 +368,8 @@ class PosingRoomMixin:
         """Get the character listing for room appearance.
 
         Characters are sorted by pose time (longest-waiting first) and
-        annotated with their pose status (Observing/AFK).
+        annotated with their pose status (Observing/AFK) and any
+        ``reading_marker`` they have.
         """
         characters = [
             obj
@@ -389,6 +390,9 @@ class PosingRoomMixin:
                 name = f"{name} |w[OBS]|n"
             elif status == "afk":
                 name = f"{name} |x[AFK]|n"
+            marker = getattr(char, "reading_marker", "")
+            if marker:
+                name = f"{name} {marker}"
 
             char_lines.append(f"  {name}")
 
