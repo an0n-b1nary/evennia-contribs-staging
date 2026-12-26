@@ -1,6 +1,7 @@
 """+readmode against the real senders: what waits, what doesn't, and in what order."""
 
 import ast
+import re
 from pathlib import Path
 from unittest import skipUnless
 
@@ -376,6 +377,21 @@ DIRECT_SENDERS = {
 }
 
 
+def agrees(call, sender):
+    """True if one call's own source fits its entry in ROOM_SENDERS.
+
+    A held line must have a type; the seam decides for marked ones. A live line
+    must have none, or one read mode never holds.
+    """
+    from evennia_accessibility.typeclasses import QUEUED_KINDS
+
+    typed = re.search(r"""["']type["']:|MESSAGE_TYPE""", call)
+    if sender is QUEUED or not typed:
+        return bool(typed) == (sender is QUEUED)
+    kind = re.search(r"""["']type["']:\s*["'](\w+)["']""", call)
+    return bool(kind) and kind[1] not in QUEUED_KINDS
+
+
 def package_files(name):
     [package] = CONTRIBS.glob(f"*/{name}")
     for path in sorted(package.rglob("*.py")):
@@ -392,6 +408,7 @@ def imported_modules(path):
             yield from (f"{node.module}.{alias.name}" for alias in node.names)
 
 
+@skipUnless(HAS_READ_MODE, "Accessibility absent")
 class TestReadModeBoundaries(SimpleTestCase):
     def test_every_room_sender_is_classified(self):
         found = {}
@@ -407,8 +424,8 @@ class TestReadModeBoundaries(SimpleTestCase):
                     and child.func.attr == "msg_contents"
                 ):
                     name = f"{path.relative_to(package.parent)}", ".".join(scope)
-                    typed = '"type": ' in ast.get_source_segment(source, child).replace("'", '"')
-                    found.setdefault(name, set()).add(typed or "MESSAGE_TYPE" in source)
+                    call = ast.get_source_segment(source, child)
+                    found.setdefault(name, []).append(call)
                 visit(child, path, inner)
 
         for package in sorted(CONTRIBS.glob("*/evennia_*")):
@@ -417,9 +434,20 @@ class TestReadModeBoundaries(SimpleTestCase):
                 visit(ast.parse(source), path, ())
         self.assertEqual(sorted(found), sorted(ROOM_SENDERS))
         for name, sender in ROOM_SENDERS.items():
-            if sender is QUEUED:
-                with self.subTest(name):  # Only a typed or marked line can wait.
-                    self.assertEqual(found[name], {True})
+            for call in found[name]:
+                with self.subTest(name, call=call):
+                    self.assertTrue(agrees(call, sender))
+
+    def test_a_senders_own_call_decides(self):
+        for call, queued, live in (
+            ('room.msg_contents((text, {"type": "pose"}))', True, False),
+            ("room.msg_contents((text, MESSAGE_TYPE.copy()))", True, False),
+            ('room.msg_contents((text, {"type": kind}))', True, False),
+            ('room.msg_contents((text, {"type": "ooc"}))', True, True),
+            ("room.msg_contents(text)", False, True),
+        ):
+            with self.subTest(call):
+                self.assertEqual((agrees(call, QUEUED), agrees(call, LIVE)), (queued, live))
 
     def test_direct_senders_still_type_their_lines(self):
         for name, kind in DIRECT_SENDERS.items():
