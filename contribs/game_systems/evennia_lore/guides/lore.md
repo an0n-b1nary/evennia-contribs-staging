@@ -73,7 +73,7 @@ When staff affirm an entry, they confirm it's canon **as described**, OOC notes 
 "Affirmed by staff" never makes a rumor's claim true. It means: yes, this rumor is going around, and yes, the OOC notes about it are right.
 :::
 
-If staff decline, only you see the decline and their note. Everyone else sees no badge at all. If you edit an affirmed entry, it shows **edited since affirmation** until staff look again. `+lore/history <id>` shows every edit.
+If staff decline, only you see the decline and their note. Everyone else sees no badge at all. If you edit an affirmed entry, it shows **edited since affirmation** until staff look again. `+lore/history <id>` lists the edits you made, and the entry's History page on the website lists everyone's. Only an entry's author and staff can see its history.
 
 ## Sealed notes
 
