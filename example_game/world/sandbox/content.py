@@ -946,6 +946,11 @@ CALENDAR_EVENTS = (
         "title": "Sandbox Kickoff",
         "description": "[Placeholder] One line describing a seeded open event to RSVP to.",
         "is_staff_event": False,
+        # The first author hosts this one, and it carries a tag and a plot, so
+        # by=, tag= and plot= each find something on the event list.
+        "hosted": True,
+        "tag": "Founding",
+        "plot": "The Founding Storm",
         # The scene the event reaches the map through. There is no
         # CalendarEvent -> Room field anywhere in the calendar; a
         # SceneCalendarLink to a scene rooted in a room is the only path.
@@ -956,6 +961,9 @@ CALENDAR_EVENTS = (
         "title": "Staff Briefing",
         "description": "[Placeholder] One line describing a staff-run event with lottery RSVP.",
         "is_staff_event": True,
+        "hosted": False,
+        "tag": None,
+        "plot": None,
         "scene_slug": "market-day",
     },
 )
