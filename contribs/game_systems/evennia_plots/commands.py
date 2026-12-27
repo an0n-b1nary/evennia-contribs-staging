@@ -285,7 +285,8 @@ def _resolve_thread(arg, caller):
 
     Visibility rules:
     - Staff (PLOTS_STAFF_LOCK) see threads of any status.
-    - Players see: active public threads + threads they created or are invited to.
+    - Players see: active public threads, threads they own, and invite-only threads
+      they are invited to. A private thread is for its owners alone.
 
     Returns:
         (PlotThread, None) on unambiguous match.
@@ -324,7 +325,10 @@ def _resolve_thread(arg, caller):
             PlotThread.objects.filter(
                 status__in=[PlotThread.Status.PROPOSED, PlotThread.Status.ACTIVE]
             )
-            .filter(Q(owners__character=caller) | Q(invited_characters=caller))
+            .filter(
+                Q(owners__character=caller)
+                | Q(invited_characters=caller) & ~Q(privacy=PlotThread.Privacy.PRIVATE)
+            )
             .exclude(id__in=[t.id for t in threads])
             .distinct()
         )

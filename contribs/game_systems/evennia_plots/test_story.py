@@ -287,6 +287,39 @@ class StoryPermissionTests(StoryFixture, EvenniaCommandTest):
         self.command(f"/story {self.ref}=Still ours.")
         self.assertEqual(self.stored()[0], "Still ours.")
 
+    def test_a_private_plot_is_not_found_by_name(self):
+        save_story(self.plot, self.owner, "A secret.")
+        for name in ("The Drowned Choir", "The Drowned Crown"):
+            PlotThread.create_thread(name, self.stranger).activate()
+        self.set(privacy="private")
+        # An exact name, one that fits several plots, and a near miss.
+        names = {
+            "The Drowned Bell": "",
+            "Drowned": "Multiple plots match",
+            "The Drownd Bell": "Did you mean",
+        }
+        for character in (self.invited, self.participant):
+            for (name, reply), args in product(names.items(), ("{}", "/story {}=Mine")):
+                with self.subTest(character=character.key, args=args.format(name)):
+                    out = self.command(args.format(name), character)
+                    self.assertIn(reply, out)
+                    self.assertNotIn(self.ref, out)
+                    self.assertNotIn("A secret.", out)
+        self.assertEqual(self.stored(), ("A secret.", 1))
+        for character in (self.owner, self.staff):
+            for name, reply in names.items():
+                with self.subTest(character=character.key, name=name):
+                    out = self.command(name, character)
+                    self.assertIn(reply, out)
+                    self.assertIn(self.ref, out)
+            self.command(f"/story The Drowned Bell={character.key} wrote this.", character)
+            self.assertEqual(self.stored()[0], f"{character.key} wrote this.")
+
+    def test_an_invited_character_finds_a_proposed_plot_by_name(self):
+        self.set(status="proposed", privacy="invite_only")
+        self.assertIn(self.ref, self.command("Drowned", self.invited))
+        self.assertNotIn(self.ref, self.command("Drowned", self.stranger))
+
     def test_nothing_after_the_equals_sign_opens_the_editor(self):
         save_story(self.plot, self.owner, "The bell rang.")
         self.command(f"/story {self.ref}=")

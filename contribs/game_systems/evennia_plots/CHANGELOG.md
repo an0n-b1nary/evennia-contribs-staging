@@ -37,6 +37,8 @@ without them.
 
 ### Fixed
 
+- Characters invited to a plot that is now private can no longer open it, or be
+  offered it, by typing its name.
 - Changing who may contribute no longer drops staff-log entries made since the
   plot was loaded.
 
