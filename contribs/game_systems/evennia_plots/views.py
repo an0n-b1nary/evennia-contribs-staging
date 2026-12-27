@@ -929,11 +929,14 @@ class PlotStoryEditView(AuthoringMixin, FormView):
 
     def form_invalid(self, form):
         context = {}
-        if self.request.POST.get("merging"):
+        # Read again: the plot may have become private, or gone, since the request began.
+        plot = PlotThread.objects.exclude(privacy=PlotThread.Privacy.PRIVATE).filter(
+            pk=self.kwargs["pk"]
+        )
+        if self.request.POST.get("merging") and (current := plot.first()):
             # "seen" stays as submitted. If the story has changed yet again, the
             # next save is refused and says so.
-            story, _ = story_services.read_story(self._get_plot())
-            context = {"merging": True, "current_story": story}
+            context = {"merging": True, "current_story": current.story_so_far}
         return self.render_to_response(self.get_context_data(form=form, **context))
 
 

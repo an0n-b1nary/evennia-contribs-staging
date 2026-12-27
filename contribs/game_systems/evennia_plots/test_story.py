@@ -399,6 +399,8 @@ class StoryWebTests(StoryFixture, EvenniaCommandTest):
         html = self.html_of(PlotStoryEditView, self.owner)
         self.assertRegex(html, r'<input type="hidden" name="seen" value="1"')
         self.assertIn("The bell rang.</textarea>", html)
+        # Or a reload can pair text typed earlier with the newest version number.
+        self.assertRegex(html, r'<textarea[^>]*autocomplete="off"')
         self.assertIn("At most 2,000 characters", html)
         self.assertNotIn("maxlength", html)
         self.assertIn("Save Story", html)
@@ -451,6 +453,40 @@ class StoryWebTests(StoryFixture, EvenniaCommandTest):
         self.assertEqual(self.stored(), ("Theirs again.", 2))
         self.assertEqual(resubmit(html, "Merged.").status_code, 302)
         self.assertEqual(self.stored(), ("Merged.", 3))
+
+    def test_a_merge_shows_no_story_once_the_plot_is_private_or_gone(self):
+        from evennia_plots import views
+
+        def hide():
+            self.set(privacy="private")
+            save_story(self.plot, self.owner, "A secret.")
+
+        def delete():
+            PlotThread.objects.get(pk=self.plot.pk).delete()
+
+        save_story(self.plot, self.owner, "Theirs.")
+        for change, reason in ((hide, f"No plot {self.ref} found."), (delete, "no longer exists")):
+
+            def save_after_change(*args, change=change, **kwargs):
+                change()
+                return save_story(*args, **kwargs)
+
+            self.set(privacy="public")
+            with (
+                self.subTest(change.__name__),
+                patch.object(views.story_services, "save_story", save_after_change),
+            ):
+                response = self.page(
+                    views.PlotStoryEditView,
+                    self.participant,
+                    data={"story": "Mine.", "seen": 1, "merging": 1},
+                )
+                html = response.render().content.decode()
+                self.assertEqual(response.status_code, 200)
+                self.assertIn(reason, html)
+                self.assertIn("Mine.</textarea>", html)
+                self.assertNotIn("A secret.", html)
+                self.assertNotIn("The current story", html)
 
     def test_a_double_submit_saves_once(self):
         for _ in range(2):

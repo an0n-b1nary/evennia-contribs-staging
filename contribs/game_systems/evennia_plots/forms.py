@@ -48,7 +48,9 @@ class PlotStoryForm(AccessibleForm):
         required=False,
         label="Story so far",
         help_text="At most 2,000 characters. Leave empty to clear it.",
-        widget=forms.Textarea(attrs={"rows": 12}),
+        # A browser can put typed text back after a reload while the hidden "seen"
+        # takes the newer version, so the save would replace a story they never saw.
+        widget=forms.Textarea(attrs={"rows": 12, "autocomplete": "off"}),
     )
     seen = forms.IntegerField(min_value=0, widget=forms.HiddenInput)
 

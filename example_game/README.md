@@ -1665,6 +1665,8 @@ Browser check: as the Storm's owner, open *Edit Story* in two tabs. Save a chang
 the first, then a different one in the second. The second comes back with your text
 below the current story, and *Save merged story* finishes it. *Story History* lists
 both edits and opens their diffs. A visitor sees the story but neither link.
+Then open *Edit Story*, type, save a change from another tab and reload the first in
+Firefox: the current story shows, not what you typed.
 
 Browser check: open a live scene from the home page and map, add a pose in-game,
 and confirm it arrives within ten seconds. Check the latest-page rollover, an
