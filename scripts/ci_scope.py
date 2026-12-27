@@ -134,6 +134,7 @@ JOBS = {
     "calendar-partners": (
         {
             "evennia_calendar",
+            "evennia_plots",
             "evennia_maps",
             "evennia_regions",
             "evennia_scenes",

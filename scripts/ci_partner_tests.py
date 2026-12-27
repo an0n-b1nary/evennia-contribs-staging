@@ -101,6 +101,21 @@ class TestPartnerIntegration(EvenniaTest):
                 version("evennia-calendar")
             self.assertFalse(any(name.startswith("evennia_calendar") for name in sys.modules))
 
+    def test_plots_adds_its_filter_to_the_event_list(self):
+        """Without Calendar, Plots starts normally and connects no filter."""
+        from evennia_links.collect import collect_dicts
+        from evennia_links.list_filters import collect_list_filters
+
+        self.assertTrue(apps.is_installed("evennia_plots"))
+        if settings.PARTNER_TEST_CALENDAR:
+            from evennia_calendar.models import CalendarEvent
+
+            offered = collect_dicts(collect_list_filters, sender=CalendarEvent)
+            self.assertEqual(list(offered), ["plot"])
+        else:
+            connected = [key[0] for key, *_ in collect_list_filters.receivers]
+            self.assertNotIn("evennia_plots.list_filters.events", connected)
+
     def test_retained_contribs_import_their_command_surfaces(self):
         """Catch ungated imports in command modules as well as AppConfig.ready()."""
         for config in apps.get_app_configs():

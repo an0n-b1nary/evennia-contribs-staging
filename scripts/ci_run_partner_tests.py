@@ -36,13 +36,18 @@ FILE_BACKED_SKIP = "file-backed test database"
 LINKS_TEST_RUNNER = 'TEST_RUNNER = "evennia_links.testing.TestRunner"\n'
 
 
-def building_profile(game, absent, launcher):
-    """Use a standalone URLconf so no optional URL import survives removal."""
-    for label in absent:
+def require_absent(labels):
+    """Refuse a partner that is said to be absent but can still be imported."""
+    for label in labels:
         if find_spec(label) is not None:
             raise ValueError(
                 f"{label} is still importable; use a fresh environment with it excluded"
             )
+
+
+def building_profile(game, absent, launcher):
+    """Use a standalone URLconf so no optional URL import survives removal."""
+    require_absent(absent)
     shutil.copyfile(
         REPO_ROOT / "scripts/ci_building_partner_tests.py", game / "ci_building_partner_tests.py"
     )
@@ -153,6 +158,7 @@ def main(argv: list[str] | None = None) -> int:
             "evennia_jobs",
             "evennia_economy",
             "evennia_social",
+            "evennia_plots",
         ),
     )
     parser.add_argument("--labels", nargs="+", default=["ci_partner_tests", "evennia_maps"])
@@ -168,6 +174,7 @@ def main(argv: list[str] | None = None) -> int:
         return building_profile(game, args.absent, launcher)
     if args.calendar is None:
         parser.error("Supply --calendar or --building")
+    require_absent(args.absent)
     shutil.copyfile(REPO_ROOT / "scripts" / "ci_partner_tests.py", game / "ci_partner_tests.py")
     template = game / "web" / "templates" / "rest_framework" / "api.html"
     template.parent.mkdir(parents=True, exist_ok=True)
