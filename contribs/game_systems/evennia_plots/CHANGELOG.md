@@ -22,6 +22,11 @@ without them.
 - `threads.set_policy()` is now `threads.set_contribution_policy()`.
 - `+plot/contribute #N=<setting>` replaces `+plot/threads`.
 
+### Fixed
+
+- Changing who may contribute no longer drops staff-log entries made since the
+  plot was loaded.
+
 ## [0.8.11] - 2026-12-26
 
 ### Fixed

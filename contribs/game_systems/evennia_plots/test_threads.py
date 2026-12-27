@@ -184,6 +184,19 @@ class TestContributionPolicy(ThreadTestMixin, EvenniaTest):
             svc.add_thread(plot, self.char3, "Sneak in a thread")
         self.assertEqual(svc.add_thread(plot, self.char1, "Staff may").status, "open")
 
+    def test_setting_it_from_a_stale_copy_keeps_the_staff_log(self):
+        plot = _plot(self.char2)
+        stale = PlotThread.objects.get(pk=plot.pk)
+        svc.add_owner(plot, self.char1, self.char3)
+        svc.set_contribution_policy(stale, self.char1, "owners")
+        plot.refresh_from_db()
+        self.assertEqual(plot.contribution_policy, "owners")
+        self.assertEqual(stale.contribution_policy, "owners")
+        self.assertEqual(
+            [entry["action"] for entry in plot.staff_log],
+            ["added owner", "set contribution policy"],
+        )
+
     def test_the_can_link_rule_gates_adding_and_requesting(self):
         private = _plot(self.char2, name="Quiet Pact", privacy="private")
         with self.assertRaises(svc.ThreadError):

@@ -736,10 +736,16 @@ def _remove_owner_locked(plot, actor, character):
 
 
 def set_contribution_policy(plot, actor, policy):
-    _require_manager(plot, actor, "set who may contribute")
-    if policy not in PlotThread.ContributionPolicy.values:
-        raise ThreadError("Contribution setting must be owners, request or open.")
-    plot.contribution_policy = policy
-    plot.save(update_fields=["contribution_policy"])
-    _note_staff(plot, actor, "set contribution policy", policy)
+    def write(current):
+        # The locked row: a copy read earlier would write back an old staff log.
+        _require_manager(current, actor, "set who may contribute")
+        if policy not in PlotThread.ContributionPolicy.values:
+            raise ThreadError("Contribution setting must be owners, request or open.")
+        current.contribution_policy = policy
+        current.save(update_fields=["contribution_policy"])
+        _note_staff(current, actor, "set contribution policy", policy)
+        plot.contribution_policy = policy
+        plot.staff_log = current.staff_log
+
+    with_plot_writer(plot.pk, write)
     return plot
