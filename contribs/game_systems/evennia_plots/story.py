@@ -115,7 +115,8 @@ def save_story(plot, actor, text, *, seen=None, staff=None):
     changes nothing writes nothing.
 
     Args:
-        plot: The PlotThread. Its story and last activity are updated in place.
+        plot: The PlotThread. Its story, last activity and staff log are updated
+            in place.
         actor: The character saving.
         text: The new story.
         seen: The version number the text was written against. The save is
@@ -164,4 +165,5 @@ def save_story(plot, actor, text, *, seen=None, staff=None):
         raise StoryError("That plot no longer exists.") from exc
     plot.story_so_far = saved.text
     plot.last_activity_at = current.last_activity_at
+    plot.staff_log = current.staff_log
     return saved

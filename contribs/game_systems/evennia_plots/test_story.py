@@ -6,6 +6,7 @@ The in-game editor's own behaviour is in ``test_editor_persistence.py`` and the
 two-connection race in ``test_notice_concurrency.py``.
 """
 
+import re
 from itertools import product
 from unittest.mock import patch
 
@@ -212,6 +213,8 @@ class StoryServiceTests(StoryFixture, EvenniaCommandTest):
         save_story(self.plot, self.owner, "Mine")
         self.assertEqual(PlotThread.objects.get(pk=self.plot.pk).staff_log, [])
         save_story(self.plot, self.staff, "Tidied")
+        # Later code that saves the same copy must not drop the entry.
+        self.assertEqual(len(self.plot.staff_log), 1)
         [entry] = PlotThread.objects.get(pk=self.plot.pk).staff_log
         self.assertEqual((entry["staff"], entry["action"]), (self.staff.key, "edited Story so far"))
 
@@ -417,6 +420,37 @@ class StoryWebTests(StoryFixture, EvenniaCommandTest):
                 self.assertIn("Save merged story", html)
         self.assertEqual(self.post(self.owner, "Merged.", seen=3).status_code, 302)
         self.assertEqual(self.stored(), ("Merged.", 4))
+
+    def test_a_merge_refused_for_length_keeps_the_current_story_in_view(self):
+        from evennia_plots.views import PlotStoryEditView
+
+        def resubmit(html, story):
+            """Send the form as the browser would, with the hidden fields it was given."""
+            hidden = dict(
+                re.findall(r'<input type="hidden" name="(seen|merging)" value="(\d+)"', html)
+            )
+            return self.page(PlotStoryEditView, self.owner, data={"story": story, **hidden})
+
+        def panel(html):
+            return html.partition("The current story")[2].partition("<form")[0]
+
+        save_story(self.plot, self.invited, "Theirs.")
+        html = self.post(self.owner, "Mine.", seen=0).render().content.decode()
+        for theirs in ("Theirs.", "Theirs again."):
+            save_story(self.plot, self.invited, theirs)
+            html = resubmit(html, "x" * 2001).render().content.decode()
+            with self.subTest(theirs):
+                self.assertIn("this is 2,001", html)
+                self.assertIn(theirs, panel(html))
+                self.assertIn("Save merged story", html)
+                self.assertRegex(html, r'name="seen" value="1"')
+        # They were never told of the second change, so it isn't replaced yet.
+        html = resubmit(html, "Merged.").render().content.decode()
+        self.assertIn("The story changed while you were writing", html)
+        self.assertIn("Theirs again.", panel(html))
+        self.assertEqual(self.stored(), ("Theirs again.", 2))
+        self.assertEqual(resubmit(html, "Merged.").status_code, 302)
+        self.assertEqual(self.stored(), ("Merged.", 3))
 
     def test_a_double_submit_saves_once(self):
         for _ in range(2):

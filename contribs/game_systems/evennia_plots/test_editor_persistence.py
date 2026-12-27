@@ -248,6 +248,23 @@ class StoryEditorPersistence(EditorPersistenceMixin, EvenniaCommandTest):
             self.char2.execute_cmd("look")
         look.assert_called_once()
 
+    def test_a_vanished_editor_leaves_the_next_one_alone(self):
+        for command, story in ((":q", None), (":wq", "An update.")):
+            with self.subTest(command):
+                self.open()
+                for name in ("saved", "buffer_temp", "unsaved", "indent"):
+                    self.char2.attributes.remove(f"_eveditor_{name}")
+                self.reload_again()
+                self.enter("An ordinary line")
+                self.assertTrue(self.char2.cmdset.has(StoryEditorCmdSet))
+                self.call(CmdPlot(), f"/update {self.ref}", caller=self.char2)
+                if story:
+                    self.enter(story)
+                self.assertNotIn("unsaved text", self.enter(command))
+                self.assertClosed()
+                self.assertEqual(self.plot.updates.count(), 1 if story else 0)
+                self.assertEqual(self.story(), "The bell rang.")
+
     def test_an_open_editor_is_not_replaced(self):
         self.open()
         self.enter("Mine")

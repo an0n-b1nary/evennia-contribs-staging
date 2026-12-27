@@ -927,6 +927,15 @@ class PlotStoryEditView(AuthoringMixin, FormView):
             self.get_context_data(form=merged, merging=True, current_story=changed.text)
         )
 
+    def form_invalid(self, form):
+        context = {}
+        if self.request.POST.get("merging"):
+            # "seen" stays as submitted. If the story has changed yet again, the
+            # next save is refused and says so.
+            story, _ = story_services.read_story(self._get_plot())
+            context = {"merging": True, "current_story": story}
+        return self.render_to_response(self.get_context_data(form=form, **context))
+
 
 class PlotStoryHistoryView(_HistoryMixin, TemplateView):
     """List of earlier versions of a plot's Story so far."""

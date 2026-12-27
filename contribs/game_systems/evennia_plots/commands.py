@@ -243,6 +243,11 @@ class CmdStoryEditor(CmdEditorGroup):
             caller.msg("That editor has already closed.")
             raise InterruptCommand
         super().parse()
+        if self.editor._key != "plot_story":
+            # Left behind by a story editor that vanished; this one isn't ours.
+            caller.cmdset.remove(StoryEditorCmdSet)
+            caller.attributes.remove("plots_story_editor")
+            return
         # Evennia's flag is lost after a second reload and ignores undo.
         if ctx := caller.attributes.get("plots_story_editor"):
             buffer = normalize_newlines(self.editor.get_buffer()).strip()
@@ -250,7 +255,9 @@ class CmdStoryEditor(CmdEditorGroup):
 
     def func(self):
         cmd = self.raw_string[: len(self.cmdstring)]
-        if cmd == ":wq":
+        if self.editor._key != "plot_story":
+            super().func()
+        elif cmd == ":wq":
             # Evennia quits here even when the save was refused.
             self.editor.save_buffer()
             if not self.editor._unsaved:

@@ -39,6 +39,7 @@ Where the plot stands, for anyone who can see it. Saving keeps the old text in t
 <form method="post" action="{{ form_action }}" novalidate>
   {% csrf_token %}
   {{ form.seen }}
+  {% if merging %}<input type="hidden" name="merging" value="1">{% endif %}
   <fieldset class="evennia-plots-fieldset">
     <legend class="evennia-plots-legend">{% if merging %}Your text{% else %}Story{% endif %}</legend>
     {% include "evennia_accessibility/_form_field.html" with field=form.story %}
