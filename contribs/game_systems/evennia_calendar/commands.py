@@ -61,7 +61,7 @@ def _lookup_event(arg):
     from evennia_calendar.models import CalendarEvent
 
     arg = (arg or "").strip()
-    if not arg.isdigit():
+    if not arg.isdecimal():
         return None, "Event ID must be a number (e.g. |w+calendar/view 5|n)."
     try:
         return CalendarEvent.objects.get(pk=int(arg)), None

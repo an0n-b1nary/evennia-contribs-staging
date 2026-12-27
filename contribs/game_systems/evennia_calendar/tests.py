@@ -1832,8 +1832,9 @@ class TestCancelledEvents(EvenniaTest):
             [listing] = self._run_calendar([], args)
             self.assertIn("Lantern Walk", listing)
             self.assertNotIn("Emphasis", listing)
-        [refusal] = self._run_calendar([], "nonsense")
-        self.assertIn("Event ID must be a number", refusal)
+        for args in ("nonsense", "²"):
+            [refusal] = self._run_calendar([], args)
+            self.assertIn("Event ID must be a number", refusal)
 
     def test_only_active_events_count_as_exclusion_conflicts(self):
         # The cancelled event sorts first, so the check must look past it.

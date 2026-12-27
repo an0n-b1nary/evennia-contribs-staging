@@ -46,7 +46,7 @@ Sometimes several events run at the same time, such as three parts of one plot n
 
 ## Tags and clashes
 
-Events have an emphasis, such as combat, skill, social or freeform, and can carry thematic tags. An event can be marked as clashing with another, so you can only sign up for one of the two, unless that event is cancelled.
+Events have an emphasis, such as combat, skill, social or freeform, and can carry thematic tags. An event can be marked as clashing with another, so you can only sign up for one of the two. A clash with a cancelled event doesn't count.
 
 ## Your events and applications
 
