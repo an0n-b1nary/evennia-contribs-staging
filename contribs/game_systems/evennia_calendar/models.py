@@ -668,8 +668,9 @@ class RSVP(models.Model):
         """Save this new or existing RSVP as INVITED, unless invitations have closed.
 
         The deadline is checked after the write and inside its transaction, because
-        the write itself can wait on a lock until after the cutoff. Raises
-        InvitationsClosed with the database unchanged; discard the instance then.
+        the write itself can wait on a lock until after the cutoff. It comes from the
+        saved schedule, because the event may have been moved since it was loaded.
+        Raises InvitationsClosed with the database unchanged; discard the instance then.
         """
         database = router.db_for_write(type(self), instance=self)
         fields = None if self._state.adding else ["status", "waitlist_position", "updated_at"]
@@ -677,6 +678,7 @@ class RSVP(models.Model):
         self.waitlist_position = None
         with transaction.atomic(using=database):
             self.save(using=database, update_fields=fields)
+            self.event.refresh_from_db(using=database, fields=["scheduled_time"])
             if not self.event.invitations_open:
                 raise InvitationsClosed
 

@@ -170,6 +170,28 @@ def _deadline_passes_during_rsvp_write(event):
         yield clock
 
 
+@contextlib.contextmanager
+def _event_moved_up_during_request(event):
+    """Reschedule the event to 24 hours away, behind the request's back.
+
+    Runs after the request's first RSVP lookup, so the request has already loaded
+    the event and passed its opening deadline check, and has not yet written.
+    """
+    new_time = _future(24)
+    table = connection.ops.quote_name(RSVP._meta.db_table)
+    moved = []
+
+    def reschedule(execute, sql, params, many, context):
+        result = execute(sql, params, many, context)
+        if not moved and sql.startswith("SELECT") and f"FROM {table}" in sql:
+            moved.append(new_time)
+            CalendarEvent.objects.filter(pk=event.pk).update(scheduled_time=new_time)
+        return result
+
+    with connection.execute_wrapper(reschedule):
+        yield moved
+
+
 # ---------------------------------------------------------------------------
 # __init__.py exports
 # ---------------------------------------------------------------------------
@@ -1392,6 +1414,74 @@ class TestCmdRsvp(EvenniaTest):
         self.assertEqual(host_msg.call_count, 1)
         self.assertIn("Invitations close 48 hours before the event", host_msg.call_args.args[0])
 
+    def test_host_invite_is_refused_when_the_event_is_moved_up_meanwhile(self):
+        """The saved schedule decides, not the one the command loaded."""
+        from evennia_calendar import notices
+        from evennia_calendar.signals import rsvp_status_changed
+
+        for existing_status in (None, RSVP.Status.WAITLISTED, RSVP.Status.RELEASED):
+            with self.subTest(existing_status=existing_status):
+                ev = _make_event(self.char1, hours=96, participant_cap=3)
+                existing = None
+                if existing_status:
+                    existing = RSVP.objects.create(
+                        event=ev,
+                        character=self.char2,
+                        character_name=self.char2.key,
+                        status=existing_status,
+                        waitlist_position=1 if existing_status == RSVP.Status.WAITLISTED else None,
+                    )
+                    before = _rsvp_snapshot(existing)
+                with (
+                    _event_moved_up_during_request(ev) as moved,
+                    patch.object(rsvp_status_changed, "send") as send,
+                    patch.object(notices, "notify") as notify,
+                    patch.object(self.char1, "msg") as host_msg,
+                ):
+                    self._run_rsvp(self.char1, ["invite"], f"{ev.pk}={self.char2.key}")
+
+                ev.refresh_from_db()
+                self.assertEqual([ev.scheduled_time], moved)
+                if existing:
+                    existing.refresh_from_db()
+                    self.assertEqual(_rsvp_snapshot(existing), before)
+                else:
+                    self.assertFalse(RSVP.objects.filter(event=ev).exists())
+                self.assertEqual(send.call_count, 0)
+                self.assertEqual(notify.call_count, 0)
+                self.assertEqual(host_msg.call_count, 1)
+                self.assertIn(
+                    "Invitations close 48 hours before the event", host_msg.call_args.args[0]
+                )
+
+    def test_host_ping_is_refused_when_the_event_is_moved_up_meanwhile(self):
+        """A waitlist offer uses the saved schedule and leaves the row in its place."""
+        from evennia_calendar.signals import waitlist_promoted
+
+        ev = _make_event(self.char1, hours=96, participant_cap=2)
+        waiting = RSVP.objects.create(
+            event=ev,
+            character=self.char2,
+            character_name=self.char2.key,
+            status=RSVP.Status.WAITLISTED,
+            waitlist_position=1,
+        )
+        before = _rsvp_snapshot(waiting)
+        with (
+            _event_moved_up_during_request(ev) as moved,
+            patch.object(waitlist_promoted, "send") as promoted,
+            patch.object(self.char1, "msg") as host_msg,
+        ):
+            self._run_rsvp(self.char1, ["ping"], str(ev.pk))
+
+        ev.refresh_from_db()
+        self.assertEqual([ev.scheduled_time], moved)
+        waiting.refresh_from_db()
+        self.assertEqual(_rsvp_snapshot(waiting), before)
+        self.assertEqual(promoted.call_count, 0)
+        self.assertEqual(host_msg.call_count, 1)
+        self.assertIn("Invitations close 48 hours before the event", host_msg.call_args.args[0])
+
     def _run_cluster(self, caller, args):
         from evennia_calendar.commands import CmdCluster
 
@@ -2103,6 +2193,37 @@ class TestWebPagesRender(EvenniaTest):
             )
 
         self.assertEqual(clock["now"], ev.confirmation_deadline)
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        self.assertIn("Invitations close 48 hours before the event", html)
+        self.assertIn("No characters have been invited yet.", html)
+        self.assertNotIn("Send Invite", html)
+        self.assertFalse(RSVP.objects.filter(event=ev).exists())
+        self.assertEqual(notify.call_count, 0)
+
+    @override_settings(ROOT_URLCONF=__name__)
+    def test_invite_post_is_refused_when_the_event_is_moved_up_meanwhile(self):
+        """A web invitation uses the saved schedule and shows the closed page."""
+        from evennia_calendar import notices
+
+        ev = _make_event(self.char2, title="Moved Invite", hours=96)
+        with (
+            _event_moved_up_during_request(ev) as moved,
+            patch.object(notices, "notify") as notify,
+        ):
+            response = self._dispatch_at(
+                EventInviteView,
+                method="post",
+                path_=f"/calendar/{ev.pk}/invite/",
+                when=timezone.now(),
+                user=self.account2,
+                puppet=self.char2,
+                data={"character_name": self.char1.key},
+                pk=ev.pk,
+            )
+
+        ev.refresh_from_db()
+        self.assertEqual([ev.scheduled_time], moved)
         self.assertEqual(response.status_code, 200)
         html = response.content.decode()
         self.assertIn("Invitations close 48 hours before the event", html)
