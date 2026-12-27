@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.8.24] - 2026-12-26
+
+- Add `list_filters`: a list declares its filters once (text, person, tag, date range,
+  yes or no) and its web page, API and game command read the same declaration.
+  `web_filters.FilteredListMixin` and `evennia_links/_filter_chips.html` show the filters
+  in use and remove one at a time, `api_filters.ListFilterSet` answers a bad value with a
+  400, and `game_filters` reads `+command/list <filter>=<value>`. A bad value never shows
+  the whole list.
+- Add the `collect_list_filters` signal. An installed partner adds a filter of its own to
+  another contrib's list.
+- Add `game_text`: names and titles as plain text, and links that type a command or open
+  a web page.
+- `game_paging.page_list` takes a `footer`, shown at the end of the last page.
+
 ## [0.8.23] - 2026-12-26
 
 - Add `room_lines`, marks a sender puts beside a room line (its kind, whose action it is,

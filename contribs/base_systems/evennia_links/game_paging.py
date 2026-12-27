@@ -32,7 +32,7 @@ def game_page_size():
     return configured_size("LINKS_GAME_PAGE_SIZE", 10)
 
 
-def page_list(caller, items, render, *, title, noun, empty, session=None, per_page=None):
+def page_list(caller, items, render, *, title, noun, empty, footer="", session=None, per_page=None):
     """Show `items` to `caller` a page at a time, in place of any list still open.
 
     Args:
@@ -44,6 +44,7 @@ def page_list(caller, items, render, *, title, noun, empty, session=None, per_pa
         title (str): Heading of every page.
         noun (tuple): What the list holds, `("entry", "entries")`.
         empty (str): Shown instead of a list when there is nothing in it.
+        footer (str, optional): Shown at the end of the last page.
         session (Session, optional): The session that asked.
         per_page (int, optional): Rows on a page, instead of the game's default.
     """
@@ -57,12 +58,21 @@ def page_list(caller, items, render, *, title, noun, empty, session=None, per_pa
     if not caller.sessions.get():
         # The pager sends nothing to a caller without a session, but whoever
         # is listening to its messages should still get the list.
-        caller.msg(_page_text(pages.page(1), render, title, noun, empty, plain=False))
+        caller.msg(_page_text(pages.page(1), render, title, noun, empty, footer, plain=False))
         return
-    ListPager(caller, pages, render, title=title, noun=noun, empty=empty, session=session)
+    ListPager(
+        caller,
+        pages,
+        render,
+        title=title,
+        noun=noun,
+        empty=empty,
+        footer=footer,
+        session=session,
+    )
 
 
-def _page_text(page, render, title, noun, empty, plain):
+def _page_text(page, render, title, noun, empty, footer, plain):
     count = page.paginator.count
     if not count:
         return empty
@@ -80,6 +90,8 @@ def _page_text(page, render, title, noun, empty, plain):
             )
     elif page.has_previous():
         lines.append(where)
+    if footer and not page.has_next():
+        lines.append(footer)
     return "\n".join(lines)
 
 
@@ -137,7 +149,7 @@ class ListPagerCmdSet(CmdSetMore):
 class ListPager(EvMore):
     """Evennia's pager, counting again for each page and closing on the last."""
 
-    def __init__(self, caller, pages, render, *, title, noun, empty, session=None):
+    def __init__(self, caller, pages, render, *, title, noun, empty, footer="", session=None):
         # EvMore shows the first page from its own __init__.
         self._items = pages.object_list
         self._per_page = pages.per_page
@@ -145,6 +157,7 @@ class ListPager(EvMore):
         self._title = title
         self._noun = noun
         self._empty = empty
+        self._footer = footer
         self._plain = uses_screenreader(caller)
         super().__init__(caller, pages, session=session)
 
@@ -189,5 +202,11 @@ class ListPager(EvMore):
     def page_formatter(self, page):
         # EvMore 6.0.0 ignores its page_formatter argument.
         return _page_text(
-            page, self._render, self._title, self._noun, self._empty, plain=self._plain
+            page,
+            self._render,
+            self._title,
+            self._noun,
+            self._empty,
+            self._footer,
+            plain=self._plain,
         )

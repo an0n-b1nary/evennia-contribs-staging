@@ -270,9 +270,10 @@ CSS_COLOR = re.compile(
 PAGE_LINKS_PARTIAL = "evennia_links/_pagination.html"
 # A "page=" parameter, or the paginator lookups such links are built from.
 # "?page=latest" (a live scene's newest entries) and "?cursor=" aren't numbered
-# pages, so both stay legal.
+# pages, so both stay legal, as does "page=None", which drops the page from a
+# {% querystring %} link.
 PAGE_LINK = re.compile(
-    r"(?<![\w-])page=(?!latest\b)"
+    r"(?<![\w-])page=(?!latest\b|None\b)"
     r"|\.(?:next_page_number|previous_page_number|page_range)\b"
     r"|\bget_elided_page_range\b"
 )
@@ -288,6 +289,9 @@ STRUCTURAL_LOOP_CONTEXTS = {
     "emphasis_choices",
     "status_choices",
     "arc_type_choices",
+    "filter_fields",
+    "filter_chips",
+    "filter_errors",
 }
 
 

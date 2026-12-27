@@ -25,6 +25,11 @@ downstream domain contribs like `evennia-scenes`, `evennia-plots`, etc.).
 | `Page`, `split_pages`, `page_at`, `contents` | `pagination.py` | Authored IC pages with stable numbering and plain-text contents |
 | `PagedListMixin`, `paging_context`, `_pagination.html` | `web_paging.py` | Numbered pages and accessible page links for web lists |
 | `page_list` | `game_paging.py` | Numbered pages for long lists in the game |
+| `ListFilters`, `Text`, `Person`, `Tag`, `DateBound`, `Flag` | `list_filters.py` | Filters a list declares once for the web, its API and the game |
+| `FilteredListMixin`, `_filter_chips.html` | `web_filters.py` | Declared filters on a web list, each with a link that removes it |
+| `ListFilterSet` | `api_filters.py` | Declared filters in a list API (needs django-filter) |
+| `read_query`, `text_query`, `filter_help`, `query_url` | `game_filters.py` | Declared filters in a list command |
+| `plain`, `command_link`, `web_link` | `game_text.py` | Plain text and links in game output |
 | `connect_on_ready` | `listeners.py` | Import-order-safe signal-registration helper |
 | `connect_soft_ref_cleanup` | `softref.py` | Cascade compensation for integer soft-reference fields |
 | `ignore_mode`, `ignore_mode_requested` | `ignoring.py` | Optional fail-open presentation filtering for comfort preferences |
@@ -419,6 +424,7 @@ page_list(
     title="Lore Compendium",
     noun=("entry", "entries"),
     empty="The lore compendium is empty.",
+    footer="",                    # optional, ends the last page
     session=self.session,
 )
 ```
@@ -443,6 +449,131 @@ page_list(
 
 They change only the defaults. Lists with a size of their own keep it: scene logs
 show 25 entries on a page and XP history 50.
+
+## Filtering lists
+
+A list declares its filters once, and its web page, API and game command all read
+that declaration. The calendar's event list is the first to use it.
+
+```python
+from evennia_links.list_filters import DateBound, Flag, ListFilters, Person, Tag, Text
+
+TICKET_FILTERS = ListFilters(
+    Ticket,
+    Text("q", "Search", fields=("title", "body")),
+    Person("by", "From", stored="author_name", character="author"),
+    Tag("tag", "Tag"),
+    DateBound("after", "Opened from", field="created_at"),
+    DateBound("before", "Opened until", field="created_at", end=True),
+    Flag("open", "Open", where=Q(closed_at=None)),
+)
+```
+
+| Kind | Matches |
+|---|---|
+| `Text` | Text anywhere in one of `fields`. `web_fields` are left out in the game, for text too heavy to search there. |
+| `Person` | The whole name stored on the record. `me` means the viewer's character, under any name. |
+| `Tag` | A whole tag name. List an alias field in `fields` too. |
+| `DateBound` | A UTC date, counted as the whole day, or a full ISO date and time. Web and API unless `surfaces` says otherwise. |
+| `Flag` | Yes or no: `?open=1` on the web, `open` in the game. |
+
+Text, names and tags ignore case. For anything else, subclass `Filter` and write
+`condition(raw, context)`. Build the condition with `context.matching(...)`, which
+keeps one row for each record whatever the filter joins.
+
+- A blank value on the web or in the API leaves the filter off, as a form sends
+  one for every empty box. In the game it is an error.
+- A value the filter can't use raises `FilterError`. The web page shows no rows
+  and says why, the API answers 400 and the game shows the message.
+- A name the list doesn't offer is ignored on the web and in the API. The game
+  answers with the filters the list has.
+- Filter what the viewer may see first. Filters only narrow a list.
+
+### On the web
+
+```python
+from evennia_links.web_filters import FilteredListMixin
+
+class TicketList(FilteredListMixin, PagedListMixin, ListView):
+    list_filters = TICKET_FILTERS
+
+    def get_queryset(self):
+        return self.filter_list(Ticket.objects.order_by("-created_at", "-pk"))
+```
+
+```django
+{% for field in filter_fields %}
+<label for="id_{{ field.name }}">{{ field.label }}</label>
+<input type="{{ field.input_type }}" id="id_{{ field.name }}" name="{{ field.name }}"
+       value="{{ field.value }}"{% if field.checked %} checked{% endif %}>
+{% endfor %}
+...
+{% include "evennia_links/_filter_chips.html" %}
+```
+
+### In an API
+
+```python
+from evennia_links.api_filters import ListFilterSet
+
+class TicketFilter(ListFilterSet):
+    list_filters = TICKET_FILTERS
+```
+
+Set it as the viewset's `filterset_class`, with `DjangoFilterBackend` in its
+`filter_backends`. Other filters can be declared beside it as usual. Only this
+module needs django-filter.
+
+### In a command
+
+```python
+from evennia_links.game_filters import query_url, read_query
+from evennia_links.game_text import plain, web_link
+from evennia_links.list_filters import FilterError
+
+try:
+    query = read_query(TICKET_FILTERS, self.caller, self.args)
+except FilterError as error:
+    self.caller.msg(error.message)
+    return
+tickets = Ticket.objects.filter(query.condition).order_by("-created_at", "-pk")
+title = f"Tickets, {plain(query.text)}" if query.text else "Tickets"
+url = query_url("tickets:list", query.params)
+footer = f"See this list on the web: {web_link(url, 'open it')}" if url else ""
+```
+
+Then show `tickets` with `page_list`. `text_query` reads the whole argument as a
+search, for `+tickets/search <text>`. Show names and titles through `plain`, and
+use `command_link` to make one run its filter.
+
+### Filters from a partner
+
+An installed contrib can add a filter to another contrib's list. `evennia-plots`
+adds `plot=` to the calendar's events this way. Connect in `AppConfig.ready()`,
+with the list's model as `sender`:
+
+```python
+from evennia_links.list_filters import collect_list_filters
+
+PROJECT = ProjectFilter("project", "Project", hint="<number>")
+
+def provide(sender, **kwargs):
+    return {PROJECT.name: PROJECT}
+
+collect_list_filters.connect(provide, sender=Ticket, dispatch_uid="projects.tickets")
+```
+
+- Return filters built at import, and look things up in `condition`.
+- `context.character` is who asks, or None. On the web it may be a character the
+  account doesn't own, so a filter over private records applies its own rule.
+  `context.account` is the web user. `context.staff` is True for web staff and
+  always False in the game, where the filter checks its own staff lock.
+- Refuse a malformed value with `FilterError`. For something missing, or hidden
+  from this viewer, return a condition that matches nothing: `Q(pk__in=[])`. The
+  two must look the same.
+- `shown(raw)` may use only what was typed, never the name of what it found.
+- A filter that raises anything else is logged and refused. The list never
+  falls back to showing everything.
 
 ## Bridge-ownership convention
 

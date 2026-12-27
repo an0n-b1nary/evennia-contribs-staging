@@ -1,0 +1,24 @@
+{% comment %}
+  The filters in use on a list page, each with a link that removes it, and the
+  reason when a value can't be used.
+
+  Context, all supplied by evennia_links.web_filters.FilteredListMixin:
+    filter_chips   text, and query: the address without that filter
+    filter_errors  label and message
+
+  Usage, after the filter form:
+    {% include "evennia_links/_filter_chips.html" %}
+{% endcomment %}
+{% for error in filter_errors %}
+<div class="alert alert-warning" role="alert">{{ error.label }}: {{ error.message }}</div>
+{% endfor %}
+{% if filter_chips %}
+<ul class="list-inline mb-3" aria-label="Active filters">
+  {% for chip in filter_chips %}
+  <li class="list-inline-item mb-1">
+    <a href="?{{ chip.query }}" class="btn btn-sm btn-outline-secondary" aria-label="Remove filter {{ chip.text }}">{{ chip.text }} <span aria-hidden="true">&times;</span></a>
+  </li>
+  {% endfor %}
+  <li class="list-inline-item mb-1"><a href="?">Clear all filters</a></li>
+</ul>
+{% endif %}

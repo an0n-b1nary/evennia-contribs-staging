@@ -205,6 +205,27 @@ class TestListPager(PagerCase):
         self.assertIn("(25 things)", msg.call_args[0][0])
         self.assertClosed(self.char2)
 
+    def test_the_footer_ends_the_last_page(self):
+        self.assertNotIn("See more.", self.open(footer="See more."))
+        self.assertNotIn("See more.", self.type("n"))
+        self.assertTrue(self.type("n").endswith("row 25\nPage 3 of 3.\nSee more."))
+        self.assertTrue(self.open(3, footer="See more.").endswith("row 3\nSee more."))
+        self.assertEqual(self.open(0, footer="See more."), "Nothing here.")
+
+    def test_the_footer_without_a_session(self):
+        for count, ends in ((3, True), (25, False)):
+            with self.subTest(count=count), mock.patch.object(self.char2, "msg") as msg:
+                page_list(
+                    self.char2,
+                    list(range(count)),
+                    _rows,
+                    title="Things",
+                    noun=("thing", "things"),
+                    empty="",
+                    footer="See more.",
+                )
+                self.assertEqual(msg.call_args[0][0].endswith("\nSee more."), ends)
+
     def test_an_account_can_read_a_list_while_puppeting(self):
         self.assertIn("row 1\n", self.open(caller=self.account))
         self.assertOpen(self.account)
@@ -320,6 +341,12 @@ class TestListPagerScreenreader(PagerCase):
                 shown = self.type(typed)
                 self.assertTrue(shown.endswith("row 25\nPage 3 of 3."), shown)
                 self.assertClosed()
+
+    def test_the_footer_ends_the_last_page(self):
+        self.assertNotIn("See more.", self.open(15, footer="See more."))
+        self.assertTrue(self.type("n").endswith("row 15\nPage 2 of 2.\nSee more."))
+        self.assertEqual(self.open(1, footer="See more."), "Things: 1 thing\nrow 1\nSee more.")
+        self.assertEqual(self.open(0, footer="See more."), "Nothing here.")
 
     def test_one_page_and_empty(self):
         self.assertEqual(self.open(1), "Things: 1 thing\nrow 1")
