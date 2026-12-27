@@ -26,7 +26,7 @@ from django.conf import settings
 from django.core.exceptions import PermissionDenied
 
 from evennia_links import is_staff_user as is_staff_user
-from evennia_links.characters import web_character
+from evennia_links.characters import web_character, web_roster
 
 # ---------------------------------------------------------------------------
 # In-game (character-level) helpers — used by models and commands
@@ -83,6 +83,15 @@ def get_character_id(user) -> int | None:
     """
     character = web_character(user)
     return character.pk if character else None
+
+
+def on_roster(character, user):
+    """Return *character* if it is on *user*'s own web roster, otherwise None.
+
+    A character that is only puppeted for now, such as staff playing an NPC,
+    doesn't open its private plots on the web.
+    """
+    return character if character in web_roster(user) else None
 
 
 def require_character(request) -> int:

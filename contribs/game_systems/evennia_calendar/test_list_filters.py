@@ -5,7 +5,7 @@
 import datetime
 from html.parser import HTMLParser
 from importlib import import_module
-from unittest import skipIf
+from unittest import skipIf, skipUnless
 from unittest.mock import patch
 from urllib.parse import parse_qs
 
@@ -690,3 +690,11 @@ class TestWithoutPlots(ListCase):
         self.assertNotIn("plot", shown)
         self.assertNotIn("plot=", CmdCalendar().get_help(self.char1, None))
         self.assertNotIn("plot", EVENT_FILTERS.offered("web"))
+
+
+@skipUnless(apps.is_installed("evennia_plots"), "requires evennia_plots")
+class TestWithPlots(ListCase):
+    def test_the_plot_filter_is_offered(self):
+        self.assertIn('name="plot"', self.html())
+        self.assertIn("plot=<number>", self.game("/list nope=1"))
+        self.assertIn("plot=<number>", CmdCalendar().get_help(self.char1, None))

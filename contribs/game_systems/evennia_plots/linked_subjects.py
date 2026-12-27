@@ -299,6 +299,30 @@ def scoped_scene_plot_ids(scene_id, character):
     }
 
 
+def _readable_links(plot, kind, character, *, staff=False):
+    """The plot's links of one kind that this viewer may know of, by subject id.
+
+    A whole-plot link wins over a scoped one. `staff` skips the plot and thread
+    checks, for web staff without a character of their own.
+    """
+    if not staff and not plot.can_view(character):
+        return {}
+    whole, scoped, field, _, _ = _LINKS[kind]
+    links = {getattr(link, field): link for link in whole.objects.filter(thread=plot)}
+    for link in scoped.objects.filter(story_thread__plot=plot).select_related("story_thread__plot"):
+        if staff or can_view_scope(plot, link.story_thread, character):
+            links.setdefault(getattr(link, field), link)
+    return links
+
+
+def linked_subject_ids(plot, kind, character, *, staff=False):
+    """Ids of the subjects linked to `plot`, or none without a plot or access to it.
+
+    The caller still applies the subject's own visibility.
+    """
+    return [] if plot is None else list(_readable_links(plot, kind, character, staff=staff))
+
+
 def project_links(
     plot,
     kind,
@@ -310,24 +334,11 @@ def project_links(
     board_viewer=None,
 ):
     """Deduplicate subjects visible through either whole-plot or scoped links."""
-    if not plot.can_view(character):
-        return []
-    whole, scoped, field, name, partner = _LINKS[kind]
+    _, _, _, name, partner = _LINKS[kind]
     model = _model(partner, name)
     if model is None:
         return []
-    legacy = list(whole.objects.filter(thread=plot))
-    scoped_links = [
-        link
-        for link in scoped.objects.filter(story_thread__plot=plot).select_related(
-            "story_thread__plot"
-        )
-        if can_view_scope(plot, link.story_thread, character)
-    ]
-    links = {}
-    for link in [*legacy, *scoped_links]:
-        if getattr(link, field) not in links:
-            links[getattr(link, field)] = link
+    links = _readable_links(plot, kind, character)
     subject_rows = model.objects
     if kind == Kind.POST and placeholders:
         subject_rows = getattr(model, "all_objects", subject_rows)

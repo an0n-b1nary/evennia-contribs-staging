@@ -15,6 +15,7 @@ A **plot** is a storyline that players run, anything from a feud between two fam
 - `+plot/create <name>=<tagline>` proposes a plot, and `+plot/activate <number>` starts it.
 - `+plot/update <number>` adds an in-character update to the plot's story, and `+plot/note` adds an OOC note that only the plot's participants and staff can read.
 - `+plot/scene <number>=<scene>` ties a scene to the plot. `/event` and `/post` do the same for calendar events and board posts.
+- `+calendar/list plot=<number>` lists a plot's upcoming events, and `+calendar/past plot=<number>` its past ones, in a game with a calendar.
 - `+plot/conclude <number>` ends it.
 
 ## Quiet plots

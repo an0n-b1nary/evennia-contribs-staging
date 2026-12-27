@@ -9,6 +9,13 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.12] - 2026-12-26
+
+- The calendar's event list takes `plot=<number>` on the web, in its API and in game, with
+  evennia-calendar 0.6.6. A plot or thread the viewer can't see looks the same as one that
+  doesn't exist.
+- Requires evennia-links 0.8.24.
+
 ## [0.8.11] - 2026-12-26
 
 ### Fixed

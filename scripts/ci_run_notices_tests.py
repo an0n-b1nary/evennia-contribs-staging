@@ -119,7 +119,7 @@ def check_plots_metadata():
     """Exercise the real wheel and editable metadata outside the inventory tree."""
     source = Path(__file__).resolve().parents[1] / "contribs/game_systems/evennia_plots"
     installed = importlib.metadata.distribution("evennia-plots")
-    expected = {"evennia>=6.0", "evennia-links>=0.8.22"}
+    expected = {"evennia>=6.0", "evennia-links>=0.8.24"}
 
     def dependencies(requirements):
         return {item for item in requirements if ";" not in item}
