@@ -53,6 +53,22 @@ class CalendarTransitionTests(EvenniaTest):
         notices.on_lottery_selected(None, event=self.event, rsvp=self.rsvp)
         self.assertEqual(CalendarNotice.objects.count(), 2)
 
+    def test_view_event_shows_the_event(self):
+        from evennia_calendar.commands import CmdCalendar
+        from evennia_calendar.integrations.notices import render_notice
+
+        row = SimpleNamespace(rsvp=self.rsvp, origin="reminder")
+        (action,) = render_notice(row).actions
+        self.assertEqual(action.command, f"+calendar/view {self.event.pk}")
+        command = CmdCalendar()
+        command.caller = self.char1
+        command.cmdstring, command.args = "+calendar", action.command.removeprefix("+calendar")
+        with patch.object(self.char1, "msg") as message:
+            self.assertFalse(command.at_pre_cmd())
+            command.parse()
+            command.func()
+        self.assertIn("Example draw", message.call_args.args[0])
+
     def test_unrelated_partial_save_does_not_restore_stale_status_or_generation(self):
         stale = RSVP.objects.get(pk=self.rsvp.pk)
         self.rsvp.release()

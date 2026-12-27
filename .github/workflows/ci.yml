@@ -210,6 +210,14 @@ jobs:
         run: >-
           python scripts/ci_profile.py --exclude evennia-calendar --
           python scripts/ci_run_partner_tests.py {game} --calendar absent
+      # The only run of Calendar's own tests without Plots: its event list must
+      # not offer the plot filter there.
+      - name: plots-absent
+        if: ${{ !cancelled() }}
+        run: >-
+          python scripts/ci_profile.py --exclude evennia-plots --
+          python scripts/ci_run_partner_tests.py {game} --calendar present
+          --absent evennia_plots --labels evennia_calendar.test_list_filters
 
   building-partners:
     needs: scope

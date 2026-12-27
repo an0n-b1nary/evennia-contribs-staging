@@ -107,6 +107,8 @@ Refuse unknown, ambiguous or stacked switches before any lookup or mutation.
 11. **Acting as an NPC is puppet state, not syntax.** After `+npc/puppet`,
     the ordinary commands act as the NPC, and every message says who you are
     puppeting. There are no `/npc` or `/as` switches.
+12. **Lists filter with `+command/list <filter>=<value>`,** one filter at a time,
+    and search with `+command/search <text>`.
 
 `scripts/check_command_syntax.py` enforces what can be read from source:
 - stacked switches in help, guides, READMEs and templates

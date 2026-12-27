@@ -343,10 +343,11 @@ based on the changed files.
   renaming a partner job means updating `JOBS` in that script;
   `test_ci_scope.py` checks the two agree.
 
-- **calendar-partners**: two fresh Python 3.12 environments, one with every contrib
-  and one with calendar omitted from installation and app registration. Each
-  runs the maps suite with host settings plus real overlay, URL, command-import,
-  rendered static/live map, tile feed, and browsable API checks.
+- **calendar-partners**: three fresh Python 3.12 environments: one with every
+  contrib, one with calendar omitted from installation and app registration, and
+  one with plots omitted. The first two run the maps suite with host settings
+  plus real overlay, URL, command-import, rendered static/live map, tile feed,
+  and browsable API checks. The third runs only the calendar's list filter tests.
 - **sandbox**: the `example_game` gate with every contrib installed. It and
   `live-playtest` run whenever any contrib or `example_game` changes. They run
   side by side, so `live-playtest` still runs, and may fail for the same

@@ -171,7 +171,7 @@ def render_notice(row):
     actions = [
         NoticeAction(
             "View event",
-            command=f"+calendar {event.pk}",
+            command=f"+calendar/view {event.pk}",
             route_name="evennia_calendar:calendar-event-detail",
             route_args=(event.pk,),
         )

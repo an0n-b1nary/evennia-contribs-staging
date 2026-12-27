@@ -88,6 +88,22 @@ class PlotsConfig(AppConfig):
             except Exception:
                 pass
 
+            # The event list's `plot=<number>` filter.
+            try:
+                CalendarEvent = apps.get_model(calendar_label, "CalendarEvent")
+            except LookupError:
+                pass
+            else:
+                from evennia_links.list_filters import collect_list_filters
+                from evennia_plots.integrations import list_filters
+
+                collect_list_filters.connect(
+                    list_filters.provide_for_events,
+                    sender=CalendarEvent,
+                    dispatch_uid="evennia_plots.list_filters.events",
+                    weak=False,
+                )
+
         # --- maps: the room panel's "Plots here" section ---
         maps_label = getattr(settings, "PLOTS_MAPS_APP_LABEL", "evennia_maps")
         if _app_present(maps_label):

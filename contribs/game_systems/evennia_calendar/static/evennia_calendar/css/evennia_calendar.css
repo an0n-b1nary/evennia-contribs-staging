@@ -7,8 +7,10 @@
 .evennia-calendar-actions > * { margin-right: .5rem; margin-bottom: .5rem; }
 .evennia-calendar-gap > * { margin-right: .5rem; margin-bottom: .5rem; }
 .evennia-calendar-spacer { margin-left: auto; }
-.evennia-calendar-filter { display: flex; flex-wrap: wrap; align-items: center; margin-left: auto; }
+.evennia-calendar-filter { display: flex; flex-wrap: wrap; align-items: flex-end; }
 .evennia-calendar-filter > * { margin-right: .5rem; margin-bottom: .5rem; }
+.evennia-calendar-field { flex: 0 1 10rem; min-width: 8rem; }
+.evennia-calendar-field label { margin-bottom: 0; font-size: .85rem; }
 .evennia-calendar-check { display: flex; align-items: center; margin-right: .5rem; margin-bottom: .5rem; font-size: .9rem; }
 .evennia-calendar-check input { margin-right: .25rem; }
 .evennia-calendar-local-time { font-size: .85rem; color: var(--evennia-color-muted, #6c757d); }

@@ -262,7 +262,7 @@ nine; `web/urls.py` mounts the two DRF routers:
 | `/map/`, `/map/<pk>/`, `/map/<pk>/live/` | `evennia_maps` | Plane list, static SVG grid, Leaflet live map |
 | `/regions/`, `/regions/<pk>/` | `evennia_regions` | Region list and detail |
 | `/scenes/…` | `evennia_scenes` | Scene list, detail, logs |
-| `/calendar/…` | `evennia_calendar` | Event list and detail |
+| `/calendar/…` | `evennia_calendar` | Month grid, event list and detail. The list filters by host, attendee, tag, plot, text and dates, as `+calendar/list` does |
 | `/plots/…` | `evennia_plots` | Plot list, detail, updates, tags |
 | `/boards/…` | `evennia_boards` | Board list, board pages, post pages, mark board read, and staff's new board, edit board, archive board and archived boards |
 | `/lore/…` | `evennia_lore` | Compendium, approval queue, version diffs |

@@ -790,6 +790,7 @@ class Suite:
             "%Y-%m-%d %H:%M"
         )
         bob = self.session.host.credentials["bob"]["name"]
+        alice = self.session.host.credentials["alice"]["name"]
         bob_id = self.state()["actors"]["bob"]["id"]
         alice_id = self.state()["actors"]["alice"]["id"]
 
@@ -800,6 +801,8 @@ class Suite:
             return int(re.search(r"Event #([0-9]+)", result["output"]).group(1))
 
         capped = event("Live capped gathering")
+        self.command("alice", "+calendar/search capped", "Live capped gathering")
+        self.command("alice", f"+calendar/list by={alice}", "Live capped gathering")
         self.command("alice", f"+calendar/cap {capped}=1", "cap")
         self.command("alice", f"+rsvp {capped}", "confirmed")
         self.command("bob", f"+rsvp {capped}", "waitlisted at position 1")

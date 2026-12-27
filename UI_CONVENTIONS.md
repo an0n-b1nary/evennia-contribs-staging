@@ -5,8 +5,8 @@ the host game's CSS, design tokens, template partials, or custom template tags.
 It may *read* the shared colour tokens below, always with their default as the
 fallback, so it looks the same when the host defines none. Presentation rules
 are mirrored in each contrib and checked by `scripts/check_templates.py`. Page
-links are the exception: a contrib with a list that spans pages takes those from
-`evennia_links`, and requires it.
+links and the filters in use are the exceptions: a contrib with a list that
+spans pages or takes filters gets those from `evennia_links`, and requires it.
 
 ## Content and metadata
 
@@ -68,6 +68,25 @@ them kept losing the reader's filters on page 2.
   total, so an unfiltered count would give away hidden rows.
 - A game must have `evennia_links` in `INSTALLED_APPS` to use web pages with such
   lists. Say so in the contrib's README.
+
+## Filters
+
+A list declares its filters once, with `ListFilters` from
+`evennia_links.list_filters`. The web page, the API and the game command read
+that declaration.
+
+- Put `evennia_links.web_filters.FilteredListMixin` before `PagedListMixin`.
+  Build the form from `filter_fields`, so a partner's filter shows only when the
+  partner is installed, and include `evennia_links/_filter_chips.html` after it.
+- Filters combine, and the address is the query. Link a name or a tag to its
+  filter with `{% querystring tag=tag.name page=None %}`, which keeps the other
+  filters and goes back to the first page.
+- Every filter in use has a chip that removes it. `other_filters()` adds chips
+  for parameters the view reads itself.
+- A value that can't be used shows no rows and says why. Never show the whole
+  list instead.
+- The empty state says whether the list is empty, nothing matches the filters, or
+  a filter needs fixing.
 
 ## Colours and theming
 

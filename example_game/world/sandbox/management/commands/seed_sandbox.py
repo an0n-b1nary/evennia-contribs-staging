@@ -386,7 +386,7 @@ class Command(BaseCommand):
         counts["exits"] = self._create_exits(rooms)
         counts["objects"] = self._create_plaques(rooms)
         counts["boards"] = self._create_boards(authors)
-        events = self._create_calendar_events()
+        events = self._create_calendar_events(authors)
         counts["calendar_events"] = len(events)
         entries = self._create_lore(authors)
         counts["lore_entries"] = len(entries)
@@ -1265,7 +1265,7 @@ class Command(BaseCommand):
             )
         return len(by_slug)
 
-    def _create_calendar_events(self):
+    def _create_calendar_events(self, authors):
         """One open event and one public lottery event, both in the future.
 
         Both must be in the future or the map never shows them at all: the
@@ -1279,20 +1279,27 @@ class Command(BaseCommand):
         """
         from datetime import UTC, datetime, timedelta
 
-        from evennia_calendar.models import CalendarEvent
+        from evennia_calendar.models import CalendarEvent, EventTag
+        from evennia_links.topics import topic_automation
 
         events = {}
-        for offset, spec in enumerate(content.CALENDAR_EVENTS):
-            events[spec["slug"]] = CalendarEvent.create_event(
-                creator=None,
-                title=spec["title"],
-                # Staggered so the calendar page and the popup have a stable
-                # soonest-first order rather than a pk tiebreak.
-                scheduled_time=datetime.now(UTC) + timedelta(days=7 + offset),
-                description=spec["description"],
-                emphasis=CalendarEvent.Emphasis.FREEFORM,
-                is_staff_event=spec["is_staff_event"],
-            )
+        # Seeded, so nobody following a tag hears that a player posted it.
+        with topic_automation(CalendarEvent):
+            for offset, spec in enumerate(content.CALENDAR_EVENTS):
+                event = CalendarEvent.create_event(
+                    creator=authors[0] if spec["hosted"] and authors else None,
+                    title=spec["title"],
+                    # Staggered so the calendar page and the popup have a stable
+                    # soonest-first order rather than a pk tiebreak.
+                    scheduled_time=datetime.now(UTC) + timedelta(days=7 + offset),
+                    description=spec["description"],
+                    emphasis=CalendarEvent.Emphasis.FREEFORM,
+                    is_staff_event=spec["is_staff_event"],
+                )
+                if spec["tag"]:
+                    # Kept on a reseed: players may have put it on their own events.
+                    event.tags.add(EventTag.objects.get_or_create(name=spec["tag"])[0])
+                events[spec["slug"]] = event
         return events
 
     def _create_lore(self, authors):
@@ -1751,7 +1758,7 @@ class Command(BaseCommand):
         """
         from evennia_calendar.models import SceneCalendarLink
         from evennia_lore.models import LoreRegionLink, LoreSceneLink, PlotLoreLink
-        from evennia_plots.models import PlotThread, ScenePlotLink
+        from evennia_plots.models import PlotCalendarLink, PlotThread, ScenePlotLink
 
         count = 0
         # Lore attaches to a region, not to a room: has_lore lights every room
@@ -1786,6 +1793,11 @@ class Command(BaseCommand):
                 event=events[spec["slug"]], scene_id=scenes[spec["scene_slug"]].pk
             )
             count += 1
+        for spec in content.CALENDAR_EVENTS:
+            if spec["plot"]:
+                plot = PlotThread.objects.get(name=spec["plot"])
+                PlotCalendarLink.create_link(plot, events[spec["slug"]])
+                count += 1
         return count
 
     def _create_private_preview(self, authors):

@@ -74,7 +74,7 @@ from evennia_plots.models import (
     PlotUpdateVersion,
     StoryThread,
 )
-from evennia_plots.permissions import can_manage_arc, get_character_id, is_staff_user
+from evennia_plots.permissions import can_manage_arc, get_character_id, is_staff_user, on_roster
 from evennia_plots.quiet import exclude_quiet, mark_quiet, only_quiet, quiet_after_days
 from evennia_plots.signals import arc_currency_changed, arc_type_changed
 
@@ -108,10 +108,9 @@ def _with_open_thread_counts(queryset):
 
 
 def _projection_character(account):
-    from evennia_links.characters import web_character, web_roster
+    from evennia_links.characters import web_character
 
-    character = web_character(account)
-    return character if character in web_roster(account) else None
+    return on_roster(web_character(account), account)
 
 
 class _PlotTableView:

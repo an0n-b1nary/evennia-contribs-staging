@@ -4,12 +4,14 @@
 
 import django_filters
 
+from evennia_calendar.list_filters import EVENT_FILTERS
 from evennia_calendar.models import CalendarEvent
+from evennia_links.api_filters import ListFilterSet
 
 
-class CalendarEventFilter(django_filters.FilterSet):
-    after = django_filters.DateTimeFilter(field_name="scheduled_time", lookup_expr="gte")
-    before = django_filters.DateTimeFilter(field_name="scheduled_time", lookup_expr="lte")
+class CalendarEventFilter(ListFilterSet):
+    list_filters = EVENT_FILTERS
+
     emphasis = django_filters.CharFilter(field_name="emphasis", lookup_expr="exact")
     is_staff_event = django_filters.BooleanFilter(field_name="is_staff_event")
 

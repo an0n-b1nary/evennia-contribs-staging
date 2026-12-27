@@ -174,6 +174,20 @@ class TestPartnerRunner(unittest.TestCase):
         ):
             runner.building_profile(Path("unused"), ["evennia_maps"], "evennia")
 
+    def test_the_calendar_run_rejects_an_allegedly_absent_importable_partner(self):
+        with tempfile.TemporaryDirectory() as directory:
+            game = Path(directory)
+            (game / "server/conf").mkdir(parents=True)
+            (game / "server/conf/settings.py").write_text("", encoding="utf-8")
+            with (
+                patch.object(runner, "find_spec", return_value=object()),
+                patch.object(runner.shutil, "which", return_value="evennia"),
+                patch.object(runner.subprocess, "run") as launch,
+                self.assertRaisesRegex(ValueError, "evennia_plots is still importable"),
+            ):
+                runner.main([str(game), "--calendar", "present", "--absent", "evennia_plots"])
+            launch.assert_not_called()
+
     def test_building_race_gate_cannot_pass_without_running_tests(self):
         with tempfile.TemporaryDirectory() as directory:
             game = Path(directory)

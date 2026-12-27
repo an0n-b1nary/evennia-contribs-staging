@@ -54,7 +54,7 @@ or `+plot/unfollow` behavior.
 | Dep | Kind | Reason |
 |---|---|---|
 | `evennia>=6.0` | required | framework |
-| `evennia-links>=0.8.22` | required | `AbstractVersion`, `AbstractAuthoredLink`, `connect_soft_ref_cleanup`, `connect_on_ready`, shared web staff policy, page links |
+| `evennia-links>=0.8.24` | required | `AbstractVersion`, `AbstractAuthoredLink`, `connect_soft_ref_cleanup`, `connect_on_ready`, shared web staff policy, page links, list filters |
 | `evennia-accessibility>=0.1` | `[web]` | accessible forms/templates |
 | `djangorestframework>=3.14` | `[web]` | REST API |
 | `django-filter>=23` | `[web]` | `PlotThreadFilter` |
@@ -330,6 +330,22 @@ through a `ScenePlotLink` to a scene held there. Both privacy rules apply:
 
 Active and concluded plots are listed, newest first, up to ten; proposed and archived
 ones are not. Each notes its arc when it has one.
+
+---
+
+## Filtering events by plot
+
+With evennia-calendar 0.6.6+ installed, its event list takes `plot=<number>` on the
+web, in the API and in game (`+calendar/list plot=12`). It uses the plot number
+players see, and finds events linked to the plot or to one of its threads.
+
+Both privacy rules apply. A plot the viewer can't see gives the same empty result as
+a number no plot has. A link to a thread the viewer can't see is ignored. Web staff
+see every link, as in the plots API.
+
+The filter is in `integrations/list_filters.py`, connected through
+`collect_list_filters` from evennia-links. Set `PLOTS_CALENDAR_APP_LABEL` if your
+calendar app has another label.
 
 ---
 

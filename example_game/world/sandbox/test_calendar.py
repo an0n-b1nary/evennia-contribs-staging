@@ -5,6 +5,7 @@
 from datetime import timedelta
 from unittest import mock
 
+from django.core.management import call_command
 from django.utils import timezone
 from evennia.utils.test_resources import EvenniaTest
 from typeclasses.characters import Character
@@ -12,6 +13,7 @@ from typeclasses.rooms import Room
 
 from evennia_calendar.models import RSVP, CalendarEvent, CalendarNotice
 from evennia_calendar.scheduler import promote_waitlist
+from world.sandbox.seeding import SeededSandboxMixin
 
 
 class CalendarNoticeSeams(EvenniaTest):
@@ -154,3 +156,55 @@ class CalendarNoticeSeams(EvenniaTest):
             if call.args and "Connected selection fixture" in str(call.args[0])
         ]
         self.assertEqual(len(hints), 1)
+
+
+class TestEventListFilters(SeededSandboxMixin, EvenniaTest):
+    """The seeded event is found by plot, host and tag wherever events are listed."""
+
+    def queries(self):
+        from evennia_plots.models import PlotThread
+
+        event = CalendarEvent.objects.get(title="Sandbox Kickoff")
+        plot = PlotThread.objects.get(name="The Founding Storm")
+        self.assertTrue(event.creator_name)
+        return {"plot": plot.plot_number, "by": event.creator_name, "tag": "Founding"}
+
+    def test_the_web_page(self):
+        for name, value in self.queries().items():
+            with self.subTest(name=name):
+                response = self.client.get("/calendar/list/", {name: value})
+                self.assertContains(response, "Sandbox Kickoff")
+                self.assertNotContains(response, "Staff Briefing")
+                self.assertContains(response, 'aria-label="Remove filter')
+
+    def test_the_command(self):
+        for name, value in self.queries().items():
+            with self.subTest(name=name), mock.patch.object(self.char1, "msg") as message:
+                self.char1.execute_cmd(f"+calendar/list {name}={value}")
+                shown = str(message.call_args)
+                self.assertIn("Sandbox Kickoff", shown)
+                self.assertNotIn("Staff Briefing", shown)
+
+    def test_the_api(self):
+        from rest_framework.test import APIRequestFactory, force_authenticate
+
+        from evennia_calendar.api.views import CalendarEventViewSet
+
+        for name, value in self.queries().items():
+            with self.subTest(name=name):
+                request = APIRequestFactory().get("/", {name: value})
+                force_authenticate(request, self.account)
+                response = CalendarEventViewSet.as_view({"get": "list"})(request)
+                titles = [event["title"] for event in response.data["results"]]
+                self.assertEqual(titles, ["Sandbox Kickoff"])
+
+    def test_seeding_again_leaves_one_tag_and_one_link(self):
+        from evennia_calendar.models import EventTag
+        from evennia_plots.models import PlotCalendarLink
+
+        tag = EventTag.objects.get(name="Founding")
+        call_command("seed_sandbox", verbosity=0)
+        self.assertEqual(EventTag.objects.get(name="Founding").pk, tag.pk)
+        event = CalendarEvent.objects.get(title="Sandbox Kickoff")
+        self.assertEqual([link.event_id for link in PlotCalendarLink.objects.all()], [event.pk])
+        self.assertEqual(list(event.tags.all()), [tag])
