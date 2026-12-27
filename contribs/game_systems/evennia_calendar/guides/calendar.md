@@ -8,9 +8,22 @@ summary: Scheduling an event, the three ways to RSVP, and how lotteries and prio
 The calendar holds upcoming events: a festival, a trial, a hunt. Anyone can schedule one, and the website shows them as a month grid or a list.
 
 - `+calendar` lists upcoming events, and `+calendar/view <id>` shows one with its RSVPs.
+- `+calendar/past` lists past events, most recent first.
 - `+calendar/create <title>` schedules an event.
 - `+rsvp <id>` signs you up, and `+rsvp/cancel <id>` takes you off.
 - `+rsvp/confirm <id>` confirms a place you've been offered.
+
+## Finding events
+
+- `+calendar/search <text>` looks in titles and descriptions.
+- `+calendar/list by=<name>` shows events that character hosts.
+- `+calendar/list with=<name>` shows events that character has a confirmed place at.
+- `+calendar/list tag=<name>` shows events with that tag.
+- `+calendar/list plot=<number>` shows a plot's events, in a game with plots.
+
+These list upcoming events. For past ones, use `+calendar/past` the same way: `+calendar/past by=<name>`. Type the whole name, or `me` for yourself: `+calendar/list with=me`.
+
+In a list, click a host or a tag to see its other events. The website has the same filters. There you can combine them, and pick dates too.
 
 ## Three ways to RSVP
 

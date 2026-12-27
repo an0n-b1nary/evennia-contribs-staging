@@ -49,6 +49,7 @@ from evennia_calendar.forms import (
     EventTagForm,
     ExclusionForm,
 )
+from evennia_calendar.list_filters import EVENT_FILTERS
 from evennia_calendar.models import (
     RSVP,
     CalendarEvent,
@@ -61,6 +62,7 @@ from evennia_calendar.models import (
 )
 from evennia_calendar.permissions import get_character_id, is_staff_user
 from evennia_links.characters import web_character
+from evennia_links.web_filters import FilteredListMixin
 from evennia_links.web_paging import SITE_PAGE_SIZE, PagedListMixin
 
 
@@ -154,47 +156,80 @@ class CalendarMonthView(TemplateView):
         return context
 
 
-class CalendarListView(PagedListMixin, ListView):
-    """Chronological list of upcoming (and optionally past) events."""
+class CalendarListView(FilteredListMixin, PagedListMixin, ListView):
+    """Chronological list of events: upcoming, past, or between two dates."""
 
     model = CalendarEvent
     template_name = "evennia_calendar/calendar_list.html"
     context_object_name = "events"
     paginate_by = SITE_PAGE_SIZE
     page_noun = "events"
+    list_filters = EVENT_FILTERS
 
     def get_queryset(self):
-        qs = CalendarEvent.objects.filter(is_cancelled=False).prefetch_related("tags", "cluster")
-        if self.request.GET.get("past"):
-            qs = qs.filter(scheduled_time__lt=timezone.now()).order_by("-scheduled_time")
+        params = self.request.GET
+        events = (
+            CalendarEvent.objects.filter(is_cancelled=False)
+            .select_related("cluster")
+            .prefetch_related("tags")
+        )
+        now = timezone.now()
+        dated = {active.item.name for active in self.reading.active} & {"after", "before"}
+        if params.get("past"):
+            events = events.filter(scheduled_time__lt=now).order_by("-scheduled_time", "-pk")
+        elif dated:
+            events = events.order_by("scheduled_time", "pk")
         else:
-            qs = qs.filter(scheduled_time__gte=timezone.now()).order_by("scheduled_time")
-        emphasis = self.request.GET.get("emphasis")
-        if emphasis:
-            qs = qs.filter(emphasis=emphasis)
-        tag = self.request.GET.get("tag")
-        if tag:
-            qs = qs.filter(tags__name__iexact=tag).distinct()
-        if self.request.GET.get("staff"):
-            qs = qs.filter(is_staff_event=True)
-        if self.request.GET.get("clustered"):
-            qs = qs.filter(cluster__isnull=False)
-        return qs
+            events = events.filter(scheduled_time__gte=now).order_by("scheduled_time", "pk")
+        if params.get("emphasis"):
+            events = events.filter(emphasis=params["emphasis"])
+        if params.get("staff"):
+            events = events.filter(is_staff_event=True)
+        if params.get("clustered"):
+            events = events.filter(cluster__isnull=False)
+        return self.filter_list(events)
+
+    def other_filters(self):
+        params = self.request.GET
+        emphasis = params.get("emphasis")
+        label = dict(CalendarEvent.Emphasis.choices).get(emphasis, emphasis)
+        texts = {
+            "emphasis": f"Emphasis: {label}",
+            "staff": "Staff events",
+            "clustered": "Clusters only",
+            "past": "Past events",
+        }
+        return [(name, text) for name, text in texts.items() if params.get(name)]
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["page_title"] = "Event Calendar — List"
         context["tags"] = EventTag.objects.all()
+        context["tag_options"] = self._tag_options([tag.name for tag in context["tags"]])
         context["emphasis_choices"] = CalendarEvent.Emphasis.choices
         context["filters"] = {
-            "past": self.request.GET.get("past", ""),
-            "emphasis": self.request.GET.get("emphasis", ""),
-            "tag": self.request.GET.get("tag", ""),
-            "staff": self.request.GET.get("staff", ""),
-            "clustered": self.request.GET.get("clustered", ""),
+            name: self.request.GET.get(name, "")
+            for name in ("past", "emphasis", "staff", "clustered")
         }
         context["is_staff"] = is_staff_user(self.request)
         return context
+
+    def _tag_options(self, names):
+        """Return ``(name, selected)`` for the tag box.
+
+        The value asked for is always one of them, so sending the form again
+        keeps it even when no tag has that name.
+        """
+        wanted = next((item.raw for item in self.reading.active if item.item.name == "tag"), None)
+        if wanted is None:
+            chosen = None
+        elif wanted in names:
+            chosen = wanted
+        else:
+            chosen = next((name for name in names if name.lower() == wanted.lower()), wanted)
+            if chosen not in names:
+                names = [*names, chosen]
+        return [(name, name == chosen) for name in names]
 
 
 class CalendarEventDetailView(DetailView):

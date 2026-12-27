@@ -9,6 +9,19 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.6] - 2026-12-26
+
+- The event list takes the same filters on the web, in the API and in game: `q=`, `by=`, `with=` and `tag=`, and `after=` and `before=` on the web and in the API. `by=me` and `with=me` find your own events. With evennia-plots 0.8.12 there is also `plot=`.
+- Add `+calendar/list <filter>=<value>` and `+calendar/search <text>`. `+calendar/past` takes the same filters.
+- **Changed:** `+calendar` and `+calendar/past` show every event, a page at a time, instead of the first 30. Hosts and tags are clickable, and the list ends with a link to its web page.
+- **Changed:** `+calendar <filter>=<value>` works like `+calendar/list`. Text after a bare `+calendar` used to be ignored. `/s` is no longer short for `/staff`, now that there is `/search`.
+- The web list shows each filter in use with a link that removes it, and has a Host column. Tag links keep the other filters. Giving a date lists past and upcoming events.
+- **Changed:** `before=<date>` in the API includes that whole day. `after` and `before` take ISO dates only, not forms such as `10/25/2006`.
+- **Fixed:** the API applies its filters in a game that sets its own `REST_FRAMEWORK`. Events at the same time keep their order from page to page.
+- The "View event" action on a notice sends `+calendar/view <id>`.
+- Names and titles in the in-game list are shown as plain text.
+- Requires evennia-links 0.8.24.
+
 ## [0.6.5] - 2026-12-25
 
 ### Fixed

@@ -10,10 +10,11 @@ Event calendar system for Evennia games. Provides in-game commands (`+calendar`,
 - **Anti-favoritism guard:** `is_staff_event` flag blocks pre-inviting on both commands and web views
 - **Thematic tags:** staff-managed canonical tag list prevents name drift
 - **Mutual exclusion:** pairs of events where a player can only attend one
-- **Web UI:** month grid, list view (with filters), detail, cluster, and all authoring views
-- **REST API:** `CalendarEventViewSet` with date/emphasis/staff-event filters
+- **Web UI:** month grid, list view, detail, cluster, and all authoring views
+- **REST API:** `CalendarEventViewSet`
+- **Event filters:** by host, attendee, tag, text and dates, the same on the web, in the API and in game
 - **Accessibility-aware commands:** optional `evennia-accessibility` integration for screenreader mode
-- **Shared web staff policy:** HTTP staff checks use `evennia-links>=0.8.22`; `CALENDAR_STAFF_LOCK` remains for in-game authoring.
+- **Shared web staff policy:** HTTP staff checks use `evennia-links>=0.8.24`; `CALENDAR_STAFF_LOCK` remains for in-game authoring.
 
 ## Requirements
 
@@ -21,7 +22,7 @@ Event calendar system for Evennia games. Provides in-game commands (`+calendar`,
 
 ```
 evennia>=6.0
-evennia-links>=0.8.22
+evennia-links>=0.8.24
 ```
 
 ### Web + API (`[web]` extra)
@@ -47,7 +48,7 @@ pip install "evennia-calendar[web]"   # + web UI and REST API
 INSTALLED_APPS = [
     ...
     "evennia_calendar",
-    "evennia_links",  # the web pages take their page links from it
+    "evennia_links",  # the web pages take their page links and filters from it
 ]
 ```
 
@@ -107,6 +108,37 @@ urlpatterns = [
     *calendar_api_urls,
 ]
 ```
+
+## Filtering events
+
+The event list takes the same filters on the web (`/calendar/list/?by=Ana`), in
+the API and in game (`+calendar/list by=Ana`).
+
+| Filter | Finds events | Web and API | Game |
+|---|---|---|---|
+| `q=<text>` | with the text in the title or description | yes | yes, also `+calendar/search <text>` |
+| `by=<name>` | by the host's name on the event | yes | yes |
+| `with=<name>` | someone has a confirmed RSVP for | yes | yes |
+| `tag=<name>` | with this tag | yes | yes |
+| `after=<date>`, `before=<date>` | from or until a day | yes | no |
+| `plot=<number>` | linked to a plot, with `evennia-plots` installed | yes | yes |
+
+- Names and tags are whole and ignore case. A name matches the one stored on the
+  event or the RSVP, so it doesn't follow a character who changes their name.
+  `me` is the viewer's own character, under any name.
+- Dates are UTC and cover the whole day. A full ISO date and time also works.
+- The web and the API combine filters. In game one applies at a time.
+- The web page lists upcoming events, or past ones with `past=1`. Giving `after`
+  or `before` lists every event in that range instead. The API always covers past
+  and upcoming events.
+- In game, `+calendar`, `+calendar/list` and `+calendar/search` cover upcoming
+  events, and `+calendar/past` takes the same filters over past ones. Each list
+  ends with a link to the same list on the web, if the game has the web pages.
+- A value that can't be used, such as `after=soon`, shows no events and says why.
+  In the API it is a 400.
+
+The filters are declared once, in `evennia_calendar/list_filters.py`. See
+"Filtering lists" in the [evennia-links README](../../base_systems/evennia_links/README.md#filtering-lists).
 
 ## Settings
 

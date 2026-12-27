@@ -278,26 +278,16 @@ class TestScreenreaderCommandSeam(EvenniaTest):
                     self.assertEqual(consumer.uses_screenreader(self.char1), expected)
 
     def test_enabled_preference_selects_plain_command_output(self):
-        from datetime import timedelta
-
-        from django.utils import timezone
-
         from evennia_boards.commands import CmdBoard
         from evennia_boards.models import Board
-        from evennia_calendar.commands import CmdCalendar
-        from evennia_calendar.models import CalendarEvent
         from evennia_plots.commands import CmdPlot
         from evennia_plots.models import PlotThread
 
         Board.objects.create(name="Accessible board")
-        CalendarEvent.objects.create(
-            title="Accessible event", scheduled_time=timezone.now() + timedelta(days=1)
-        )
         PlotThread.create_thread(name="Accessible plot", creator=self.char1)
         self.account.options.set("screenreader_mode", "True")
         for command, method, heading in (
             (CmdBoard(), "_list_boards", "Bulletin Boards: 1 board"),
-            (CmdCalendar(), "_list_upcoming", "Upcoming Events: 1 event"),
             (CmdPlot(), "_do_list", "Plots: 1 plot"),
         ):
             with self.subTest(command=command.key):
@@ -306,6 +296,28 @@ class TestScreenreaderCommandSeam(EvenniaTest):
                 with mock.patch.object(self.char1, "msg") as message:
                     getattr(command, method)()
                 self.assertTrue(message.call_args.args[0].startswith(heading))
+
+    def test_enabled_preference_selects_plain_calendar_pages(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+        from evennia.server.inputfuncs import text as typed_text
+
+        from evennia_calendar.models import CalendarEvent
+
+        CalendarEvent.objects.create(
+            title="Accessible event", scheduled_time=timezone.now() + timedelta(days=1)
+        )
+        # Pages are plain only for someone who is connected.
+        if not self.session.puppet:
+            self.account.puppet_object(self.session, self.char1)
+        self.account.options.set("screenreader_mode", "True")
+        with mock.patch.object(self.char1, "msg") as message:
+            typed_text(self.session, "+calendar")
+        shown = message.call_args.kwargs.get("text") or message.call_args.args[0]
+        shown = shown[0] if isinstance(shown, tuple) else shown
+        self.assertTrue(shown.startswith("Upcoming Events: 1 event\n"), shown)
+        self.assertNotIn("---", shown)
 
     def test_commands_import_without_the_optional_accessibility_partner(self):
         import builtins

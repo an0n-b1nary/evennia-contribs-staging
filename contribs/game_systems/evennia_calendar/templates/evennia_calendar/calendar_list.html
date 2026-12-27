@@ -34,52 +34,67 @@
 
 <div class="evennia-calendar-actions">
   <a href="{% url 'evennia_calendar:calendar-month' %}" class="btn btn-sm btn-outline-secondary">Month View</a>
+</div>
 
-  <form method="get" class="evennia-calendar-filter" role="search" aria-label="Filter events">
-    <label for="id_emphasis" class="sr-only">Emphasis</label>
-    <select id="id_emphasis" name="emphasis" class="form-control form-control-sm w-auto">
+<form method="get" class="evennia-calendar-filter" role="search" aria-label="Filter events">
+  {% for field in filter_fields %}
+  {% if field.name == "tag" %}
+  <div class="evennia-calendar-field">
+    <label for="id_tag">{{ field.label }}</label>
+    <select id="id_tag" name="tag" class="form-control form-control-sm">
+      <option value="">Any tag</option>
+      {% for name, selected in tag_options %}
+      <option value="{{ name }}"{% if selected %} selected{% endif %}>{{ name }}</option>
+      {% empty %}
+      <option value="" disabled>No tags available</option>
+      {% endfor %}
+    </select>
+  </div>
+  {% elif field.input_type == "checkbox" %}
+  <label class="evennia-calendar-check">
+    <input type="checkbox" name="{{ field.name }}" value="{{ field.value }}"{% if field.checked %} checked{% endif %}> {{ field.label }}
+  </label>
+  {% else %}
+  <div class="evennia-calendar-field">
+    <label for="id_{{ field.name }}">{{ field.label }}</label>
+    <input type="{{ field.input_type }}" id="id_{{ field.name }}" name="{{ field.name }}" value="{{ field.value }}" placeholder="{{ field.hint|slice:"1:-1" }}" class="form-control form-control-sm">
+  </div>
+  {% endif %}
+  {% endfor %}
+  <div class="evennia-calendar-field">
+    <label for="id_emphasis">Emphasis</label>
+    <select id="id_emphasis" name="emphasis" class="form-control form-control-sm">
       <option value="">Any emphasis</option>
       {% for val, label in emphasis_choices %}
       <option value="{{ val }}" {% if filters.emphasis == val %}selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select>
-
-    <label for="id_tag" class="sr-only">Tag</label>
-    <select id="id_tag" name="tag" class="form-control form-control-sm w-auto">
-      <option value="">Any tag</option>
-      {% for tag in tags %}
-      <option value="{{ tag.name }}" {% if filters.tag == tag.name %}selected{% endif %}>{{ tag.name }}</option>
-      {% empty %}
-      <option value="" disabled>No tags available</option>
-      {% endfor %}
-    </select>
-
-    <label class="evennia-calendar-check">
-      <input type="checkbox" name="staff" value="1" {% if filters.staff %}checked{% endif %}> Staff events
-    </label>
-    <label class="evennia-calendar-check">
-      <input type="checkbox" name="clustered" value="1" {% if filters.clustered %}checked{% endif %}> Clusters only
-    </label>
-    <label class="evennia-calendar-check">
-      <input type="checkbox" name="past" value="1" {% if filters.past %}checked{% endif %}> Past events
-    </label>
-    <button type="submit" class="btn btn-sm btn-primary">Filter</button>
-  </form>
-</div>
+  </div>
+  <label class="evennia-calendar-check">
+    <input type="checkbox" name="staff" value="1" {% if filters.staff %}checked{% endif %}> Staff events
+  </label>
+  <label class="evennia-calendar-check">
+    <input type="checkbox" name="clustered" value="1" {% if filters.clustered %}checked{% endif %}> Clusters only
+  </label>
+  <label class="evennia-calendar-check">
+    <input type="checkbox" name="past" value="1" {% if filters.past %}checked{% endif %}> Past events
+  </label>
+  <button type="submit" class="btn btn-sm btn-primary">Filter</button>
+</form>
+<p class="text-muted small">Dates are UTC and cover the whole day. For host and attending, type a character's full name, or <strong>me</strong> for your own character.</p>
 
 {% if tags %}
 <div class="mb-3" role="navigation" aria-label="Filter by tag">
   <span class="text-muted small mr-2">Filter by tag:</span>
   {% for tag in tags %}
-  <a href="?tag={{ tag.name|urlencode }}"
+  <a href="{% querystring tag=tag.name page=None %}"
      class="badge badge-info text-dark text-decoration-none mr-1">{{ tag.name }}</a>
   {% empty %}<span class="text-muted">No tags available.</span>
   {% endfor %}
-  {% if filters.tag %}
-  <a href="{% url 'evennia_calendar:calendar-list' %}" class="btn btn-sm btn-outline-secondary ml-2 py-0">Clear filter</a>
-  {% endif %}
 </div>
 {% endif %}
+
+{% include "evennia_links/_filter_chips.html" %}
 
 {% if events %}
 <div class="evennia-calendar-table-scroll" role="region" aria-label="Event list" tabindex="0">
@@ -87,6 +102,7 @@
   <thead role="rowgroup">
     <tr role="row">
       <th role="columnheader" scope="col">Event</th>
+      <th role="columnheader" scope="col">Host</th>
       <th role="columnheader" scope="col">Date (UTC)</th>
       <th role="columnheader" scope="col">Local Time</th>
       <th role="columnheader" scope="col">Emphasis</th>
@@ -107,6 +123,11 @@
         <span class="sr-only">Staff lottery event</span>
         {% endif %}
       </td>
+      <td role="cell"><span class="evennia-calendar-cell-label" aria-hidden="true">Host</span>
+        {% if not event.creator_name %}<span class="text-muted">Unattributed</span>
+        {% elif event.creator_name|lower == "me" %}{{ event.creator_name }}
+        {% else %}<a href="{% querystring by=event.creator_name page=None %}">{{ event.creator_name }}</a>{% endif %}
+      </td>
       <td role="cell"><span class="evennia-calendar-cell-label" aria-hidden="true">Date (UTC)</span>{{ event.scheduled_time|date:"Y-m-d H:i" }}</td>
       <td role="cell"><span class="evennia-calendar-cell-label" aria-hidden="true">Local Time</span>
         <span class="evennia-calendar-local-time" data-utc="{{ event.scheduled_time|date:'c' }}">—</span>
@@ -114,7 +135,7 @@
       <td role="cell"><span class="evennia-calendar-cell-label" aria-hidden="true">Emphasis</span>{{ event.get_emphasis_display }}</td>
       <td role="cell"><span class="evennia-calendar-cell-label" aria-hidden="true">Tags</span>
         {% for tag in event.tags.all %}
-        <a href="?tag={{ tag.name|urlencode }}"
+        <a href="{% querystring tag=tag.name page=None %}"
            class="badge badge-info text-dark text-decoration-none mr-1">{{ tag.name }}</a>
         {% empty %}<span class="text-muted">Not recorded</span>{% endfor %}
       </td>
@@ -128,7 +149,12 @@
 {% include "evennia_links/_pagination.html" %}
 
 {% else %}
-<p class="text-muted">No events found matching those filters.</p>
+<p class="text-muted">
+  {% if filter_errors %}No events shown until that's fixed.
+  {% elif filter_chips %}No events found matching those filters.
+  {% else %}No upcoming events.{% if request.user.is_authenticated %} Schedule one with New Event, or <code>+calendar/create &lt;title&gt;=&lt;time&gt;</code> in game.{% endif %}
+  {% endif %}
+</p>
 {% endif %}
 
 <div aria-live="polite" aria-atomic="true" class="sr-only" id="tz-announce"></div>

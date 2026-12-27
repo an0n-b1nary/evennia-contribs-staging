@@ -11,6 +11,7 @@ All endpoints require authentication (SessionAuthentication + IsAuthenticated).
 Privacy filtering: cancelled events are excluded.
 """
 
+from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.viewsets import ReadOnlyModelViewSet
 
 from evennia_calendar.api.filters import CalendarEventFilter
@@ -23,18 +24,27 @@ class CalendarEventViewSet(ReadOnlyModelViewSet):
     """
     Non-cancelled calendar events.
 
-    Filtering:
-        after=YYYY-MM-DDTHH:MM:SS
-        before=YYYY-MM-DDTHH:MM:SS
+    Filtering (all given filters must match):
+        q=<text>           title or description
+        by=<name>|me       host
+        with=<name>|me     someone with a confirmed RSVP
+        tag=<name>
+        after=YYYY-MM-DD   from the start of that day (UTC)
+        before=YYYY-MM-DD  to the end of that day (UTC)
+        plot=<number>      with evennia-plots installed
         emphasis=combat|skill|social|freeform
         is_staff_event=true|false
+
+    `after` and `before` also take a full ISO date and time, such as
+    2026-11-01T20:00Z. A value that can't be used is a 400.
     """
 
     serializer_class = CalendarEventSerializer
+    filter_backends = [DjangoFilterBackend]  # noqa: RUF012
     filterset_class = CalendarEventFilter
     pagination_class = CalendarCursorPagination
     ordering_fields = ["scheduled_time", "created_at"]  # noqa: RUF012
     ordering = ["scheduled_time"]  # noqa: RUF012
 
     def get_queryset(self):
-        return CalendarEvent.objects.filter(is_cancelled=False).order_by("scheduled_time")
+        return CalendarEvent.objects.filter(is_cancelled=False).order_by("scheduled_time", "pk")

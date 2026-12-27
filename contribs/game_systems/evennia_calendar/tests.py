@@ -951,10 +951,14 @@ class TestCmdCalendar(EvenniaTest):
 
         cmd = CmdCalendar()
         cmd.caller = self.char1
+        cmd.session = None
         cmd.switches = []
         cmd.args = ""
-        cmd.func()
-        self.assertTrue(True)  # No exception raised.
+        with patch.object(self.char1, "msg") as msg:
+            cmd.func()
+        msg.assert_called_once_with(
+            "No upcoming events. Use |w+calendar/create <title>|n to schedule one."
+        )
 
     def test_view_invalid_id(self):
         from evennia_calendar.commands import CmdCalendar

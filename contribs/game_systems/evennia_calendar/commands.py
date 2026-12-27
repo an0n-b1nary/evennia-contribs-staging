@@ -18,6 +18,10 @@ from evennia.commands.default.muxcommand import MuxCommand
 from evennia.utils.eveditor import EvEditor
 
 from evennia_links.command_syntax import StrictSwitchMixin
+from evennia_links.game_filters import filter_help, query_url, read_query, text_query
+from evennia_links.game_paging import page_list
+from evennia_links.game_text import command_link, plain, web_link
+from evennia_links.list_filters import ME, FilterError
 
 try:
     from evennia_accessibility import uses_screenreader
@@ -122,6 +126,46 @@ def _format_event_row(event):
         f"{event.title[:40]:<40}"
         f"{past_tag}{staff_tag}{cluster_tag}"
     )
+
+
+def _event_rows(rows, simple, command):
+    """One page of a list. Hosts and tags run `command` with their filter.
+
+    `simple` is for a screen reader: no rules or padding.
+    """
+    lines = [] if simple else ["|b" + "-" * 70 + "|n"]
+    for event in rows:
+        number = f"#{event.pk}"
+        when = f"{event.scheduled_time:%Y-%m-%d %H:%M} UTC"
+        name = event.creator_name
+        if not name:
+            host = "Unattributed"
+        elif name.strip().lower() == ME:
+            host = plain(name)  # by=me would find the reader's own events
+        else:
+            host = command_link(f"{command} by={name}", name)
+        tags = ", ".join(
+            command_link(f"{command} tag={tag.name}", tag.name) for tag in event.tags.all()
+        )
+        marks = [event.get_emphasis_display()]
+        if event.is_staff_event:
+            marks.append("staff lottery")
+        if event.is_clustered:
+            marks.append(f"cluster: {plain(event.cluster.title)}")
+        link = command_link(f"+calendar/view {event.pk}", number)
+        if simple:
+            lines.append(f"{link}: {plain(event.title)}, {when}, {', '.join(marks)}")
+            indent = ""
+        else:
+            indent = " " * 7
+            gap = " " * max(1, 6 - len(number))
+            lines.append(f" |w{link}|n{gap}{when}  |w{plain(event.title)}|n")
+            lines.append(f"{indent}{', '.join(marks)}")
+        lines.append(f"{indent}Host: {host}. Tags: {tags or 'none'}.")
+    if not simple:
+        lines.append("|b" + "-" * 70 + "|n")
+    lines.append("Use +calendar/view <id> for details and RSVP status.")
+    return "\n".join(lines)
 
 
 def _format_event_detail(event, sr_mode=False):
@@ -307,8 +351,11 @@ class CmdCalendar(StrictSwitchMixin, MuxCommand):
 
     Usage:
         +calendar                           - Upcoming events
+        +calendar/list <filter>=<value>     - Upcoming events that match a filter
+        +calendar/search <text>             - Upcoming events with this text
         +calendar/mine                      - Your upcoming hosted events and current RSVPs
-        +calendar/past                      - Past events
+        +calendar/past                      - Past events, most recent first
+        +calendar/past <filter>=<value>     - Past events that match a filter
         +calendar/view <id>                 - Event details and RSVP list
         +calendar/create <title>=<time>     - Schedule a new event (opens editor)
         +calendar/edit <id>                 - Edit your event description
@@ -319,6 +366,10 @@ class CmdCalendar(StrictSwitchMixin, MuxCommand):
         +calendar/tags                      - List all available thematic tags
         +calendar/exclusive <id>=<id>       - Declare mutual exclusion
         +calendar/staff <id>                - Toggle staff-event lottery mode
+
+    Filter by host (by=<name>), by someone with a confirmed place
+    (with=<name>), by tag (tag=<name>) or by text in the title or description
+    (q=<text>), one at a time. "me" means you: +calendar/list with=me.
 
     Use +cluster to manage related events and submit ranked preferences.
 
@@ -340,6 +391,8 @@ class CmdCalendar(StrictSwitchMixin, MuxCommand):
     locks = "cmd:all()"
 
     switch_options = (
+        "list",
+        "search",
         "mine",
         "past",
         "view",
@@ -354,15 +407,22 @@ class CmdCalendar(StrictSwitchMixin, MuxCommand):
         "staff",
     )
 
+    def get_help(self, caller, cmdset):
+        from evennia_calendar.list_filters import EVENT_FILTERS
+
+        return f"{super().get_help(caller, cmdset)}\n\nFilters: {filter_help(EVENT_FILTERS)}"
+
     def func(self):
         sw = self.switches
 
-        if not sw:
-            self._list_upcoming()
+        if not sw or "list" in sw:
+            self._list()
+        elif "search" in sw:
+            self._list(search=True)
         elif "mine" in sw:
             self._list_mine()
         elif "past" in sw:
-            self._list_past()
+            self._list(past=True)
         elif "view" in sw:
             self._view()
         elif "create" in sw:
@@ -390,45 +450,55 @@ class CmdCalendar(StrictSwitchMixin, MuxCommand):
     # Listing
     # ------------------------------------------------------------------
 
-    def _list_upcoming(self):
+    def _list(self, *, past=False, search=False):
+        """Show upcoming or past events a page at a time, filtered by the arguments."""
         from django.utils import timezone
+        from evennia.utils.utils import crop
 
+        from evennia_calendar.list_filters import EVENT_FILTERS
         from evennia_calendar.models import CalendarEvent
 
-        events = CalendarEvent.objects.filter(
-            is_cancelled=False,
-            scheduled_time__gte=timezone.now(),
-        ).order_by("scheduled_time")[:30]
-
-        if not events:
-            self.caller.msg("No upcoming events. Use |w+calendar/create <title>|n to schedule one.")
+        read = text_query if search else read_query
+        try:
+            query = read(EVENT_FILTERS, self.caller, self.args)
+        except FilterError as error:
+            self.caller.msg(error.message)
+            return
+        if search and not query.text:
+            self.caller.msg("Usage: +calendar/search <text>")
             return
 
-        if uses_screenreader(self.caller):
-            count = len(events)
-            lines = [f"Upcoming Events: {count} event{'s' if count != 1 else ''}"]
-            for ev in events:
-                staff_tag = " [staff lottery]" if ev.is_staff_event else ""
-                cluster_tag = f" [cluster: {ev.cluster.title}]" if ev.is_clustered else ""
-                lines.append(
-                    f"  #{ev.pk}: {ev.title}"
-                    f" — {ev.scheduled_time.strftime('%Y-%m-%d %H:%M')} UTC,"
-                    f" {ev.get_emphasis_display()}{staff_tag}{cluster_tag}"
-                )
-            self.caller.msg("\n".join(lines))
-            return
+        now = timezone.now()
+        events = (
+            CalendarEvent.objects.filter(query.condition, is_cancelled=False)
+            .select_related("cluster")
+            .prefetch_related("tags")
+        )
+        if past:
+            events = events.filter(scheduled_time__lt=now).order_by("-scheduled_time", "-pk")
+            title, command = "Past Events (most recent first)", "+calendar/past"
+            empty = "No past events found."
+        else:
+            events = events.filter(scheduled_time__gte=now).order_by("scheduled_time", "pk")
+            title, command = "Upcoming Events", "+calendar/list"
+            empty = "No upcoming events. Use |w+calendar/create <title>|n to schedule one."
+        if query.text:
+            text = plain(crop(query.text, width=60, suffix="..."))
+            title = f"{title}, {text}"
+            empty = f"No {'past' if past else 'upcoming'} events match {text}."
 
-        sep = "|b" + "-" * 70 + "|n"
-        lines = [
-            "|b" + "=" * 70 + "|n",
-            "  Upcoming Events",
-            sep,
-        ]
-        for ev in events:
-            lines.append(_format_event_row(ev))
-        lines.append(sep)
-        lines.append("Use |w+calendar/view <id>|n for details and RSVP status.")
-        self.caller.msg("\n".join(lines))
+        params = {**query.params, "past": "1"} if past else query.params
+        url = query_url("evennia_calendar:calendar-list", params)
+        page_list(
+            self.caller,
+            events,
+            lambda rows, simple: _event_rows(rows, simple, command),
+            title=title,
+            noun=("event", "events"),
+            empty=empty,
+            footer=f"See this list on the web: {web_link(url, 'open it')}" if url else "",
+            session=self.session,
+        )
 
     def _list_mine(self):
         from django.db.models import Prefetch, Q
@@ -463,45 +533,6 @@ class CmdCalendar(StrictSwitchMixin, MuxCommand):
         if len(lines) == 1:
             lines.append("  No upcoming events you host or have a current RSVP for.")
         lines.append("Pending ranked applications: +cluster/mine <cluster id>.")
-        self.caller.msg("\n".join(lines))
-
-    def _list_past(self):
-        from django.utils import timezone
-
-        from evennia_calendar.models import CalendarEvent
-
-        events = CalendarEvent.objects.filter(
-            is_cancelled=False,
-            scheduled_time__lt=timezone.now(),
-        ).order_by("-scheduled_time")[:30]
-
-        if not events:
-            self.caller.msg("No past events found.")
-            return
-
-        if uses_screenreader(self.caller):
-            count = len(events)
-            lines = [f"Past Events (most recent first): {count} event{'s' if count != 1 else ''}"]
-            for ev in events:
-                staff_tag = " [staff lottery]" if ev.is_staff_event else ""
-                cluster_tag = f" [cluster: {ev.cluster.title}]" if ev.is_clustered else ""
-                lines.append(
-                    f"  #{ev.pk}: {ev.title}"
-                    f" — {ev.scheduled_time.strftime('%Y-%m-%d %H:%M')} UTC,"
-                    f" {ev.get_emphasis_display()}{staff_tag}{cluster_tag}"
-                )
-            self.caller.msg("\n".join(lines))
-            return
-
-        sep = "|b" + "-" * 70 + "|n"
-        lines = [
-            "|b" + "=" * 70 + "|n",
-            "  Past Events (most recent first)",
-            sep,
-        ]
-        for ev in events:
-            lines.append(_format_event_row(ev))
-        lines.append(sep)
         self.caller.msg("\n".join(lines))
 
     # ------------------------------------------------------------------
