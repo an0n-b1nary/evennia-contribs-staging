@@ -98,6 +98,37 @@ class TestFrontier(EvenniaCommandTestMixin, EvenniaTest):
             project.owner, project, expected_version=project.version, acknowledgement=ACK
         )
 
+    def test_frontier_category_takes_precedence_over_legacy_home_or_shop_purpose(self):
+        from .categories import GRID_EXPANSION, snapshot_category_label
+        from .command_support import candidate_text
+        from .frontier_views import ProjectControlForm
+
+        part_form = ProjectControlForm(
+            project=self.project,
+            actor=self.char2,
+            actions=["interior"],
+            selected="interior",
+        ).as_p()
+        self.assertIn("Private residence", part_form)
+        self.assertIn("Public shop or hangout", part_form)
+        self.assertIn("overall settlement remains a Grid expansion", part_form)
+
+        for purpose in ("home", "shop"):
+            self.project.refresh_from_db()
+            services.edit_project(
+                self.char2,
+                self.project,
+                purpose=purpose,
+                expected_version=self.project.version,
+            )
+            self.project.refresh_from_db()
+            candidate = services.snapshot(self.project)
+            self.assertEqual(self.project.category_label, GRID_EXPANSION)
+            self.assertEqual(snapshot_category_label(candidate), GRID_EXPANSION)
+            self.assertIn("Category: Grid expansion", candidate_text(candidate))
+        submission = self.submit()
+        self.assertEqual(submission.category_label, GRID_EXPANSION)
+
     def approve(self, project=None, submission=None):
         project = project or self.project
         submission = submission or self.submit(project)
@@ -665,6 +696,7 @@ class TestFrontier(EvenniaCommandTestMixin, EvenniaTest):
 
         self.interior()
         response = self.web(frontier_views.collaboration_detail, self.recipient, pk=self.project.pk)
+        self.assertContains(response, "Category: Grid expansion")
         self.assertContains(response, "Small home")
         self.assertContains(response, "Accept my proposed ownership")
         self.assertFalse(can_enter(self.recipient, self.entry.room))
@@ -949,6 +981,7 @@ class TestFrontier(EvenniaCommandTestMixin, EvenniaTest):
         self.project.refresh_from_db()
         shown = self.call(CmdCollab(), f"/candidate {self.project.pk}", caller=self.collaborator)
         self.assertIn(self.project.name, shown)
+        self.assertIn("Category: Grid expansion", shown)
         self.acknowledge_all()
         result = self.approve()
         self.call(

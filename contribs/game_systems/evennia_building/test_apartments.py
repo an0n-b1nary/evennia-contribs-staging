@@ -593,12 +593,21 @@ class TestApartments(EvenniaCommandTestMixin, EvenniaTest):
         consent = attachments.request_consent(
             self.tenant, self.project, expected_version=self.project.version
         )
+        services.edit_project(
+            self.tenant,
+            self.project,
+            purpose="shop",
+            expected_version=self.project.version,
+        )
+        consent.refresh_from_db()
+        self.assertEqual(consent.state, "invalidated")
         request = RequestFactory().get("/")
         request.user = self.account
         request.session = {}
         with patch("evennia_building.views.actor_for", return_value=self.char2):
             response = consent_detail(request, consent.pk)
         self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Category: Private residence")
         self.assertContains(response, "Independent apartment")
         self.assertContains(response, "cannot lock")
         self.assertFalse(room_visibility(self.child_entry.room, self.char2))
@@ -644,6 +653,7 @@ class TestApartments(EvenniaCommandTestMixin, EvenniaTest):
         consent = self.project.consents.get()
         shown = self.call(CmdConsent(), str(consent.pk), caller=self.char2)
         self.assertIn("cannot lock", shown)
+        self.assertIn("Category: Private residence", shown)
         preview = self.call(CmdConsent(), f"/grant {consent.pk}", caller=self.char2)
         token = preview.split(f"+consent/grant {consent.pk}=")[-1].split()[0]
         self.call(CmdConsent(), f"/grant {consent.pk}={token}", caller=self.char2)

@@ -515,7 +515,7 @@ def run_staff(command):
         else:
             actor.msg(
                 "\n".join(
-                    f"{row.pk}: {row.project.name}; revision {row.revision}"
+                    f"{row.pk}: {row.project.name}; {row.category_label}; revision {row.revision}"
                     for row in services.pending_submissions()
                 )
                 or "No Building submissions await review."

@@ -1,7 +1,7 @@
 # evennia-building
 
-Version 0.6.0 supplies reviewed private homes, public frontier and mixed
-settlements. Shared authors draft together under the lead's quotas; every
+Version 0.7.4 supplies reviewed private residences, public shops or hangouts,
+grid expansions and mixed settlements. Shared authors draft together under the lead's quotas; every
 contributor acknowledges the exact candidate and content reuse terms. Each
 proposed home owner accepts their own boundary. Staff approve the entire frozen
 project atomically. Public streets have stewards, individual homes have owners,
@@ -74,11 +74,25 @@ JOBS_REQUEST_FORMS = {**JOBS_REQUEST_FORMS, FORM_KEY: FORM}
 
 Settings load before app setup: import the form constants from
 `evennia_building.request_form` (which has no model imports), as the sandbox does.
-Jobs answers are only a summary, fingerprint and snapshot URL; Building retains
-the authoritative room descriptions. Generic Jobs entry points refuse this
-form. Withdrawal leaves the active queue; changes requested permits revision;
-decline requires a new linked ticket. Removing Jobs leaves Building's native
-queue and histories intact. Review and promotion use the same services.
+Jobs answers are the proposal category, summary, fingerprint and snapshot URL;
+Building retains the authoritative room descriptions. Generic Jobs entry points
+refuse this form. Existing saved three-question schemas remain reviewable as
+saved, and their Building links show the frozen category. Hosts that copied the
+form questions into settings must update them from the shipped `FORM` before
+submitting new proposals; an outdated schema cannot accept a new category answer.
+No migration or historical answer rewrite is needed. Withdrawal leaves the
+active queue; changes requested permits revision; decline requires a new linked
+ticket. Removing Jobs leaves Building's native queue and histories intact.
+Review and promotion use the same services.
+
+Proposal categories follow the existing fields: `home` is **Private residence**,
+`shop` is **Public shop or hangout**, and `frontier` is **Grid expansion** even
+when an interior purpose or mixed settlement is present. Grid expansion applies
+to a street extension and to a new settlement alike. Use `+build/purpose` to
+choose an interior purpose and `+frontier/new` for public growth. The category
+is derived from each draft or frozen snapshot, so there is no separate category
+field or migration. These labels guide review and do not change host policy,
+review permissions, or approval requirements.
 
 The content reuse wording/version belong to host settings:
 `BUILDING_REUSE_ACKNOWLEDGEMENT` and `BUILDING_REUSE_VERSION`. Each submission
@@ -238,9 +252,12 @@ promotion date and plane. The read-only `/api/v1/building/frontier/` exposes pub
 rooms and stewardship, excluding private interiors and unpublished proposals.
 Maps' `frontier` overlay carries public provenance and approval metadata.
 
-Upgrade 0.2 with normal migrations. Historical migrations, ordinary interior
-snapshot shape and the stable `building_interior` request form identifier are
-preserved; the 0.4 data migration upgrades stored exit references and their fingerprints.
+Upgrade with normal migrations. This release adds no model migration: historical
+migrations, snapshot shape and the stable `building_interior` request form
+identifier are preserved. Category is derived at display time from saved kind
+and purpose, including snapshots created before frontier kind was added. Existing
+Jobs form schemas and saved answers are left intact; only new submissions use
+the added category question.
 
 ## Fixture consumers
 

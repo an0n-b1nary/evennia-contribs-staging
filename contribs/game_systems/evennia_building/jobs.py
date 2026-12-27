@@ -1,5 +1,7 @@
 """Optional Jobs adapter. Answers identify a Building snapshot, never its content."""
 
+from collections.abc import Mapping
+
 from django.core.exceptions import ValidationError
 
 from evennia_jobs.models import RequestSubmission
@@ -9,13 +11,23 @@ from evennia_jobs.signals import request_approved, request_reviewed, request_wit
 from .models import BuildSubmission
 from .request_form import FORM, FORM_KEY  # noqa: F401
 
+LEGACY_QUESTION_KEYS = frozenset({"snapshot", "summary", "link"})
+CURRENT_QUESTION_KEYS = LEGACY_QUESTION_KEYS | {"category"}
+AUTHENTIC_BINDING_ERROR = (
+    "This ticket is not bound to an authentic Building snapshot. Review it through Building."
+)
 
-def answers_for(submission):
-    return {
+
+def answers_for(submission, *, include_category=True):
+    """Build the exact saved answers for the selected Jobs form generation."""
+    answers = {
         "snapshot": submission.fingerprint,
         "summary": f"{submission.snapshot['name']} — revision {submission.revision}, {len(submission.snapshot['rooms'])} rooms",
         "link": f"/building/submissions/{submission.pk}/",
     }
+    if include_category:
+        answers["category"] = submission.category_label
+    return answers
 
 
 def create_request(submission, actor, previous):
@@ -43,15 +55,34 @@ def _binding(submission):
     if submission.form_key != FORM_KEY:
         return None
     record = BuildSubmission.objects.filter(jobs_submission_id=submission.pk).first()
+    if not record or not isinstance(submission.schema, Mapping):
+        raise ValidationError(AUTHENTIC_BINDING_ERROR)
+    questions = submission.schema.get("questions")
+    if not isinstance(questions, list):
+        raise ValidationError(AUTHENTIC_BINDING_ERROR)
+    keys = []
+    for question in questions:
+        if not isinstance(question, Mapping):
+            raise ValidationError(AUTHENTIC_BINDING_ERROR)
+        key = question.get("key")
+        if not isinstance(key, str) or not key:
+            raise ValidationError(AUTHENTIC_BINDING_ERROR)
+        keys.append(key)
+    if len(keys) != len(set(keys)):
+        raise ValidationError(AUTHENTIC_BINDING_ERROR)
+    question_keys = frozenset(keys)
+    if question_keys == LEGACY_QUESTION_KEYS:
+        include_category = False
+    elif question_keys == CURRENT_QUESTION_KEYS:
+        include_category = True
+    else:
+        raise ValidationError(AUTHENTIC_BINDING_ERROR)
     if (
-        not record
-        or submission.schema.get("owner") != "evennia_building"
+        submission.schema.get("owner") != "evennia_building"
         or submission.job.author_id != record.project.owner_id
-        or submission.answers != answers_for(record)
+        or submission.answers != answers_for(record, include_category=include_category)
     ):
-        raise ValidationError(
-            "This ticket is not bound to an authentic Building snapshot. Review it through Building."
-        )
+        raise ValidationError(AUTHENTIC_BINDING_ERROR)
     return record
 
 

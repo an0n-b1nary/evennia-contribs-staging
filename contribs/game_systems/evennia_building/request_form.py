@@ -9,5 +9,6 @@ FORM = {
         {"key": "snapshot", "label": "Snapshot fingerprint", "type": "text"},
         {"key": "summary", "label": "Proposal", "type": "longtext"},
         {"key": "link", "label": "Building submission page", "type": "text"},
+        {"key": "category", "label": "Category", "type": "text"},
     ],
 }

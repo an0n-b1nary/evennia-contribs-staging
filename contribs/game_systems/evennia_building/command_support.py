@@ -7,6 +7,7 @@ from django.core.exceptions import ValidationError
 from evennia.objects.models import ObjectDB
 
 from . import collaboration, services
+from .categories import snapshot_category_label
 from .models import DraftRoom
 
 SALT = "building-player-confirmation-v1"
@@ -134,6 +135,7 @@ def candidate_text(candidate):
     """Show the complete reviewed content as readable text rather than JSON."""
     lines = [
         f"{candidate['name']} — {candidate.get('kind', 'interior')}, {candidate['purpose']}",
+        f"Category: {snapshot_category_label(candidate)}",
         f"Proposed owner #{candidate['owner']}; anchor #{candidate['anchor']}; entrance {candidate['entrance']}",
         f"Environment inherited: terrain {candidate['terrain']}; region {candidate['region']}",
         f"Environment requested: {candidate['requested_environment']}",

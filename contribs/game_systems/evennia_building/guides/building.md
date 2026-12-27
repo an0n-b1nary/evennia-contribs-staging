@@ -7,7 +7,7 @@ aliases: [homes, property]
 summary: Drafting a home, staff review, and deciding who can come in.
 order: 50
 ---
-You can build a home of your own: draft its rooms, send it to staff for review, and decide who can come in once it is approved. Building costs nothing and grants no general building powers. You can also build an apartment inside someone else's home, with their agreement, or help [[building-frontier|grow the public world]].
+You can draft a **Private residence**, send it to staff for review, and decide who can come in once it is approved. A public-facing interior can be a **Public shop or hangout**. Building costs nothing and grants no general building powers. You can also build an apartment inside someone else's home, with their agreement, or help [[building-frontier|grow the public world]].
 
 - `+build/new The Bakery` starts an interior project. `+build` lists yours.
 - `+build/enter The Bakery` takes you into its draft. Edits use the project and room where you stand.
@@ -16,6 +16,8 @@ You can build a home of your own: draft its rooms, send it to staff for review, 
 - `+build/attach Market Street=The Bakery` chooses the world room and entrance name.
 - `+build/check` shows the whole proposal and review warnings.
 - `+build/submit` previews the exact candidate and content reuse agreement. Repeat the printed command with its token to submit.
+
+`+build/new <name>` starts a Private residence by default. `+build/purpose home` selects Private residence; `+build/purpose shop` selects Public shop or hangout. A shop proposal does not add a selling system. A public street extension or settlement uses the **Grid expansion** category through `+frontier/new`; its size does not change the category. The category appears in your draft, submission preview and staff review. For an interior, describe its purpose and entrance. For a grid expansion, explain how its rooms and routes fit the surrounding world. These prompts are guidance for review, not extra required fields.
 
 The website's Building pages offer the same steps.
 
@@ -27,7 +29,7 @@ To set explicit coordinates or custom door names, start a room plan with `+build
 
 `+build/door Kitchen` joins the current draft room to an existing draft room, using its destination name. `+build/door Kitchen=a serving hatch` sets a custom name. `+build/aliases Kitchen=n,north` sets a door's aliases; commas list aliases only. Door names and aliases must be unambiguous, and a room has at most one door answering `in` and one answering `out`. The entry room reserves the world anchor's name and `out`, `o`, `outside` for its eventual departure.
 
-`+build/purpose shop` proposes a shop instead of a home. Whether it can sell depends on your game. `+build/terrain urban,garden` and `+build/region <region>` request environment changes for staff to approve. `+build/region none` requests no region; `+build/inherit terrain` or `+build/inherit region` restores inheritance for that field.
+`+build/purpose shop` selects Public shop or hangout instead of Private residence. Whether it can sell depends on your game. `+build/terrain urban,garden` and `+build/region <region>` request environment changes for staff to approve. `+build/region none` requests no region; `+build/inherit terrain` or `+build/inherit region` restores inheritance for that field.
 
 ## Review
 
