@@ -9,6 +9,13 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-25
+
+### Fixed
+- Host invitations and waitlist offers now close at the event confirmation
+  deadline, and the web invite action and form show that closed state. If the
+  event is rescheduled during the request, the new time decides.
+
 ## [0.6.4] - 2026-12-25
 
 - **Fixed:** page 2 of the event list keeps the past, staff and clusters-only filters, and a tag with `&` or a space.

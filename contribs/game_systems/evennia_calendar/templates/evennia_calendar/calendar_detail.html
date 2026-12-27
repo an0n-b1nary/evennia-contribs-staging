@@ -70,7 +70,7 @@
 {% if character_id == event.creator_id or is_staff %}
 <div class="evennia-calendar-actions mb-3">
   <a href="{% url 'evennia_calendar:calendar-event-edit' event.pk %}" class="btn btn-sm btn-outline-secondary">Edit</a>
-  {% if not event.is_staff_event %}
+  {% if not event.is_staff_event and event.invitations_open %}
   <a href="{% url 'evennia_calendar:calendar-event-invite' event.pk %}" class="btn btn-sm btn-outline-secondary">Invite</a>
   {% endif %}
   <a href="{% url 'evennia_calendar:calendar-event-tags' event.pk %}" class="btn btn-sm btn-outline-secondary">Tags</a>

@@ -20,7 +20,9 @@ The calendar holds upcoming events: a festival, a trial, a hunt. Anyone can sche
 | **Capped** | First come, first served up to the cap. After that you join a waitlist, and the host can offer a place to the next person on it. |
 | **Lottery** | Staff events. Everyone who signs up goes into a random draw shortly before the event. If you're drawn, you have a limited time to confirm. |
 
-The host of a capped event can invite people ahead of time. A staff event can't be pre-invited, so nobody gets a place by knowing the right person.
+A host can invite people ahead of time, or offer a place to someone on a
+waitlist. Both close 48 hours before the event. A staff event can't be
+pre-invited, so nobody gets a place by knowing the right person.
 
 ## Being told
 
