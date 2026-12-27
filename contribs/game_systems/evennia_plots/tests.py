@@ -29,6 +29,7 @@ from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
+from django.http import Http404
 from django.test import RequestFactory, override_settings
 from django.urls import include, path
 from django.utils import timezone
@@ -44,6 +45,7 @@ from evennia_plots.models import (
     PlotBoardLink,
     PlotBonusCredit,
     PlotCalendarLink,
+    PlotOwner,
     PlotParticipant,
     PlotTag,
     PlotThread,
@@ -1611,7 +1613,7 @@ class TestWebPagesRender(EvenniaTest):
         self.assertIn("The caravan set out.", html)
 
     def test_update_history_renders_its_empty_state(self):
-        html = self._render(
+        html = self._as_owner(
             PlotUpdateHistoryView,
             path_=f"/plots/{self.thread.pk}/updates/{self.update.pk}/history/",
             pk=self.thread.pk,
@@ -1625,7 +1627,7 @@ class TestWebPagesRender(EvenniaTest):
         version = PlotUpdateVersion.create_version(
             parent=self.update, content="An earlier telling.", editor=self.char1
         )
-        html = self._render(
+        html = self._as_owner(
             PlotUpdateHistoryView,
             path_=f"/plots/{self.thread.pk}/updates/{self.update.pk}/history/",
             pk=self.thread.pk,
@@ -1642,7 +1644,7 @@ class TestWebPagesRender(EvenniaTest):
         version = PlotUpdateVersion.create_version(
             parent=self.update, content="An earlier telling.", editor=self.char1
         )
-        html = self._render(
+        html = self._as_owner(
             PlotUpdateDiffView,
             path_=(
                 f"/plots/{self.thread.pk}/updates/{self.update.pk}/diff/{version.version_number}/"
@@ -1653,6 +1655,66 @@ class TestWebPagesRender(EvenniaTest):
         )
         self.assertIn("An earlier telling.", html)
         self.assertIn("The caravan set out.", html)
+
+    def _history_pages(self, update_type):
+        """Yield both history pages of an update char1 wrote and later edited."""
+        update = PlotUpdate.create_update(self.thread, self.char1, "Old text", update_type)
+        update.edit("New text", snapshot_editor=self.char1)
+        kwargs = {"pk": update.thread_id, "update_id": update.pk}
+        yield PlotUpdateHistoryView, kwargs
+        yield PlotUpdateDiffView, {**kwargs, "version_number": 1}
+
+    def test_update_history_opens_for_its_author_participants_and_staff_only(self):
+        from evennia.utils.create import create_object
+
+        def character(key, account=self.account2):
+            made = create_object("evennia.DefaultCharacter", key=key, nohome=True)
+            account.characters.add(made)
+            return made
+
+        stranger = character("Stranger")
+        invited, participant, owner = (character(k) for k in ("Invited", "Player", "Owner"))
+        self.thread.invited_characters.add(invited)
+        PlotParticipant.objects.create(thread=self.thread, character=participant)
+        PlotOwner.objects.create(plot=self.thread, character=owner)
+        writer = character("Writer")
+
+        for update_type in ("ic", "ooc"):
+            for view, kwargs in self._history_pages(update_type):
+                PlotUpdate.objects.filter(pk=kwargs["update_id"]).update(author=writer)
+                for user, puppet in ((None, None), (self.account2, stranger)):
+                    with (
+                        self.subTest(view=view.__name__, type=update_type, puppet=puppet),
+                        self.assertRaises(Http404),
+                    ):
+                        self._render_response(view, user=user, puppet=puppet, **kwargs)
+                readers = [(self.account2, c) for c in (writer, invited, participant, owner)]
+                # Staff who have no part in the plot.
+                readers.append((self.account, character("Helper", self.account)))
+                for user, puppet in readers:
+                    with self.subTest(view=view.__name__, type=update_type, puppet=puppet):
+                        response = self._render_response(view, user=user, puppet=puppet, **kwargs)
+                        self.assertEqual(response.status_code, 200)
+                        self.assertEqual(response["Cache-Control"], "private, no-store")
+
+    def test_a_private_plots_update_history_is_not_on_the_web(self):
+        pages = [page for kind in ("ic", "ooc") for page in self._history_pages(kind)]
+        PlotThread.objects.filter(pk=self.thread.pk).update(privacy="private")
+        PlotOwner.objects.get_or_create(plot=self.thread, character=self.char2)
+        for view, kwargs in pages:
+            for user, puppet in (
+                (None, None),
+                (self.account2, self.char2),
+                (self.account, self.char1),
+            ):
+                with (
+                    self.subTest(view=view.__name__, puppet=puppet),
+                    self.assertRaises(Http404),
+                ):
+                    self._render_response(view, user=user, puppet=puppet, **kwargs)
+        kwargs = {"pk": self.thread.pk, "update_id": self.update.pk}
+        html = self._as_owner(PlotUpdateEditView, **kwargs)
+        self.assertNotIn(f"/updates/{self.update.pk}/history/", html)
 
     # -- arcs and tags (staff) ----------------------------------------------
 

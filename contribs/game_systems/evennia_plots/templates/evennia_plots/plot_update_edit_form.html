@@ -23,7 +23,7 @@
 Block {{ update.block_number }} — {{ update.get_update_type_display }} — by {% if not update.author_id and update.author_name == "Unknown" %}Unattributed{% else %}{{ update.author_name|default:"Unattributed" }}{% endif %}
   on {{ update.created_at|date:"Y-m-d H:i" }} UTC.
   Saving will snapshot the current content in
-  <a href="{% url 'evennia_plots:plot-update-history' thread.pk update.pk %}">version history</a>.
+  {% if thread.privacy == "private" %}version history{% else %}<a href="{% url 'evennia_plots:plot-update-history' thread.pk update.pk %}">version history</a>{% endif %}.
 </p>
 
 {% include "evennia_accessibility/_form_errors.html" with form=form %}

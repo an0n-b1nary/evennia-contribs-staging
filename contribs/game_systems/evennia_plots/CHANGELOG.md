@@ -9,6 +9,15 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.11] - 2026-12-26
+
+### Fixed
+
+- An update's history and diff pages open only for its author, the plot's owners,
+  invited characters and participants, and staff. Anyone with the address could
+  read old and current text, including OOC notes and updates on private plots,
+  whose history isn't shown on the web now.
+
 ## [0.8.10] - 2026-12-26
 
 **Apply the Plots migrations before starting this version.** It can't read arcs
