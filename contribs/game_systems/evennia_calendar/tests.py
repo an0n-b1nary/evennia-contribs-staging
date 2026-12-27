@@ -171,25 +171,30 @@ def _deadline_passes_during_rsvp_write(event):
 
 
 @contextlib.contextmanager
-def _event_moved_up_during_request(event):
-    """Reschedule the event to 24 hours away, behind the request's back.
+def _event_changes_during_request(event, *, on="lookup", **changes):
+    """Change the saved event once, behind the request's back.
 
-    Runs after the request's first RSVP lookup, so the request has already loaded
-    the event and passed its opening deadline check, and has not yet written.
+    With ``on="lookup"`` this follows the request's first RSVP lookup: it has loaded
+    the event and passed its opening checks, and has not yet written. With
+    ``on="write"`` it follows the first RSVP write, and is undone if that is.
     """
-    new_time = _future(24)
     table = connection.ops.quote_name(RSVP._meta.db_table)
-    moved = []
+    fired = []
 
-    def reschedule(execute, sql, params, many, context):
+    def triggers(sql):
+        if on == "lookup":
+            return sql.startswith("SELECT") and f"FROM {table}" in sql
+        return sql.startswith((f"INSERT INTO {table}", f"UPDATE {table}"))
+
+    def change(execute, sql, params, many, context):
         result = execute(sql, params, many, context)
-        if not moved and sql.startswith("SELECT") and f"FROM {table}" in sql:
-            moved.append(new_time)
-            CalendarEvent.objects.filter(pk=event.pk).update(scheduled_time=new_time)
+        if not fired and triggers(sql):
+            fired.append(changes)
+            CalendarEvent.objects.filter(pk=event.pk).update(**changes)
         return result
 
-    with connection.execute_wrapper(reschedule):
-        yield moved
+    with connection.execute_wrapper(change):
+        yield fired
 
 
 # ---------------------------------------------------------------------------
@@ -1433,7 +1438,7 @@ class TestCmdRsvp(EvenniaTest):
                     )
                     before = _rsvp_snapshot(existing)
                 with (
-                    _event_moved_up_during_request(ev) as moved,
+                    _event_changes_during_request(ev, scheduled_time=_future(24)) as moved,
                     patch.object(rsvp_status_changed, "send") as send,
                     patch.object(notices, "notify") as notify,
                     patch.object(self.char1, "msg") as host_msg,
@@ -1441,7 +1446,7 @@ class TestCmdRsvp(EvenniaTest):
                     self._run_rsvp(self.char1, ["invite"], f"{ev.pk}={self.char2.key}")
 
                 ev.refresh_from_db()
-                self.assertEqual([ev.scheduled_time], moved)
+                self.assertEqual([{"scheduled_time": ev.scheduled_time}], moved)
                 if existing:
                     existing.refresh_from_db()
                     self.assertEqual(_rsvp_snapshot(existing), before)
@@ -1468,14 +1473,14 @@ class TestCmdRsvp(EvenniaTest):
         )
         before = _rsvp_snapshot(waiting)
         with (
-            _event_moved_up_during_request(ev) as moved,
+            _event_changes_during_request(ev, scheduled_time=_future(24)) as moved,
             patch.object(waitlist_promoted, "send") as promoted,
             patch.object(self.char1, "msg") as host_msg,
         ):
             self._run_rsvp(self.char1, ["ping"], str(ev.pk))
 
         ev.refresh_from_db()
-        self.assertEqual([ev.scheduled_time], moved)
+        self.assertEqual([{"scheduled_time": ev.scheduled_time}], moved)
         waiting.refresh_from_db()
         self.assertEqual(_rsvp_snapshot(waiting), before)
         self.assertEqual(promoted.call_count, 0)
@@ -1514,6 +1519,272 @@ class TestCmdRsvp(EvenniaTest):
         orig = getattr(cmd_mod, "uses_screenreader", None)
         self.assertIsNotNone(orig)
         self.assertFalse(orig(self.char1))
+
+
+# ---------------------------------------------------------------------------
+# Cancelled events
+# ---------------------------------------------------------------------------
+
+
+class TestCancelledEvents(EvenniaTest):
+    """A cancelled event keeps its RSVPs, but nobody new gets a place on it."""
+
+    cancelled_text = "That event has been cancelled."
+
+    def setUp(self):
+        super().setUp()
+        from evennia.utils.create import create_object
+
+        self.char3 = create_object("typeclasses.characters.Character", key="Char3")
+
+    def _run(self, command, caller, switches, args):
+        """Run a command and return the messages its caller received."""
+        cmd = command()
+        cmd.caller, cmd.switches, cmd.args = caller, switches, args
+        with patch.object(caller, "msg") as msg:
+            cmd.func()
+        return [call.args[0] for call in msg.call_args_list]
+
+    def _run_rsvp(self, caller, switches, args):
+        from evennia_calendar.commands import CmdRsvp
+
+        return self._run(CmdRsvp, caller, switches, args)
+
+    def _sign_up(self, event, character, status):
+        return RSVP.objects.create(
+            event=event,
+            character=character,
+            character_name=character.key if character else "Former guest",
+            status=status,
+            waitlist_position=1 if status == RSVP.Status.WAITLISTED else None,
+        )
+
+    def _snapshots(self, event):
+        return {rsvp.pk: _rsvp_snapshot(rsvp) for rsvp in RSVP.objects.filter(event=event)}
+
+    def _assert_refused(
+        self, caller, switch, event, *, target=None, text=cancelled_text, during=None
+    ):
+        """The command says only ``text``, changes no RSVP and tells nobody.
+
+        ``during`` is an ``_event_changes_during_request`` context to run it in.
+        """
+        from evennia_calendar import notices
+        from evennia_calendar.signals import rsvp_status_changed, waitlist_promoted
+
+        before = self._snapshots(event)
+        notice_count = CalendarNotice.objects.count()
+        args = f"{event.pk}={target.key}" if target else str(event.pk)
+        with (
+            patch.object(rsvp_status_changed, "send") as changed,
+            patch.object(waitlist_promoted, "send") as promoted,
+            patch.object(notices, "notify") as notify,
+            during or contextlib.nullcontext(["not used"]) as fired,
+        ):
+            told = self._run_rsvp(caller, [switch], args)
+        self.assertEqual(len(fired), 1)
+        self.assertEqual(len(told), 1, told)
+        self.assertIn(text, told[0])
+        self.assertEqual(self._snapshots(event), before)
+        self.assertEqual(changed.call_count, 0)
+        self.assertEqual(promoted.call_count, 0)
+        self.assertEqual(notify.call_count, 0)
+        self.assertEqual(CalendarNotice.objects.count(), notice_count)
+
+    # -- already cancelled --------------------------------------------------
+
+    def test_host_invite_is_refused(self):
+        for hours in (96, 24):
+            for status in (None, RSVP.Status.WAITLISTED, RSVP.Status.RELEASED):
+                with self.subTest(hours=hours, status=status):
+                    ev = _make_event(self.char1, hours=hours, participant_cap=3)
+                    if status:
+                        self._sign_up(ev, self.char2, status)
+                    ev.cancel()
+                    self._assert_refused(self.char1, "invite", ev, target=self.char2)
+                    self._assert_refused(self.char1, "invite", ev, target=self.char2)
+
+    def test_host_ping_is_refused(self):
+        for hours in (96, 24):
+            for waiting in (True, False):
+                with self.subTest(hours=hours, waiting=waiting):
+                    ev = _make_event(self.char1, hours=hours, participant_cap=3)
+                    if waiting:
+                        self._sign_up(ev, self.char2, RSVP.Status.WAITLISTED)
+                    ev.cancel()
+                    self._assert_refused(self.char1, "ping", ev)
+                    self._assert_refused(self.char1, "ping", ev)
+
+    def test_confirm_is_refused(self):
+        for status in (RSVP.Status.INVITED, RSVP.Status.LOTTERY_SELECTED):
+            with self.subTest(status=status):
+                ev = _make_event(self.char1, hours=96)
+                self._sign_up(ev, self.char2, status)
+                ev.cancel()
+                self._assert_refused(self.char2, "confirm", ev)
+                self._assert_refused(self.char2, "confirm", ev)
+
+    def test_permission_checks_come_before_the_cancelled_message(self):
+        ev = _make_event(self.char1, hours=96, participant_cap=3)
+        self._sign_up(ev, self.char3, RSVP.Status.WAITLISTED)
+        ev.cancel()
+        own = "your own events"
+        self._assert_refused(self.char2, "invite", ev, target=self.char3, text=own)
+        self._assert_refused(self.char2, "ping", ev, text=own)
+        staff_event = _make_staff_event(self.char1, hours=96)
+        staff_event.cancel()
+        self._assert_refused(
+            self.char1,
+            "invite",
+            staff_event,
+            target=self.char2,
+            text="Staff characters cannot pre-invite",
+        )
+
+    # -- cancelled while the request runs -----------------------------------
+
+    def test_invite_is_undone_when_cancelled_meanwhile(self):
+        """The saved event decides, both before the write and during it."""
+        for on in ("lookup", "write"):
+            for status in (None, RSVP.Status.WAITLISTED, RSVP.Status.RELEASED):
+                with self.subTest(on=on, status=status):
+                    ev = _make_event(self.char1, hours=96, participant_cap=3)
+                    if status:
+                        self._sign_up(ev, self.char2, status)
+                    self._assert_refused(
+                        self.char1,
+                        "invite",
+                        ev,
+                        target=self.char2,
+                        during=_event_changes_during_request(ev, on=on, is_cancelled=True),
+                    )
+
+    def test_ping_is_undone_when_cancelled_meanwhile(self):
+        for on in ("lookup", "write"):
+            with self.subTest(on=on):
+                ev = _make_event(self.char1, hours=96, participant_cap=3)
+                self._sign_up(ev, self.char2, RSVP.Status.WAITLISTED)
+                self._assert_refused(
+                    self.char1,
+                    "ping",
+                    ev,
+                    during=_event_changes_during_request(ev, on=on, is_cancelled=True),
+                )
+
+    def test_confirm_is_undone_when_cancelled_meanwhile(self):
+        for on in ("lookup", "write"):
+            for status in (RSVP.Status.INVITED, RSVP.Status.LOTTERY_SELECTED):
+                with self.subTest(on=on, status=status):
+                    ev = _make_event(self.char1, hours=96)
+                    self._sign_up(ev, self.char2, status)
+                    self._assert_refused(
+                        self.char2,
+                        "confirm",
+                        ev,
+                        during=_event_changes_during_request(ev, on=on, is_cancelled=True),
+                    )
+
+    def test_cancelled_wins_when_the_event_also_moves_past_the_deadline(self):
+        for on in ("lookup", "write"):
+            for switch, target in (("invite", self.char2), ("ping", None)):
+                with self.subTest(on=on, switch=switch):
+                    ev = _make_event(self.char1, hours=96, participant_cap=3)
+                    self._sign_up(ev, self.char2, RSVP.Status.WAITLISTED)
+                    changes = {"is_cancelled": True, "scheduled_time": _future(24)}
+                    self._assert_refused(
+                        self.char1,
+                        switch,
+                        ev,
+                        target=target,
+                        during=_event_changes_during_request(ev, on=on, **changes),
+                    )
+
+    # -- leaving a cancelled event ------------------------------------------
+
+    def _full_event(self):
+        """A one-place event with char2 confirmed and char3 waiting."""
+        ev = _make_event(self.char1, hours=96, participant_cap=1)
+        going = self._sign_up(ev, self.char2, RSVP.Status.CONFIRMED)
+        waiting = self._sign_up(ev, self.char3, RSVP.Status.WAITLISTED)
+        return ev, going, waiting
+
+    def test_cancelling_an_rsvp_moves_the_waitlist_only_on_an_active_event(self):
+        from evennia_calendar import notices
+        from evennia_calendar.signals import waitlist_promoted
+
+        for cancelled in (False, True):
+            with self.subTest(cancelled=cancelled):
+                ev, going, waiting = self._full_event()
+                if cancelled:
+                    ev.cancel()
+                before = _rsvp_snapshot(waiting)
+                with (
+                    patch.object(waitlist_promoted, "send") as promoted,
+                    patch.object(notices, "notify") as notify,
+                ):
+                    told = self._run_rsvp(self.char2, ["cancel"], str(ev.pk))
+                    after_first = self._snapshots(ev)
+                    told_again = self._run_rsvp(self.char2, ["cancel"], str(ev.pk))
+                self.assertEqual(told, [f"|yYour RSVP for '{ev.title}' has been cancelled.|n"])
+                self.assertEqual(told_again, ["You don't have an active RSVP for that event."])
+                self.assertEqual(self._snapshots(ev), after_first)
+                going.refresh_from_db()
+                waiting.refresh_from_db()
+                self.assertEqual(going.status, RSVP.Status.RELEASED)
+                self.assertEqual(notify.call_count, 0)
+                if cancelled:
+                    self.assertEqual(_rsvp_snapshot(waiting), before)
+                    self.assertEqual(promoted.call_count, 0)
+                else:
+                    self.assertEqual(waiting.status, RSVP.Status.CONFIRMED)
+                    self.assertEqual(promoted.call_count, 1)
+
+    def test_no_promotion_when_cancelled_during_the_release(self):
+        """The waitlist follows the saved event, not the one already loaded."""
+        from evennia_calendar.signals import waitlist_promoted
+
+        ev, going, waiting = self._full_event()
+        before = _rsvp_snapshot(waiting)
+        with (
+            _event_changes_during_request(ev, is_cancelled=True) as fired,
+            patch.object(waitlist_promoted, "send") as promoted,
+        ):
+            told = self._run_rsvp(self.char2, ["cancel"], str(ev.pk))
+        self.assertEqual(len(fired), 1)
+        self.assertEqual(told, [f"|yYour RSVP for '{ev.title}' has been cancelled.|n"])
+        going.refresh_from_db()
+        waiting.refresh_from_db()
+        self.assertEqual(going.status, RSVP.Status.RELEASED)
+        self.assertEqual(_rsvp_snapshot(waiting), before)
+        self.assertEqual(promoted.call_count, 0)
+
+        # A caller holding an event loaded before the cancellation.
+        self.assertFalse(ev.is_cancelled)
+        with patch.object(waitlist_promoted, "send") as promoted:
+            promote_waitlist(ev, count=2)
+        waiting.refresh_from_db()
+        self.assertEqual(_rsvp_snapshot(waiting), before)
+        self.assertEqual(promoted.call_count, 0)
+
+    def test_a_restored_event_keeps_its_sign_ups(self):
+        ev = _make_event(self.char1, hours=96, participant_cap=5)
+        invited = self._sign_up(ev, self.char2, RSVP.Status.INVITED)
+        waiting = self._sign_up(ev, self.char3, RSVP.Status.WAITLISTED)
+        for status in RSVP.Status.values:
+            self._sign_up(ev, None, status)
+        before = self._snapshots(ev)
+        ev.cancel()
+        self.assertEqual(self._snapshots(ev), before)
+        self._assert_refused(self.char2, "confirm", ev)
+
+        ev.is_cancelled = False
+        ev.save()
+        self.assertEqual(self._snapshots(ev), before)
+        self._run_rsvp(self.char2, ["confirm"], str(ev.pk))
+        invited.refresh_from_db()
+        waiting.refresh_from_db()
+        self.assertEqual(invited.status, RSVP.Status.CONFIRMED)
+        self.assertEqual(_rsvp_snapshot(waiting), before[waiting.pk])
 
 
 # ---------------------------------------------------------------------------
@@ -2208,7 +2479,7 @@ class TestWebPagesRender(EvenniaTest):
 
         ev = _make_event(self.char2, title="Moved Invite", hours=96)
         with (
-            _event_moved_up_during_request(ev) as moved,
+            _event_changes_during_request(ev, scheduled_time=_future(24)) as moved,
             patch.object(notices, "notify") as notify,
         ):
             response = self._dispatch_at(
@@ -2223,7 +2494,7 @@ class TestWebPagesRender(EvenniaTest):
             )
 
         ev.refresh_from_db()
-        self.assertEqual([ev.scheduled_time], moved)
+        self.assertEqual([{"scheduled_time": ev.scheduled_time}], moved)
         self.assertEqual(response.status_code, 200)
         html = response.content.decode()
         self.assertIn("Invitations close 48 hours before the event", html)
@@ -2231,6 +2502,69 @@ class TestWebPagesRender(EvenniaTest):
         self.assertNotIn("Send Invite", html)
         self.assertFalse(RSVP.objects.filter(event=ev).exists())
         self.assertEqual(notify.call_count, 0)
+
+    @override_settings(ROOT_URLCONF=__name__)
+    def test_invite_post_is_refused_when_the_event_is_cancelled_meanwhile(self):
+        """A web invitation follows the saved event and says it was cancelled."""
+        self._check_invite_post_is_cancelled(is_cancelled=True)
+
+    @override_settings(ROOT_URLCONF=__name__)
+    def test_invite_post_shows_cancelled_when_the_event_is_also_past_the_deadline(self):
+        self._check_invite_post_is_cancelled(is_cancelled=True, scheduled_time=_future(24))
+
+    def _check_invite_post_is_cancelled(self, **changes):
+        from evennia_calendar import notices
+
+        for on in ("lookup", "write"):
+            with self.subTest(on=on):
+                ev = _make_event(self.char2, title="Called Off", hours=96)
+                with (
+                    _event_changes_during_request(ev, on=on, **changes) as fired,
+                    patch.object(notices, "notify") as notify,
+                ):
+                    response = self._dispatch_at(
+                        EventInviteView,
+                        method="post",
+                        path_=f"/calendar/{ev.pk}/invite/",
+                        when=timezone.now(),
+                        user=self.account2,
+                        puppet=self.char2,
+                        data={"character_name": self.char1.key},
+                        pk=ev.pk,
+                    )
+
+                self.assertEqual(len(fired), 1)
+                self.assertFalse(RSVP.objects.filter(event=ev).exists())
+                self.assertEqual(notify.call_count, 0)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(
+                    response.context_data["form"].non_field_errors(),
+                    ["That event has been cancelled."],
+                )
+                html = response.content.decode()
+                self.assertIn("That event has been cancelled.", html)
+                self.assertNotIn("Invitations close 48 hours", html)
+                self.assertNotIn("Send Invite", html)
+
+    @override_settings(ROOT_URLCONF=__name__)
+    def test_invite_page_is_not_found_for_a_cancelled_event(self):
+        from django.http import Http404
+
+        ev = _make_event(self.char2, title="Called Off", hours=96)
+        ev.cancel()
+        for method in ("get", "post"):
+            with self.subTest(method=method), self.assertRaises(Http404):
+                self._dispatch_at(
+                    EventInviteView,
+                    method=method,
+                    path_=f"/calendar/{ev.pk}/invite/",
+                    when=timezone.now(),
+                    user=self.account2,
+                    puppet=self.char2,
+                    data={"character_name": self.char1.key},
+                    pk=ev.pk,
+                )
+        self.assertFalse(RSVP.objects.filter(event=ev).exists())
 
     @override_settings(ROOT_URLCONF=__name__)
     def test_invite_post_keeps_an_rsvp_made_by_a_concurrent_request(self):

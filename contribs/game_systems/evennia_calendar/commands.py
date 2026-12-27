@@ -27,6 +27,9 @@ except ImportError:
         return False
 
 
+EVENT_CANCELLED = "|rThat event has been cancelled.|n"
+
+
 # ---------------------------------------------------------------------------
 # Staff-lock helper (shared by both commands)
 # ---------------------------------------------------------------------------
@@ -923,7 +926,7 @@ class CmdRsvp(StrictSwitchMixin, MuxCommand):
             return
 
         if event.is_cancelled:
-            self.caller.msg("|rThat event has been cancelled.|n")
+            self.caller.msg(EVENT_CANCELLED)
             return
 
         if event.is_past:
@@ -1047,6 +1050,9 @@ class CmdRsvp(StrictSwitchMixin, MuxCommand):
         if err:
             self.caller.msg(err)
             return
+        if event.is_cancelled:
+            self.caller.msg(EVENT_CANCELLED)
+            return
         rsvp = _get_rsvp(event, self.caller)
         if not rsvp:
             self.caller.msg("You don't have an RSVP for that event.")
@@ -1057,7 +1063,13 @@ class CmdRsvp(StrictSwitchMixin, MuxCommand):
                 "Only LOTTERY_SELECTED or INVITED RSVPs need confirmation."
             )
             return
-        rsvp.confirm()
+        from evennia_calendar.models import EventCancelled
+
+        try:
+            rsvp.confirm()
+        except EventCancelled:
+            self.caller.msg(EVENT_CANCELLED)
+            return
         self.caller.msg(
             f"|gYou are confirmed for |w'{event.title}'|n "
             f"({event.scheduled_time.strftime('%Y-%m-%d %H:%M')} UTC).|n"
@@ -1136,6 +1148,9 @@ class CmdRsvp(StrictSwitchMixin, MuxCommand):
         if event.is_clustered and event.cluster and event.is_staff_event and _is_staff(self.caller):
             self.caller.msg("|rPre-inviting is blocked for staff events in a cluster.|n")
             return
+        if event.is_cancelled:
+            self.caller.msg(EVENT_CANCELLED)
+            return
         if not event.invitations_open:
             self.caller.msg("|rInvitations close 48 hours before the event.|n")
             return
@@ -1171,13 +1186,16 @@ class CmdRsvp(StrictSwitchMixin, MuxCommand):
             )
             return
 
-        from evennia_calendar.models import RSVP, InvitationsClosed
+        from evennia_calendar.models import RSVP, EventCancelled, InvitationsClosed
         from evennia_calendar.signals import rsvp_status_changed
 
         old_status = existing.status if existing else None
         rsvp = existing or RSVP(event=event, character=target, character_name=target.key)
         try:
             rsvp.invite()
+        except EventCancelled:
+            self.caller.msg(EVENT_CANCELLED)
+            return
         except InvitationsClosed:
             self.caller.msg("|rInvitations close 48 hours before the event.|n")
             return
@@ -1213,10 +1231,13 @@ class CmdRsvp(StrictSwitchMixin, MuxCommand):
         if not _is_event_owner(self.caller, event):
             self.caller.msg("|rYou can only ping waitlist on your own events.|n")
             return
+        if event.is_cancelled:
+            self.caller.msg(EVENT_CANCELLED)
+            return
         if not event.invitations_open:
             self.caller.msg("|rInvitations close 48 hours before the event.|n")
             return
-        from evennia_calendar.models import RSVP, InvitationsClosed
+        from evennia_calendar.models import RSVP, EventCancelled, InvitationsClosed
         from evennia_calendar.signals import waitlist_promoted
 
         next_up = (
@@ -1227,6 +1248,9 @@ class CmdRsvp(StrictSwitchMixin, MuxCommand):
             return
         try:
             next_up.invite()
+        except EventCancelled:
+            self.caller.msg(EVENT_CANCELLED)
+            return
         except InvitationsClosed:
             self.caller.msg("|rInvitations close 48 hours before the event.|n")
             return
@@ -1278,7 +1302,7 @@ class CmdRsvp(StrictSwitchMixin, MuxCommand):
             self.caller.msg("|rPriority tokens only apply to staff events (lottery mode).|n")
             return
         if event.is_cancelled:
-            self.caller.msg("|rThat event has been cancelled.|n")
+            self.caller.msg(EVENT_CANCELLED)
             return
         if event.lottery_drawn_at:
             self.caller.msg("|rThe lottery for that event has already been drawn.|n")

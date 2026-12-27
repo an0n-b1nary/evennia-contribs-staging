@@ -24,6 +24,10 @@ A host can invite people ahead of time, or offer a place to someone on a
 waitlist. Both close 48 hours before the event. A staff event can't be
 pre-invited, so nobody gets a place by knowing the right person.
 
+If an event is cancelled, nobody can be invited or confirm a place, but you can
+still take yourself off with `+rsvp/cancel`. Sign-ups are kept in case the event
+goes ahead after all.
+
 ## Being told
 
 You're told when you're drawn in a lottery, when a place opens for you on a waitlist, and when a host invites you or offers you a place, along with how long you have to confirm. Events you're confirmed for send a reminder shortly before they start. If you're not connected, you hear the next time you log in, unless the place has gone or the event was cancelled in the meantime.

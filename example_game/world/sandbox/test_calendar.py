@@ -5,8 +5,9 @@
 from datetime import timedelta
 from unittest import mock
 
+from commands.default_cmdsets import CharacterCmdSet
 from django.utils import timezone
-from evennia.utils.test_resources import EvenniaTest
+from evennia.utils.test_resources import EvenniaCommandTest, EvenniaTest
 from typeclasses.characters import Character
 from typeclasses.rooms import Room
 
@@ -154,3 +155,60 @@ class CalendarNoticeSeams(EvenniaTest):
             if call.args and "Connected selection fixture" in str(call.args[0])
         ]
         self.assertEqual(len(hints), 1)
+
+
+class CancelledEventSeams(EvenniaCommandTest):
+    character_typeclass = Character
+    room_typeclass = Room
+
+    def setUp(self):
+        super().setUp()
+        self.account.characters.add(self.char1)
+        self.account2.characters.add(self.char2)
+
+    def test_a_cancelled_event_offers_no_place_until_it_is_restored(self):
+        """The game's own +rsvp moves the waitlist and the Inbox only on a live event."""
+        from evennia_links.notices import NoticeContext
+        from evennia_notices.services import project
+
+        [registered] = [cmd for cmd in CharacterCmdSet().commands if cmd.key == "+rsvp"]
+        event = CalendarEvent.create_event(
+            creator=self.char2,
+            title="Lantern Walk",
+            scheduled_time=timezone.now() + timedelta(days=5),
+            participant_cap=1,
+        )
+        going, waiting = (
+            RSVP.objects.create(
+                event=event,
+                character=character,
+                character_name=character.key,
+                status=status,
+                waitlist_position=position,
+            )
+            for character, status, position in (
+                (self.char2, RSVP.Status.CONFIRMED, None),
+                (self.char1, RSVP.Status.WAITLISTED, 1),
+            )
+        )
+        context = NoticeContext(self.account, self.char1)
+        event.cancel()
+
+        told = self.call(type(registered)(), f"/cancel {event.pk}", caller=self.char2)
+        self.assertIn("Your RSVP for 'Lantern Walk' has been cancelled", told)
+        told = self.call(type(registered)(), f"/ping {event.pk}", caller=self.char2)
+        self.assertIn("That event has been cancelled", told)
+        going.refresh_from_db()
+        waiting.refresh_from_db()
+        self.assertEqual(going.status, RSVP.Status.RELEASED)
+        self.assertEqual(waiting.status, RSVP.Status.WAITLISTED)
+        self.assertFalse(CalendarNotice.objects.exists())
+        self.assertEqual(project(context, source="calendar"), [])
+
+        event.is_cancelled = False
+        event.save()
+        self.call(type(registered)(), f"/ping {event.pk}", caller=self.char2)
+        waiting.refresh_from_db()
+        self.assertEqual(waiting.status, RSVP.Status.INVITED)
+        [notice] = project(context, source="calendar")
+        self.assertIn("Lantern Walk", notice.text)
