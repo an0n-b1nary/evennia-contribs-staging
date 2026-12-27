@@ -904,6 +904,10 @@ PLOT_THREAD = {
 # Owner-led), one is open with the second speaker leading it, and the second
 # speaker has asked for a third. Threads never touch XP.
 PLOT_STORM_POLICY = "request"
+PLOT_STORM_STORY = (
+    "[Placeholder] Two or three lines: where The Founding Storm stands now.\n\n"
+    "[Placeholder] One line: what its players might do next."
+)
 PLOT_STORM_THREADS = (
     {
         "title": "[Placeholder] Who called the storm?",

@@ -1367,6 +1367,7 @@ class Command(BaseCommand):
 
         from evennia_plots import threads as svc
         from evennia_plots.models import PlotArc, PlotOwner, PlotTag, PlotThread, ThreadLink
+        from evennia_plots.story import save_story
 
         if len(authors) < 2:
             return 0, 0
@@ -1378,6 +1379,7 @@ class Command(BaseCommand):
             plot=storm, character=owner, character_name=owner.key, added_by_name="System"
         )
         svc.set_contribution_policy(storm, owner, content.PLOT_STORM_POLICY)
+        save_story(storm, owner, content.PLOT_STORM_STORY)
 
         # The prelude ends first, leaving its open thread as a loose end.
         prelude = PlotThread.create_thread(
