@@ -56,6 +56,17 @@ class PlotCase(ListCase):
         self.assertEqual(titles, web)
         return web
 
+    def link(self, plot, event, status, asked_by=None):
+        thread = StoryThread.objects.create(
+            plot=plot,
+            number=StoryThread.objects.filter(plot=plot).count() + 1,
+            title="Who rang it?",
+            status=status,
+            created_by=asked_by,
+        )
+        StoryCalendarLink.objects.create(story_thread=thread, event_id=event.pk)
+        return thread
+
 
 class TestPlotFilter(PlotCase):
     def test_it_takes_the_number_players_see(self):
@@ -144,16 +155,6 @@ class TestPrivatePlots(PlotCase):
 
 
 class TestThreadLinks(PlotCase):
-    def link(self, plot, event, status, asked_by=None):
-        thread = StoryThread.objects.create(
-            plot=plot,
-            number=StoryThread.objects.filter(plot=plot).count() + 1,
-            title="Who rang it?",
-            status=status,
-            created_by=asked_by,
-        )
-        StoryCalendarLink.objects.create(story_thread=thread, event_id=event.pk)
-
     def test_an_open_thread_counts_for_everyone(self):
         self.link(self.plot(12), self.first, StoryThread.Status.OPEN)
         self.assertEqual(self.finds("12", self.account2, self.char2), ["Feast"])
@@ -194,6 +195,44 @@ class TestThreadLinks(PlotCase):
         plot = self.plot(12, self.first)
         self.link(plot, self.first, StoryThread.Status.REQUESTED)
         self.assertEqual(self.finds("12", self.account2, self.char2), ["Feast"])
+
+
+@override_settings(LINKS_GAME_PAGE_SIZE=1)
+class TestAccessLostWhileReading(PlotCase):
+    """Each page of an open list checks again what the reader may see."""
+
+    def setUp(self):
+        super().setUp()
+        self.puppet()
+        for subject in (self.account, self.char1):
+            subject.permissions.clear()
+        self.account.is_superuser = False
+        self.account.save()
+        self.assertFalse(is_plot_staff(self.char1))
+
+    def opens(self):
+        shown = self.game("/list plot=12")
+        self.assertIn("(2 events)", shown)
+        self.assertIn("Feast", shown)
+        self.assertNotIn("Duel", shown)
+
+    def test_the_plot_is_made_private(self):
+        plot = self.plot(12, self.first, self.second)
+        self.opens()
+        PlotThread.objects.filter(pk=plot.pk).update(privacy="private")
+        self.assertEqual(self.type("n"), "No upcoming events match plot=#12.")
+        self.assertEqual(self.web("plot=12"), [])
+        self.assertIsNone(self.char1.ndb._more)
+
+    def test_a_thread_is_declined(self):
+        plot = self.plot(12, self.first)
+        thread = self.link(plot, self.second, StoryThread.Status.OPEN, asked_by=self.char2)
+        self.opens()
+        StoryThread.objects.filter(pk=thread.pk).update(status=StoryThread.Status.DECLINED)
+        shown = self.type("n")
+        self.assertIn("(1 event)", shown)
+        self.assertNotIn("Duel", shown)
+        self.assertEqual(self.web("plot=12"), ["Feast"])
 
 
 @skipUnless(apps.is_installed("evennia_calendar"), "requires evennia_calendar")

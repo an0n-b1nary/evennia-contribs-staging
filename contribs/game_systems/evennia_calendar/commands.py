@@ -452,6 +452,7 @@ class CmdCalendar(StrictSwitchMixin, MuxCommand):
 
     def _list(self, *, past=False, search=False):
         """Show upcoming or past events a page at a time, filtered by the arguments."""
+        from django.db.models import Q
         from django.utils import timezone
         from evennia.utils.utils import crop
 
@@ -469,23 +470,27 @@ class CmdCalendar(StrictSwitchMixin, MuxCommand):
             return
 
         now = timezone.now()
-        events = (
-            CalendarEvent.objects.filter(query.condition, is_cancelled=False)
-            .select_related("cluster")
-            .prefetch_related("tags")
-        )
         if past:
-            events = events.filter(scheduled_time__lt=now).order_by("-scheduled_time", "-pk")
+            when, order = Q(scheduled_time__lt=now), ("-scheduled_time", "-pk")
             title, command = "Past Events (most recent first)", "+calendar/past"
             empty = "No past events found."
         else:
-            events = events.filter(scheduled_time__gte=now).order_by("scheduled_time", "pk")
+            when, order = Q(scheduled_time__gte=now), ("scheduled_time", "pk")
             title, command = "Upcoming Events", "+calendar/list"
             empty = "No upcoming events. Use |w+calendar/create <title>|n to schedule one."
         if query.text:
             text = plain(crop(query.text, width=60, suffix="..."))
             title = f"{title}, {text}"
             empty = f"No {'past' if past else 'upcoming'} events match {text}."
+
+        def events():
+            # Called for each page: a plot may be hidden from the reader meanwhile.
+            return (
+                CalendarEvent.objects.filter(query.condition(), when, is_cancelled=False)
+                .select_related("cluster")
+                .prefetch_related("tags")
+                .order_by(*order)
+            )
 
         params = {**query.params, "past": "1"} if past else query.params
         url = query_url("evennia_calendar:calendar-list", params)

@@ -6,6 +6,7 @@ One filter at a time. See ``list_filters`` for the declaration, and show the
 result with ``game_paging.page_list``.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from urllib.parse import urlencode
 
@@ -20,12 +21,15 @@ from .list_filters import GAME, FilterContext, FilterError
 class GameQuery:
     """What a command asked for.
 
+    `condition()` works the filter out again on every call. Call it for each page
+    of a list, as what the reader may see can change while the list is open.
+
     `params` are the same filter's web parameters. `text` names the filter, and
     is empty when there is none. It holds what was typed: show it through
     ``game_text.plain``.
     """
 
-    condition: Q = field(default_factory=Q)
+    condition: Callable[[], Q] = Q
     params: dict[str, str] = field(default_factory=dict)
     text: str = ""
 
@@ -35,6 +39,10 @@ def _context(filters, caller):
 
     character = caller if isinstance(caller, ObjectDB) else None
     return FilterContext(filters.model, GAME, character=lambda: character)
+
+
+def _condition(filters, item, raw, caller):
+    return lambda: filters.resolve(item, raw, _context(filters, caller))
 
 
 def read_query(filters, caller, args):
@@ -53,8 +61,8 @@ def read_query(filters, caller, args):
         raise FilterError(f"No such filter. This list takes: {filter_help(filters)}")
     if not item.takes_value and not equals:
         raw = "1"
-    condition = filters.resolve(item, raw, _context(filters, caller))
-    if condition is None:
+    condition = _condition(filters, item, raw, caller)
+    if condition() is None:
         if item.takes_value:
             raise FilterError(f"Give it a value, such as {item.example}.")
         raise FilterError(f"Type it on its own, such as {item.example}.")
@@ -70,8 +78,8 @@ def text_query(filters, caller, text, *, name="q"):
     """
     text = (text or "").strip()
     item = filters.offered(GAME)[name]
-    condition = filters.resolve(item, text, _context(filters, caller))
-    if condition is None:
+    condition = _condition(filters, item, text, caller)
+    if condition() is None:
         return GameQuery()
     return GameQuery(condition, {name: text}, f'"{filters.shown(item, text)}"')
 

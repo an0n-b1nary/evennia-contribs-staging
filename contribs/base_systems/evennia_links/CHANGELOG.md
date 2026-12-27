@@ -14,7 +14,8 @@
   another contrib's list.
 - Add `game_text`: names and titles as plain text, and links that type a command or open
   a web page.
-- `game_paging.page_list` takes a `footer`, shown at the end of the last page.
+- `game_paging.page_list` takes a `footer`, shown at the end of the last page, and a function
+  in place of the items, called for each page.
 
 ## [0.8.23] - 2026-12-26
 

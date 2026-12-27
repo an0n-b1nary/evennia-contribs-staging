@@ -405,7 +405,7 @@ class TestRowsAndOrder(ListCase):
         for args, last in (("", "pk"), ("/past", "-pk")):
             with patch("evennia_calendar.commands.page_list") as shown:
                 self.game(args)
-            self.assertEqual(shown.call_args.args[1].query.order_by[-1], last)
+            self.assertEqual(shown.call_args.args[1]().query.order_by[-1], last)
             # The list opens in the client that asked for it.
             self.assertIs(shown.call_args.kwargs["session"], self.session)
 

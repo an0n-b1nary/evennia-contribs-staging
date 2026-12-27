@@ -431,6 +431,9 @@ page_list(
 
 - Pages have a fixed number of rows, whatever the reader's screen height. Each
   is loaded when it is asked for, so give a queryset an ordering that never ties.
+- Instead of the entries, you can pass a function that returns them. It is called
+  for each page, so a reader who loses access to an entry doesn't see it on the
+  next one.
 - While the list is open, `n`, `p`, `t`, `e` and `q` go to the next, previous,
   first and last page and quit. The whole words work too, so `quit` on its own
   closes only the list. Enter also shows the next page. Any other command closes
@@ -536,15 +539,20 @@ try:
 except FilterError as error:
     self.caller.msg(error.message)
     return
-tickets = Ticket.objects.filter(query.condition).order_by("-created_at", "-pk")
+
+def tickets():
+    return Ticket.objects.filter(query.condition()).order_by("-created_at", "-pk")
+
 title = f"Tickets, {plain(query.text)}" if query.text else "Tickets"
 url = query_url("tickets:list", query.params)
 footer = f"See this list on the web: {web_link(url, 'open it')}" if url else ""
 ```
 
-Then show `tickets` with `page_list`. `text_query` reads the whole argument as a
-search, for `+tickets/search <text>`. Show names and titles through `plain`, and
-use `command_link` to make one run its filter.
+Then give the `tickets` function itself to `page_list`, not its result.
+`query.condition()` checks again what the reader may see, for each page.
+`text_query` reads the whole argument as a search, for `+tickets/search <text>`.
+Show names and titles through `plain`, and use `command_link` to make one run its
+filter.
 
 ### Filters from a partner
 

@@ -251,6 +251,15 @@ class TestListPager(PagerCase):
         self.assertEqual(self.type("n"), "Nothing here.")
         self.assertClosed()
 
+    def test_a_function_is_called_for_each_page(self):
+        rows = list(range(1, 26))
+        self.assertIn("(25 things)", self.open(lambda: list(rows)))
+        rows[10:] = [99]
+        shown = self.type("n")
+        self.assertIn("(11 things)\n-----\nrow 99", shown)
+        self.assertNotIn("row 11", shown)
+        self.assertClosed()
+
     def test_a_second_list_replaces_the_first(self):
         self.open()
         shown = self.open(title="Others")

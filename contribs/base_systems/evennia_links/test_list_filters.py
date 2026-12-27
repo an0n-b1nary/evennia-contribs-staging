@@ -169,7 +169,7 @@ class FilterCase(EvenniaTest):
             query = read_query(ROOMS, caller or self.char1, args)
         except FilterError as error:
             return error.message
-        return [room.db_key for room in self.halls.filter(query.condition)]
+        return [room.db_key for room in self.halls.filter(query.condition())]
 
 
 class TestKinds(FilterCase):
@@ -449,7 +449,7 @@ class TestGame(FilterCase):
     def test_nothing_typed_filters_nothing(self):
         for args in ("", "  ", None):
             query = read_query(ROOMS, self.char1, args)
-            self.assertEqual((query.condition, query.params, query.text), (Q(), {}, ""))
+            self.assertEqual((query.condition(), query.params, query.text), (Q(), {}, ""))
 
     def test_an_unknown_name_lists_the_filters(self):
         offered = "q=<text>, by=<name>, with=<name>, tag=<name>, open, here"
@@ -469,13 +469,21 @@ class TestGame(FilterCase):
         query = read_query(ROOMS, self.char1, "open")
         self.assertEqual((query.params, query.text), ({"open": "1"}, "open"))
 
+    def test_the_condition_is_worked_out_again_each_time(self):
+        for query in (
+            read_query(ROOMS, self.char1, "q=hall"),
+            text_query(ROOMS, self.char1, "hall"),
+        ):
+            with mock.patch.object(Text, "condition", side_effect=[Q(pk=1), Q(pk=2)]):
+                self.assertEqual([query.condition(), query.condition()], [Q(pk=1), Q(pk=2)])
+
     def test_only_the_first_equals_sign_counts(self):
         self.assertEqual(read_query(ROOMS, self.char1, "q=a=b").params, {"q": "a=b"})
         query = text_query(ROOMS, self.char1, " a=b ")
         self.assertEqual((query.params, query.text), ({"q": "a=b"}, '"a=b"'))
 
     def test_a_search(self):
-        found = self.halls.filter(text_query(ROOMS, self.char1, "HALL b").condition)
+        found = self.halls.filter(text_query(ROOMS, self.char1, "HALL b").condition())
         self.assertEqual([room.db_key for room in found], ["Hall B"])
         self.assertEqual(text_query(ROOMS, self.char1, "  ").text, "")
 

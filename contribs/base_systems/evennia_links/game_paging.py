@@ -37,8 +37,9 @@ def page_list(caller, items, render, *, title, noun, empty, footer="", session=N
 
     Args:
         caller (Object or Account): Who reads the list.
-        items (QuerySet or list): Everything in the list. A queryset is loaded
-            one page at a time, so give it an ordering that never ties.
+        items (QuerySet, list or callable): Everything in the list. A queryset is
+            loaded one page at a time, so give it an ordering that never ties. A
+            callable returns either one, and is called again for each page.
         render (callable): `render(rows, plain)` returns the text for one page.
             `plain` is True for a screen reader: leave out rules and drawing.
         title (str): Heading of every page.
@@ -48,7 +49,8 @@ def page_list(caller, items, render, *, title, noun, empty, footer="", session=N
         session (Session, optional): The session that asked.
         per_page (int, optional): Rows on a page, instead of the game's default.
     """
-    pages = Paginator(items, per_page or game_page_size())
+    load = items if callable(items) else lambda: items
+    pages = Paginator(load(), per_page or game_page_size())
     if caller.ndb._more:
         # A list without pages opens no pager, so the old one would stay in use.
         caller.ndb._more.page_quit(quiet=True)
@@ -63,6 +65,7 @@ def page_list(caller, items, render, *, title, noun, empty, footer="", session=N
     ListPager(
         caller,
         pages,
+        load,
         render,
         title=title,
         noun=noun,
@@ -149,9 +152,9 @@ class ListPagerCmdSet(CmdSetMore):
 class ListPager(EvMore):
     """Evennia's pager, counting again for each page and closing on the last."""
 
-    def __init__(self, caller, pages, render, *, title, noun, empty, footer="", session=None):
+    def __init__(self, caller, pages, load, render, *, title, noun, empty, footer="", session=None):
         # EvMore shows the first page from its own __init__.
-        self._items = pages.object_list
+        self._load = load
         self._per_page = pages.per_page
         self._render = render
         self._title = title
@@ -187,8 +190,9 @@ class ListPager(EvMore):
         super().page_quit(quiet=quiet)
 
     def _show(self, index):
-        # Rows may have come or gone since the last page was shown.
-        self.init_pages(Paginator(self._items, self._per_page))
+        # Rows may have come or gone since the last page was shown, and so may the
+        # reader's access to them.
+        self.init_pages(Paginator(self._load(), self._per_page))
         self._npos = max(0, min(index, self._npages - 1))
         last = self._npos == self._npages - 1
         self.display(show_footer=not last)
