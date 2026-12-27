@@ -27,6 +27,9 @@ except ImportError:
         return False
 
 
+EVENT_CANCELLED = "|rThat event has been cancelled.|n"
+
+
 # ---------------------------------------------------------------------------
 # Staff-lock helper (shared by both commands)
 # ---------------------------------------------------------------------------
@@ -58,7 +61,7 @@ def _lookup_event(arg):
     from evennia_calendar.models import CalendarEvent
 
     arg = (arg or "").strip()
-    if not arg.isdigit():
+    if not arg.isdecimal():
         return None, "Event ID must be a number (e.g. |w+calendar/view 5|n)."
     try:
         return CalendarEvent.objects.get(pk=int(arg)), None
@@ -130,12 +133,13 @@ def _format_event_detail(event, sr_mode=False):
         from evennia_calendar.models import RSVP
 
         staff_tag = " [staff lottery event]" if event.is_staff_event else ""
+        cancelled_tag = " [cancelled]" if event.is_cancelled else ""
         tags = ", ".join(t.name for t in event.tags.all()) or "(none)"
         cap = event.participant_cap
         cap_str = f"{cap} max ({event.seats_remaining} remaining)" if cap else "Unlimited"
         web_url = _event_web_path(event.pk)
         lines = [
-            f"Event #{event.pk}: {event.title}{staff_tag} |lu{web_url}|lt[↗]|le",
+            f"Event #{event.pk}: {event.title}{staff_tag}{cancelled_tag} |lu{web_url}|lt[↗]|le",
             f"  Time: {event.scheduled_time.strftime('%Y-%m-%d %H:%M')} UTC",
             f"  Emphasis: {event.get_emphasis_display()}",
             f"  Tags: {tags}",
@@ -166,8 +170,9 @@ def _format_event_detail(event, sr_mode=False):
     sep = "|b" + "=" * 70 + "|n"
     lines = [sep]
     staff_tag = " |y[STAFF EVENT — Lottery]|n" if event.is_staff_event else ""
+    cancelled_tag = " |r[CANCELLED]|n" if event.is_cancelled else ""
     web_link = f" |lu{_event_web_path(event.pk)}|lt[↗]|le"
-    lines.append(f" Event |w#{event.pk}|n — {event.title}{staff_tag}{web_link}")
+    lines.append(f" Event |w#{event.pk}|n — {event.title}{staff_tag}{cancelled_tag}{web_link}")
     lines.append(sep)
     lines.append(f" Time    : {event.scheduled_time.strftime('%Y-%m-%d %H:%M')} UTC")
     lines.append(f" Emphasis: {event.get_emphasis_display()}")
@@ -307,9 +312,10 @@ class CmdCalendar(StrictSwitchMixin, MuxCommand):
 
     Usage:
         +calendar                           - Upcoming events
+        +calendar <id>                      - Event details and RSVP list
         +calendar/mine                      - Your upcoming hosted events and current RSVPs
         +calendar/past                      - Past events
-        +calendar/view <id>                 - Event details and RSVP list
+        +calendar/view <id>                 - Same as +calendar <id>
         +calendar/create <title>=<time>     - Schedule a new event (opens editor)
         +calendar/edit <id>                 - Edit your event description
         +calendar/cancel <id>               - Cancel an event
@@ -358,7 +364,10 @@ class CmdCalendar(StrictSwitchMixin, MuxCommand):
         sw = self.switches
 
         if not sw:
-            self._list_upcoming()
+            if self.args.strip():
+                self._view()
+            else:
+                self._list_upcoming()
         elif "mine" in sw:
             self._list_mine()
         elif "past" in sw:
@@ -809,11 +818,13 @@ def _has_conflicting_rsvp(event, character):
     """
     Check if character already has an active RSVP for a mutually exclusive event.
 
+    RSVPs on a cancelled event don't count.
+
     Returns the conflicting CalendarEvent or None.
     """
     from evennia_calendar.models import RSVP, EventExclusion
 
-    exclusions = EventExclusion.get_exclusions_for(event)
+    exclusions = EventExclusion.get_exclusions_for(event).filter(is_cancelled=False)
     for ex_event in exclusions:
         conflict = (
             RSVP.objects.filter(
@@ -923,7 +934,7 @@ class CmdRsvp(StrictSwitchMixin, MuxCommand):
             return
 
         if event.is_cancelled:
-            self.caller.msg("|rThat event has been cancelled.|n")
+            self.caller.msg(EVENT_CANCELLED)
             return
 
         if event.is_past:
@@ -1047,6 +1058,9 @@ class CmdRsvp(StrictSwitchMixin, MuxCommand):
         if err:
             self.caller.msg(err)
             return
+        if event.is_cancelled:
+            self.caller.msg(EVENT_CANCELLED)
+            return
         rsvp = _get_rsvp(event, self.caller)
         if not rsvp:
             self.caller.msg("You don't have an RSVP for that event.")
@@ -1057,7 +1071,13 @@ class CmdRsvp(StrictSwitchMixin, MuxCommand):
                 "Only LOTTERY_SELECTED or INVITED RSVPs need confirmation."
             )
             return
-        rsvp.confirm()
+        from evennia_calendar.models import EventCancelled
+
+        try:
+            rsvp.confirm()
+        except EventCancelled:
+            self.caller.msg(EVENT_CANCELLED)
+            return
         self.caller.msg(
             f"|gYou are confirmed for |w'{event.title}'|n "
             f"({event.scheduled_time.strftime('%Y-%m-%d %H:%M')} UTC).|n"
@@ -1136,6 +1156,9 @@ class CmdRsvp(StrictSwitchMixin, MuxCommand):
         if event.is_clustered and event.cluster and event.is_staff_event and _is_staff(self.caller):
             self.caller.msg("|rPre-inviting is blocked for staff events in a cluster.|n")
             return
+        if event.is_cancelled:
+            self.caller.msg(EVENT_CANCELLED)
+            return
         if not event.invitations_open:
             self.caller.msg("|rInvitations close 48 hours before the event.|n")
             return
@@ -1171,13 +1194,16 @@ class CmdRsvp(StrictSwitchMixin, MuxCommand):
             )
             return
 
-        from evennia_calendar.models import RSVP, InvitationsClosed
+        from evennia_calendar.models import RSVP, EventCancelled, InvitationsClosed
         from evennia_calendar.signals import rsvp_status_changed
 
         old_status = existing.status if existing else None
         rsvp = existing or RSVP(event=event, character=target, character_name=target.key)
         try:
             rsvp.invite()
+        except EventCancelled:
+            self.caller.msg(EVENT_CANCELLED)
+            return
         except InvitationsClosed:
             self.caller.msg("|rInvitations close 48 hours before the event.|n")
             return
@@ -1213,10 +1239,13 @@ class CmdRsvp(StrictSwitchMixin, MuxCommand):
         if not _is_event_owner(self.caller, event):
             self.caller.msg("|rYou can only ping waitlist on your own events.|n")
             return
+        if event.is_cancelled:
+            self.caller.msg(EVENT_CANCELLED)
+            return
         if not event.invitations_open:
             self.caller.msg("|rInvitations close 48 hours before the event.|n")
             return
-        from evennia_calendar.models import RSVP, InvitationsClosed
+        from evennia_calendar.models import RSVP, EventCancelled, InvitationsClosed
         from evennia_calendar.signals import waitlist_promoted
 
         next_up = (
@@ -1227,6 +1256,9 @@ class CmdRsvp(StrictSwitchMixin, MuxCommand):
             return
         try:
             next_up.invite()
+        except EventCancelled:
+            self.caller.msg(EVENT_CANCELLED)
+            return
         except InvitationsClosed:
             self.caller.msg("|rInvitations close 48 hours before the event.|n")
             return
@@ -1278,7 +1310,7 @@ class CmdRsvp(StrictSwitchMixin, MuxCommand):
             self.caller.msg("|rPriority tokens only apply to staff events (lottery mode).|n")
             return
         if event.is_cancelled:
-            self.caller.msg("|rThat event has been cancelled.|n")
+            self.caller.msg(EVENT_CANCELLED)
             return
         if event.lottery_drawn_at:
             self.caller.msg("|rThe lottery for that event has already been drawn.|n")

@@ -129,6 +129,14 @@ Consuming apps that create soft-reference bridges to calendar objects are respon
 | **Capped** | Participant cap set | Confirmed up to cap, then waitlisted. Hosts can invite by command or web, or offer a waitlisted place, until 48 hours before the event. |
 | **Lottery** | `is_staff_event=True` | RSVP enters the draw. Draw runs 72 h before the event. Priority token holders are seated first, then random selection fills remaining seats. Selected players confirm within 24 h or are released. Non-selected players receive a priority token. |
 
+### Cancelled events
+
+Cancelling an event keeps its RSVPs as they are. While it's cancelled, nobody
+can be invited to it or confirm a place, and the waitlist doesn't move.
+`+rsvp/cancel` still works. Restoring the event in the admin brings the
+sign-ups back. Notices dropped while the event was cancelled aren't sent again,
+so tell anyone who still has to confirm.
+
 ## Cluster RSVP
 
 A cluster groups parallel events (same `scheduled_time`) for ranked-choice RSVP:
@@ -251,6 +259,10 @@ actual `actor`. Custom human callers without provenance remain pending for
 privacy. New system origins are `lottery`, `seated` and `reminder`. Use RSVP's
 `save`, `confirm` and `release`; bulk status/character updates bypass generation
 tracking. A stale instance cannot overwrite a newer transition; reload and retry.
+`confirm` and `invite` raise `EventCancelled` if the event is cancelled, and
+`invite` raises `InvitationsClosed` after the deadline. Both come from
+`evennia_calendar.models` and leave the database unchanged; discard the RSVP
+instance.
 A standalone socket failure is recorded as uncertain and does not automatically
 retry; the content and receipt stay available for host diagnosis. Disposable
 guests receive only connected hints and create no retained notice records.

@@ -7,7 +7,7 @@ summary: Scheduling an event, the three ways to RSVP, and how lotteries and prio
 ---
 The calendar holds upcoming events: a festival, a trial, a hunt. Anyone can schedule one, and the website shows them as a month grid or a list.
 
-- `+calendar` lists upcoming events, and `+calendar/view <id>` shows one with its RSVPs.
+- `+calendar` lists upcoming events, and `+calendar <id>` shows one with its RSVPs.
 - `+calendar/create <title>` schedules an event.
 - `+rsvp <id>` signs you up, and `+rsvp/cancel <id>` takes you off.
 - `+rsvp/confirm <id>` confirms a place you've been offered.
@@ -23,6 +23,10 @@ The calendar holds upcoming events: a festival, a trial, a hunt. Anyone can sche
 A host can invite people ahead of time, or offer a place to someone on a
 waitlist. Both close 48 hours before the event. A staff event can't be
 pre-invited, so nobody gets a place by knowing the right person.
+
+If an event is cancelled, nobody can be invited or confirm a place, but you can
+still take yourself off with `+rsvp/cancel`. Sign-ups are kept in case the event
+goes ahead after all.
 
 ## Being told
 
@@ -42,7 +46,7 @@ Sometimes several events run at the same time, such as three parts of one plot n
 
 ## Tags and clashes
 
-Events have an emphasis, such as combat, skill, social or freeform, and can carry thematic tags. An event can be marked as clashing with another, so you can only sign up for one of the two.
+Events have an emphasis, such as combat, skill, social or freeform, and can carry thematic tags. An event can be marked as clashing with another, so you can only sign up for one of the two. A clash with a cancelled event doesn't count.
 
 ## Your events and applications
 

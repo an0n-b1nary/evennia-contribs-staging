@@ -9,6 +9,21 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.6] - 2026-12-26
+
+### Fixed
+- `+rsvp/invite`, `+rsvp/ping` and `+rsvp/confirm` refuse on a cancelled event.
+  They and the web invite form also refuse if it is cancelled during the
+  request.
+- Cancelling an RSVP on a cancelled event no longer confirms the next
+  waitlisted player.
+- The event view marks a cancelled event, in both layouts.
+- `+calendar <id>` opens that event, as Calendar notices already suggest. It
+  used to show the upcoming list.
+- An RSVP on a cancelled event no longer blocks a mutually exclusive one.
+- For game code: `RSVP.confirm()` and `RSVP.invite()` raise `EventCancelled` on
+  a cancelled event, and `promote_waitlist()` promotes nobody.
+
 ## [0.6.5] - 2026-12-25
 
 ### Fixed

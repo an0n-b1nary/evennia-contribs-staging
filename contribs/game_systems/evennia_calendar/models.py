@@ -349,8 +349,8 @@ class CalendarEvent(models.Model):
 
     @property
     def invitations_open(self):
-        """Whether a host may create an invitation before the confirmation deadline."""
-        return timezone.now() < self.confirmation_deadline
+        """Whether a host may invite: not cancelled, and before the confirmation deadline."""
+        return not self.is_cancelled and timezone.now() < self.confirmation_deadline
 
     @property
     def is_clustered(self):
@@ -522,6 +522,10 @@ class InvitationsClosed(Exception):
     """An invitation could not be written before the event's confirmation deadline."""
 
 
+class EventCancelled(Exception):
+    """An RSVP could not be invited or confirmed because its event is cancelled."""
+
+
 class RSVP(models.Model):
     """
     A player's concrete attendance record for a single CalendarEvent.
@@ -665,12 +669,13 @@ class RSVP(models.Model):
             raise
 
     def invite(self):
-        """Save this new or existing RSVP as INVITED, unless invitations have closed.
+        """Save this new or existing RSVP as INVITED, while its event takes invitations.
 
-        The deadline is checked after the write and inside its transaction, because
-        the write itself can wait on a lock until after the cutoff. It comes from the
-        saved schedule, because the event may have been moved since it was loaded.
-        Raises InvitationsClosed with the database unchanged; discard the instance then.
+        The saved event is checked after the write and inside its transaction, because
+        the write itself can wait on a lock while the event is cancelled or moved, or
+        its deadline passes. A cancellation committed after that check counts as later,
+        and the RSVP stays. Raises EventCancelled, or else InvitationsClosed, with the
+        database unchanged; discard the instance then.
         """
         database = router.db_for_write(type(self), instance=self)
         fields = None if self._state.adding else ["status", "waitlist_position", "updated_at"]
@@ -678,15 +683,28 @@ class RSVP(models.Model):
         self.waitlist_position = None
         with transaction.atomic(using=database):
             self.save(using=database, update_fields=fields)
-            self.event.refresh_from_db(using=database, fields=["scheduled_time"])
+            self.event.refresh_from_db(using=database, fields=["is_cancelled", "scheduled_time"])
+            if self.event.is_cancelled:
+                raise EventCancelled
             if not self.event.invitations_open:
                 raise InvitationsClosed
 
     def confirm(self):
-        """Confirm this RSVP (INVITED or LOTTERY_SELECTED → CONFIRMED)."""
+        """Confirm this RSVP (INVITED, LOTTERY_SELECTED or WAITLISTED → CONFIRMED).
+
+        The saved event is checked after the write and inside its transaction, as in
+        invite(). A cancellation committed after that check counts as later, and the
+        RSVP stays. Raises EventCancelled with the database unchanged; discard the
+        instance then.
+        """
+        database = router.db_for_write(type(self), instance=self)
         self.status = self.Status.CONFIRMED
         self.waitlist_position = None
-        self.save(update_fields=["status", "waitlist_position", "updated_at"])
+        with transaction.atomic(using=database):
+            self.save(using=database, update_fields=["status", "waitlist_position", "updated_at"])
+            self.event.refresh_from_db(using=database, fields=["is_cancelled"])
+            if self.event.is_cancelled:
+                raise EventCancelled
 
     def release(self):
         """Release this RSVP (timeout or cancellation)."""
@@ -813,7 +831,7 @@ class EventExclusion(models.Model):
 
     A player who is confirmed (or waitlisted/in lottery) for event_a cannot
     also RSVP for event_b, and vice versa. Checked at RSVP time; does not
-    retroactively remove existing RSVPs.
+    retroactively remove existing RSVPs. RSVPs on a cancelled event don't count.
 
     Optional: most events will never use this. Intended for situations like
     two simultaneous events for opposing sides of a conflict, where

@@ -54,6 +54,7 @@ from evennia_calendar.models import (
     CalendarEvent,
     ClusterRSVP,
     ClusterRSVPPreference,
+    EventCancelled,
     EventCluster,
     EventExclusion,
     EventTag,
@@ -523,11 +524,18 @@ class EventInviteView(CalendarAuthoringMixin, FormView):
     form_class = EventInviteForm
     template_name = "evennia_calendar/event_invite_form.html"
     invitation_closed_message = "Invitations close 48 hours before the event."
+    event_cancelled_message = "That event has been cancelled."
 
     def _get_event(self):
         if not hasattr(self, "_event"):
             self._event = _event_or_404(self.kwargs["pk"])
         return self._event
+
+    def _refusal_message(self):
+        """Why the event takes no invitations; a cancellation comes before the deadline."""
+        if self._get_event().is_cancelled:
+            return self.event_cancelled_message
+        return self.invitation_closed_message
 
     def get_permission_target(self):
         return self._get_event()
@@ -547,7 +555,7 @@ class EventInviteView(CalendarAuthoringMixin, FormView):
         context["page_title"] = f"Invite to: {event.title}"
         context["event"] = event
         context["invitations_open"] = event.invitations_open
-        context["invitation_closed_message"] = self.invitation_closed_message
+        context["invitation_closed_message"] = self._refusal_message()
         context["invited_rsvps"] = event.rsvps.filter(status=RSVP.Status.INVITED).order_by(
             "character_name"
         )
@@ -573,8 +581,8 @@ class EventInviteView(CalendarAuthoringMixin, FormView):
             try:
                 rsvp.invite()
                 created = True
-            except InvitationsClosed:
-                form.add_error(None, self.invitation_closed_message)
+            except (EventCancelled, InvitationsClosed):
+                form.add_error(None, self._refusal_message())
                 return self.form_invalid(form)
             except IntegrityError:
                 # A concurrent request may have added this character first.

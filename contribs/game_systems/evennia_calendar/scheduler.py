@@ -508,14 +508,14 @@ def promote_waitlist(event, count=1):
     """
     Promote the next N waitlisted RSVPs to CONFIRMED.
 
-    Used by +rsvp/ping (host manual promotion) and by expire_unconfirmed
-    backfill for capped non-staff events.
+    Used by +rsvp/cancel when a confirmed player leaves a capped non-staff
+    event. Stops without promoting anyone further if the event is cancelled.
 
     Args:
         event: CalendarEvent instance.
         count: number of waitlist slots to fill (default 1).
     """
-    from evennia_calendar.models import RSVP
+    from evennia_calendar.models import RSVP, EventCancelled
     from evennia_calendar.signals import waitlist_promoted
 
     promoted = event.rsvps.filter(status=RSVP.Status.WAITLISTED).order_by(
@@ -523,7 +523,10 @@ def promote_waitlist(event, count=1):
     )[:count]
 
     for rsvp in promoted:
-        rsvp.confirm()
+        try:
+            rsvp.confirm()
+        except EventCancelled:
+            return
         try:
             waitlist_promoted.send(sender=rsvp.__class__, event=event, rsvp=rsvp)
         except Exception:
