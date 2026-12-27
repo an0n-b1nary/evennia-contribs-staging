@@ -1651,6 +1651,9 @@ is a quiet plot (evennia-plots 0.8.8). `/plots/` and `+plot` leave it out.
 `+plot/list quiet`, "Quiet plots only" and its Lighthouse tag show it, and the
 Sandbox Genesis arc page counts it.
 
+Two Plots settings are off here: `PLOTS_JOIN_CURRENT_ARC` and
+`PLOTS_ARC_END_CONCLUDES_PLOTS`. `world/sandbox/test_plots.py` turns them on.
+
 Browser check: open The Founding Storm as a visitor and as its owner (puppet
 the first demo speaker). Only the owner sees the request, the accept and
 decline buttons, and *Manage Owners*. Open the sealed answer, resolve the held

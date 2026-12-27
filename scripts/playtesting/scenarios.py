@@ -772,6 +772,9 @@ class Suite:
         self.command("staff", f"+arc/xp {arc}/lore=default", "cleared")
         self.command("staff", f"+arc/award {arc}=1:Old reason", "not a valid")
         self.command("staff", f"+arc/award {arc}=1 # Live milestone #12.3", "awarded 1 XP")
+        self.command("staff", f"+arc/ends {arc}=2030-01-15", "15 January 2030")
+        self.command("staff", f"+arc {arc}", "Arc ends 15 January 2030")
+        self.command("staff", f"+arc/ends {arc}=none", "no planned end date")
         created = self.command("alice", f"+thread/new {plot}=Carry this loose end", "Added thread")
         loose = re.search(r"Added thread (#[0-9]+\.[0-9]+)", created["output"]).group(1)
         self.command("alice", f"+plot/conclude {plot}", "concluded")
@@ -780,6 +783,7 @@ class Suite:
         self.command("alice", f"+plot/activate {sequel}", "now active")
         self.command("alice", f"+plot/sequel {sequel}={plot}", "sequel")
         self.command("alice", f"+thread/carry {loose}={sequel}", "Carried")
+        self.command("staff", f"+arc/conclude {arc}", "concluded")
 
     def calendar_syntax(self):
         when = (datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=7)).strftime(

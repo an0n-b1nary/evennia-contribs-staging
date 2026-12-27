@@ -174,12 +174,17 @@ class PlotUpdateEditForm(AccessibleModelForm):
         fields = ["content", "update_type"]  # noqa: RUF012
 
 
+# A date input ignores a localized value, so without this format an edit would clear the date.
+_ARC_WIDGETS = {"ends_on": forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d")}
+
+
 class PlotArcCreateForm(AccessibleModelForm):
     """Create a new plot arc (staff only)."""
 
     class Meta:
         model = PlotArc
-        fields = ["name", "description", "arc_type"]  # noqa: RUF012
+        fields = ["name", "description", "arc_type", "ends_on"]  # noqa: RUF012
+        widgets = _ARC_WIDGETS
 
 
 class PlotArcEditForm(AccessibleModelForm):
@@ -191,8 +196,10 @@ class PlotArcEditForm(AccessibleModelForm):
             "name",
             "description",
             "arc_type",
+            "ends_on",
             "xp_mult_rp_session",
             "xp_mult_cutscene",
             "xp_mult_lore",
             "xp_mult_thread_bonus",
         ]
+        widgets = _ARC_WIDGETS

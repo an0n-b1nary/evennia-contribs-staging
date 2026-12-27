@@ -51,6 +51,7 @@
     <a href="{% url 'evennia_plots:plot-arc-detail' thread.arc.pk %}">{{ thread.arc.name }}</a>
     <span class="badge {% if thread.arc.arc_type == 'downtime' %}badge-warning text-dark{% else %}badge-secondary{% endif %} ml-1">{{ thread.arc.get_arc_type_display }}</span>
     {% if thread.arc.pauses_xp and thread.arc.is_current %}<span class="badge badge-danger ml-1">XP Paused</span>{% endif %}
+    {% if thread.arc.ends_notice %}<div>{{ thread.arc.ends_notice }}</div>{% endif %}
   </dd>
   {% endif %}
   <dt class="col-sm-2">Created</dt>

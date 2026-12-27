@@ -105,3 +105,9 @@ The bonus doesn't reward winning, or even finishing quickly. It rewards things t
 ## Arcs
 
 Staff group plots into **arcs**, the larger stories of the game. One arc at a time can be the **current** arc. Some arcs are **downtime** arcs, a breather between stories, and your game may pay less XP or none while one is current. Play carries on as usual during downtime.
+
+In some games a new plot joins the current arc when you activate it, and the message tells you which arc that is. If it doesn't belong there, ask staff to move it. Plots started during downtime don't join an arc by themselves.
+
+Staff may give an arc a planned end date, shown on the arc and on each of its plots. It's a guide for planning, and nothing happens on the day itself. Staff end the arc when the story is ready.
+
+In some games the arc's plots end with it. Active plots conclude as usual, with their bonus, and any open threads become loose ends. Plots that never started are archived. Think of it as a chapter break. To carry a story on, start a new plot, mark it as a sequel with `+plot/sequel <number>=<earlier>`, and bring over the loose ends that still matter with `+thread/carry`.

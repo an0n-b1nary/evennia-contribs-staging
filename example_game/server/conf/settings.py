@@ -712,6 +712,10 @@ PLOTS_BOARDS_APP_LABEL = "evennia_boards"
 # Days without activity before an active plot leaves the default lists.
 # None turns quiet plots off. 60 is the contrib's default.
 PLOTS_QUIET_AFTER_DAYS = 60
+# A plot activated with no arc joins the current arc, if that is a story arc.
+PLOTS_JOIN_CURRENT_ARC = False
+# Concluding an arc concludes its active plots and archives its proposed ones.
+PLOTS_ARC_END_CONCLUDES_PLOTS = False
 
 ######################################################################
 # REST API
