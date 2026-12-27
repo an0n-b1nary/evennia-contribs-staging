@@ -719,22 +719,46 @@ class PlotUpdateEditView(AuthoringMixin, FormView):
         return self.render_to_response(self.get_context_data(form=form))
 
 
-class PlotUpdateHistoryView(TemplateView):
-    """Public list of version snapshots for a PlotUpdate block."""
+class _UpdateHistoryMixin:
+    """Look up an update whose past text the visitor may read, or raise 404.
 
-    template_name = "evennia_plots/plot_update_history.html"
+    An update can change from OOC to IC, and versions don't record which type
+    they were. So past text always follows the rule for OOC notes, even when the
+    update is IC now. Its author can read it too.
+    """
 
     def _get_thread(self):
         if not hasattr(self, "_thread"):
-            self._thread = get_object_or_404(PlotThread, pk=self.kwargs["pk"])
+            self._thread = _web_plot(self.kwargs["pk"])
         return self._thread
 
     def _get_update(self):
         if not hasattr(self, "_update"):
-            self._update = get_object_or_404(
-                PlotUpdate, pk=self.kwargs["update_id"], thread=self._get_thread()
-            )
+            thread = self._get_thread()
+            update = get_object_or_404(PlotUpdate, pk=self.kwargs["update_id"], thread=thread)
+            if not self._can_read_history(thread, update):
+                raise Http404
+            self._update = update
         return self._update
+
+    def _can_read_history(self, thread, update):
+        if is_staff_user(self.request):
+            return True
+        character = _character(get_character_id(self.request.user))
+        if character is None:
+            return False
+        return update.author_id == character.pk or thread.is_participant(character)
+
+    def render_to_response(self, context, **response_kwargs):
+        response = super().render_to_response(context, **response_kwargs)
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+
+class PlotUpdateHistoryView(_UpdateHistoryMixin, TemplateView):
+    """List of version snapshots for a PlotUpdate block."""
+
+    template_name = "evennia_plots/plot_update_history.html"
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -749,22 +773,10 @@ class PlotUpdateHistoryView(TemplateView):
         return context
 
 
-class PlotUpdateDiffView(TemplateView):
+class PlotUpdateDiffView(_UpdateHistoryMixin, TemplateView):
     """Unified diff between a version snapshot and the current PlotUpdate content."""
 
     template_name = "evennia_plots/plot_update_diff.html"
-
-    def _get_thread(self):
-        if not hasattr(self, "_thread"):
-            self._thread = get_object_or_404(PlotThread, pk=self.kwargs["pk"])
-        return self._thread
-
-    def _get_update(self):
-        if not hasattr(self, "_update"):
-            self._update = get_object_or_404(
-                PlotUpdate, pk=self.kwargs["update_id"], thread=self._get_thread()
-            )
-        return self._update
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -814,8 +826,9 @@ class PlotUpdateDiffView(TemplateView):
 # Owners and threads
 # ---------------------------------------------------------------------------
 # Private plots are not served on the web (see PlotDetailView), so neither are
-# their owner and thread pages. Every rule lives in evennia_plots.threads; the
-# views only translate ThreadError into a form error or a flash message.
+# their owner, thread and update history pages. Every thread and owner rule lives in
+# evennia_plots.threads; the views only translate ThreadError into a form error or
+# a flash message.
 
 
 def _web_plot(pk):
