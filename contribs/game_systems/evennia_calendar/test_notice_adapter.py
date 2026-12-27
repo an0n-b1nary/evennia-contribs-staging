@@ -387,6 +387,7 @@ class CalendarInboxTests(EvenniaTest):
         self.assertTrue(item.outstanding)
         self.assertIn("Lantern fixture", item.text)
         self.assertIn(f"+rsvp/confirm {self.event.pk}", str(item.actions))
+        self.assertIn(f"+calendar {self.event.pk}", str(item.actions))
         mutate(self.context, item.notice.public_ref, "read")
         self.assertTrue(self.project("pending")[0].outstanding)
         with self.assertRaises(ValueError):

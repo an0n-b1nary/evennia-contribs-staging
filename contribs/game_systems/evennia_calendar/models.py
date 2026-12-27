@@ -831,7 +831,7 @@ class EventExclusion(models.Model):
 
     A player who is confirmed (or waitlisted/in lottery) for event_a cannot
     also RSVP for event_b, and vice versa. Checked at RSVP time; does not
-    retroactively remove existing RSVPs.
+    retroactively remove existing RSVPs. RSVPs on a cancelled event don't count.
 
     Optional: most events will never use this. Intended for situations like
     two simultaneous events for opposing sides of a conflict, where

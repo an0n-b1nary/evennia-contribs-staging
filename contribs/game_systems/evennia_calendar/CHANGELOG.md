@@ -17,6 +17,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   request.
 - Cancelling an RSVP on a cancelled event no longer confirms the next
   waitlisted player.
+- The event view marks a cancelled event, in both layouts.
+- `+calendar <id>` opens that event, as Calendar notices already suggest. It
+  used to show the upcoming list.
+- An RSVP on a cancelled event no longer blocks a mutually exclusive one.
 - For game code: `RSVP.confirm()` and `RSVP.invite()` raise `EventCancelled` on
   a cancelled event, and `promote_waitlist()` promotes nobody.
 

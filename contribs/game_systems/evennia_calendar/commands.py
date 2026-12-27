@@ -133,12 +133,13 @@ def _format_event_detail(event, sr_mode=False):
         from evennia_calendar.models import RSVP
 
         staff_tag = " [staff lottery event]" if event.is_staff_event else ""
+        cancelled_tag = " [cancelled]" if event.is_cancelled else ""
         tags = ", ".join(t.name for t in event.tags.all()) or "(none)"
         cap = event.participant_cap
         cap_str = f"{cap} max ({event.seats_remaining} remaining)" if cap else "Unlimited"
         web_url = _event_web_path(event.pk)
         lines = [
-            f"Event #{event.pk}: {event.title}{staff_tag} |lu{web_url}|lt[↗]|le",
+            f"Event #{event.pk}: {event.title}{staff_tag}{cancelled_tag} |lu{web_url}|lt[↗]|le",
             f"  Time: {event.scheduled_time.strftime('%Y-%m-%d %H:%M')} UTC",
             f"  Emphasis: {event.get_emphasis_display()}",
             f"  Tags: {tags}",
@@ -169,8 +170,9 @@ def _format_event_detail(event, sr_mode=False):
     sep = "|b" + "=" * 70 + "|n"
     lines = [sep]
     staff_tag = " |y[STAFF EVENT — Lottery]|n" if event.is_staff_event else ""
+    cancelled_tag = " |r[CANCELLED]|n" if event.is_cancelled else ""
     web_link = f" |lu{_event_web_path(event.pk)}|lt[↗]|le"
-    lines.append(f" Event |w#{event.pk}|n — {event.title}{staff_tag}{web_link}")
+    lines.append(f" Event |w#{event.pk}|n — {event.title}{staff_tag}{cancelled_tag}{web_link}")
     lines.append(sep)
     lines.append(f" Time    : {event.scheduled_time.strftime('%Y-%m-%d %H:%M')} UTC")
     lines.append(f" Emphasis: {event.get_emphasis_display()}")
@@ -310,9 +312,10 @@ class CmdCalendar(StrictSwitchMixin, MuxCommand):
 
     Usage:
         +calendar                           - Upcoming events
+        +calendar <id>                      - Event details and RSVP list
         +calendar/mine                      - Your upcoming hosted events and current RSVPs
         +calendar/past                      - Past events
-        +calendar/view <id>                 - Event details and RSVP list
+        +calendar/view <id>                 - Same as +calendar <id>
         +calendar/create <title>=<time>     - Schedule a new event (opens editor)
         +calendar/edit <id>                 - Edit your event description
         +calendar/cancel <id>               - Cancel an event
@@ -361,7 +364,10 @@ class CmdCalendar(StrictSwitchMixin, MuxCommand):
         sw = self.switches
 
         if not sw:
-            self._list_upcoming()
+            if self.args.strip():
+                self._view()
+            else:
+                self._list_upcoming()
         elif "mine" in sw:
             self._list_mine()
         elif "past" in sw:
@@ -812,11 +818,13 @@ def _has_conflicting_rsvp(event, character):
     """
     Check if character already has an active RSVP for a mutually exclusive event.
 
+    RSVPs on a cancelled event don't count.
+
     Returns the conflicting CalendarEvent or None.
     """
     from evennia_calendar.models import RSVP, EventExclusion
 
-    exclusions = EventExclusion.get_exclusions_for(event)
+    exclusions = EventExclusion.get_exclusions_for(event).filter(is_cancelled=False)
     for ex_event in exclusions:
         conflict = (
             RSVP.objects.filter(

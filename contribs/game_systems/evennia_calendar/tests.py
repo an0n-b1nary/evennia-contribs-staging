@@ -1786,6 +1786,76 @@ class TestCancelledEvents(EvenniaTest):
         self.assertEqual(invited.status, RSVP.Status.CONFIRMED)
         self.assertEqual(_rsvp_snapshot(waiting), before[waiting.pk])
 
+    # -- viewing and clashes ------------------------------------------------
+
+    def _run_calendar(self, switches, args):
+        from evennia_calendar.commands import CmdCalendar
+
+        return self._run(CmdCalendar, self.char2, switches, args)
+
+    def test_event_view_marks_a_cancelled_event_in_both_layouts(self):
+        from evennia_calendar.commands import _event_web_path
+
+        for screenreader, staff in ((False, False), (False, True), (True, False), (True, True)):
+            make = _make_staff_event if staff else _make_event
+            ev = make(self.char1, hours=96)
+            self._sign_up(ev, self.char3, RSVP.Status.CONFIRMED)
+            link = f" |lu{_event_web_path(ev.pk)}|lt[↗]|le"
+            if screenreader:
+                tag = " [cancelled]"
+                staff_tag = " [staff lottery event]" if staff else ""
+                heading = f"Event #{ev.pk}: {ev.title}{staff_tag}{link}"
+            else:
+                tag = " |r[CANCELLED]|n"
+                staff_tag = " |y[STAFF EVENT — Lottery]|n" if staff else ""
+                heading = f" Event |w#{ev.pk}|n — {ev.title}{staff_tag}{link}"
+            with patch("evennia_calendar.commands.uses_screenreader", return_value=screenreader):
+                active = {}
+                for switches in (["view"], []):
+                    [active[len(switches)]] = self._run_calendar(switches, str(ev.pk))
+                ev.cancel()
+                for switches in (["view"], []):
+                    with self.subTest(screenreader=screenreader, staff=staff, switches=switches):
+                        before = active[len(switches)]
+                        self.assertIn(heading, before.split("\n"))
+                        self.assertEqual(
+                            self._run_calendar(switches, str(ev.pk)),
+                            [before.replace(link, tag + link)],
+                        )
+
+    def test_bare_command_opens_an_event_or_lists_upcoming_ones(self):
+        ev = _make_event(self.char1, title="Lantern Walk", hours=96)
+        self.assertEqual(
+            self._run_calendar([], str(ev.pk)), self._run_calendar(["view"], str(ev.pk))
+        )
+        for args in ("", "  "):
+            [listing] = self._run_calendar([], args)
+            self.assertIn("Lantern Walk", listing)
+            self.assertNotIn("Emphasis", listing)
+        [refusal] = self._run_calendar([], "nonsense")
+        self.assertIn("Event ID must be a number", refusal)
+
+    def test_only_active_events_count_as_exclusion_conflicts(self):
+        # The cancelled event sorts first, so the check must look past it.
+        first = _make_event(self.char1, title="First Rite", hours=96)
+        wanted = _make_event(self.char1, title="Wanted Rite", hours=96)
+        last = _make_event(self.char1, title="Last Rite", hours=97)
+        for other in (first, last):
+            EventExclusion.objects.create(event_a=wanted, event_b=other)
+            self._sign_up(other, self.char2, RSVP.Status.CONFIRMED)
+
+        first.cancel()
+        [refusal] = self._run_rsvp(self.char2, [], str(wanted.pk))
+        self.assertIn("mutually exclusive", refusal)
+        self.assertIn("Last Rite", refusal)
+        self.assertNotIn("First Rite", refusal)
+        self.assertFalse(wanted.rsvps.exists())
+
+        last.cancel()
+        self._run_rsvp(self.char2, [], str(wanted.pk))
+        self.assertEqual(wanted.rsvps.get().status, RSVP.Status.CONFIRMED)
+        self.assertEqual(set(EventExclusion.get_exclusions_for(wanted)), {first, last})
+
 
 # ---------------------------------------------------------------------------
 # Web: EventInviteView anti-favoritism gate
