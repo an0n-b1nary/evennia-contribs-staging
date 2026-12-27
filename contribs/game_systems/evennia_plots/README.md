@@ -363,7 +363,9 @@ them running. Two settings, both off, tie plots to their arc more closely.
 - `PLOTS_ARC_END_CONCLUDES_PLOTS`: concluding an arc, downtime arcs included,
   concludes its active plots and archives its proposed ones. `+arc/conclude`
   lists them first and goes ahead only on a yes. A plot that can't be ended is
-  listed and doesn't stop the rest. Each plot's `staff_log` records the arc.
+  listed and doesn't stop the rest. So is a plot that changes status after the
+  yes, such as a proposed one its owner has just activated; it's left as it is.
+  Each ended plot's `staff_log` records the arc.
   Archiving an arc never touches its plots.
 
 `PlotArc.ends_on` is an optional planned end date, set with `+arc/ends` or the
@@ -374,8 +376,8 @@ Changing a plot's or an arc's status in the Django admin triggers neither settin
 
 In code, `plot.activate()` joins the arc and `arc.conclude(concluded_by=...)` ends
 its plots **without asking**. `conclude()` returns an `ArcOutcome` whose
-`concluded`, `archived` and `failed` list the plots. Each plot commits separately,
-so call it outside a transaction. Pass `confirmed=arc.plots_to_end()` to raise
+`concluded`, `archived`, `failed` and `changed` list the plots. Each plot commits
+separately, so call it outside a transaction. Pass `confirmed=arc.plots_to_end()` to raise
 `ArcPlotsChanged`, and change nothing, if the plots have changed since that call.
 
 ---

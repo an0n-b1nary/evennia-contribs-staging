@@ -205,6 +205,7 @@ class ArcOutcome(NamedTuple):
     concluded: list
     archived: list
     failed: list
+    changed: list  # left alone: activated, or made proposed again, before their turn
 
 
 class ArcPlotsChanged(Exception):
@@ -509,7 +510,8 @@ class PlotArc(models.Model):
 
         Active plots conclude and proposed ones are archived. Each ends in its own
         transaction after the arc's own, so call this outside a transaction. A plot
-        that fails is logged and listed, and the rest carry on.
+        that fails is logged and listed, and the rest carry on. A plot that turns from
+        proposed to active before its turn, or back, is listed and left alone.
 
         Args:
             concluded_by: The staff character, recorded on each plot.
@@ -527,7 +529,7 @@ class PlotArc(models.Model):
                 plot_signals.arc_currency_changed.send(
                     sender=type(self), arc=self, became_current=False
                 )
-            return ArcOutcome([], [], [])
+            return ArcOutcome([], [], [], [])
 
         using = router.db_for_write(type(self), instance=self)
 
@@ -552,7 +554,7 @@ class PlotArc(models.Model):
             plot_signals.arc_currency_changed.send_robust(
                 sender=type(self), arc=self, became_current=False
             )
-        outcome = ArcOutcome([], [], [])
+        outcome = ArcOutcome([], [], [], [])
         for plot in (*plots.concluding, *plots.archiving):
             try:
                 ended = plot._end_with_arc(arc, concluded_by)
@@ -566,8 +568,10 @@ class PlotArc(models.Model):
                 continue
             if ended.status == PlotThread.Status.CONCLUDED:
                 outcome.concluded.append(ended)
-            else:
+            elif ended.status == PlotThread.Status.ARCHIVED:
                 outcome.archived.append(ended)
+            else:
+                outcome.changed.append(ended)
         return outcome
 
     def archive(self):
@@ -969,13 +973,16 @@ class PlotThread(models.Model):
         plot_signals.plot_thread_archived.send(sender=type(self), thread=self)
 
     def _end_with_arc(self, arc, actor):
-        """Conclude or archive this plot because *arc* concluded.
+        """Conclude or archive this plot, as its status here calls for, because *arc* concluded.
 
         Returns the plot as saved, or None if it had already ended or left the arc.
+        If its saved status now calls for the other ending, which staff didn't agree
+        to, the plot is returned as it is.
         """
-        done = []
+        done, changed = [], []
 
         def write(plot):
+            changed.clear()
             if done:
                 # The writer runs this again after a "locked" error. If the first pass was
                 # saved, a commit callback raised it. If not, start over.
@@ -995,6 +1002,9 @@ class PlotThread(models.Model):
                 verb, end = "archived", plot._archive_locked
             else:
                 return
+            if plot.status != self.status:
+                changed.append(plot)
+                return
             # Log first: a receiver that adds its own entry would otherwise be overwritten.
             plot.log_staff_action(actor, f"{verb} with arc #{arc.arc_number}")
             end(plot, actor)
@@ -1013,7 +1023,7 @@ class PlotThread(models.Model):
                 self.plot_number,
                 arc.arc_number,
             )
-        return done[-1] if done else None
+        return next(iter(done or changed), None)
 
     def close_story_threads(self):
         """Close open and requested threads, returning their respective counts."""

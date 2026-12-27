@@ -20,11 +20,12 @@ without them.
   the current story arc.
 - `PLOTS_ARC_END_CONCLUDES_PLOTS` (off by default): `+arc/conclude` lists the arc's
   plots, asks for a yes, then concludes the active ones and archives the proposed
-  ones. A plot that fails is listed and doesn't stop the rest.
+  ones. A plot that fails, or changes status after the yes, is listed and doesn't
+  stop the rest.
 - Arcs can have a planned end date, set with `+arc/ends` or the web form and shown
   on the arc and its plots.
 - `PlotArc.conclude()` takes `concluded_by` and returns the plots it concluded,
-  archived or couldn't end.
+  archived, couldn't end, or left alone because their status had changed.
 
 ### Fixed
 

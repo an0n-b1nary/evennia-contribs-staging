@@ -364,6 +364,17 @@ def _arc_end_report(arc, outcome):
         for plot in outcome.failed:
             switch = "archive" if plot.status == "proposed" else "conclude"
             lines.append(f"  #{plot.plot_number} {plot.name}: +plot/{switch} #{plot.plot_number}")
+    if outcome.changed:
+        lines.append(
+            "These plots changed status after you said yes, so they were left as they are. "
+            "To end one, use the command shown:"
+        )
+        for plot in outcome.changed:
+            switch = "archive" if plot.status == "proposed" else "conclude"
+            lines.append(
+                f"  #{plot.plot_number} {plot.name} (now {plot.get_status_display()}): "
+                f"+plot/{switch} #{plot.plot_number}"
+            )
     return "\n".join(lines)
 
 

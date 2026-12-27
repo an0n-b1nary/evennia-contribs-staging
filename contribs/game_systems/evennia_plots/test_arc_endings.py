@@ -244,7 +244,7 @@ class CascadeOffTests(ArcMixin, EvenniaCommandTest):
         arc = self.make_arc()
         self.make_plot(arc=arc)
         self.assertEqual(arc.plots_to_end(), ArcPlots())
-        self.assertEqual(arc.conclude(), ArcOutcome([], [], []))
+        self.assertEqual(arc.conclude(), ArcOutcome([], [], [], []))
 
 
 @CASCADE
@@ -280,7 +280,7 @@ class CascadeTests(ArcMixin, EvenniaTest):
         ):
             outcome = arc.conclude(concluded_by=self.char1)
 
-        self.assertEqual(outcome, ArcOutcome([active, quiet], [proposed], []))
+        self.assertEqual(outcome, ArcOutcome([active, quiet], [proposed], [], []))
         self.assertEqual(concluded, [(active.pk, self.char1), (quiet.pk, self.char1)])
         self.assertEqual(retired, [proposed.pk])
         self.assertEqual(currency, [(arc.pk, False)])
@@ -408,9 +408,35 @@ class CascadeTests(ArcMixin, EvenniaTest):
 
         with receiving(signals.plot_thread_concluded, interfere):
             outcome = arc.conclude(self.char1)
-        self.assertEqual(outcome, ArcOutcome([first], [], []))
+        self.assertEqual(outcome, ArcOutcome([first], [], [], []))
         self.assertEqual(self.statuses(ended, moved), [Status.CONCLUDED, Status.ACTIVE])
         self.assertEqual(self.actions(ended), [])
+
+    def test_a_plot_that_changes_group_before_its_turn_is_left_alone(self):
+        for asked in (True, False):
+            with self.subTest(asked=asked):
+                arc = self.make_arc(current=True)
+                started = self.make_plot("Started", arc, Status.PROPOSED)
+                reset = self.make_plot("Reset", arc)
+                last = self.make_plot("Last", arc, Status.PROPOSED)
+
+                def interfere(started=started, reset=reset, **kwargs):
+                    self.saved(started).activate()
+                    PlotThread.objects.filter(pk=reset.pk).update(status=Status.PROPOSED)
+
+                kwargs = {"confirmed": arc.plots_to_end()} if asked else {}
+                with receiving(signals.arc_currency_changed, interfere):
+                    outcome = arc.conclude(self.char1, **kwargs)
+                self.assertEqual(outcome, ArcOutcome([], [last], [], [reset, started]))
+                self.assertEqual(
+                    [plot.status for plot in outcome.changed], [Status.PROPOSED, Status.ACTIVE]
+                )
+                self.assertEqual(
+                    self.statuses(started, reset, last),
+                    [Status.ACTIVE, Status.PROPOSED, Status.ARCHIVED],
+                )
+                self.assertEqual(self.actions(started) + self.actions(reset), [])
+                self.assertEqual(self.saved(started).arc, arc)
 
     def test_a_failure_rolls_back_only_its_own_plot(self):
         arc = self.make_arc()
@@ -428,7 +454,7 @@ class CascadeTests(ArcMixin, EvenniaTest):
             self.assertLogs("evennia", "ERROR") as logs,
         ):
             outcome = arc.conclude(self.char1)
-        self.assertEqual(outcome, ArcOutcome([plots[0], plots[2]], [], [plots[1], road]))
+        self.assertEqual(outcome, ArcOutcome([plots[0], plots[2]], [], [plots[1], road], []))
         self.assertEqual(len(logs.records), 2)
         self.assertEqual(
             self.statuses(*plots, road),
@@ -646,6 +672,23 @@ class ConfirmationTests(ArcMixin, EvenniaCommandTest):
         )
         self.assertEqual(messages, [f"Arc #{number} no longer exists."])
         self.assertEqual(self.statuses(plot), [Status.ACTIVE])
+
+    def test_a_plot_activated_after_the_yes_is_reported_not_concluded(self):
+        good = self.make_plot("Good", self.arc)
+        road = self.make_plot("The Salt Road", self.arc, Status.PROPOSED)
+        with receiving(signals.arc_currency_changed, lambda **kw: self.saved(road).activate()):
+            [question], [report] = self.ask(self.args, "yes")
+        self.assertIn(f"will be archived:\n  #{road.plot_number} The Salt Road", question)
+        self.assertEqual(
+            report,
+            f"Arc #{self.arc.arc_number} 'The Long Night' concluded.\n"
+            f"Concluded with it:\n  #{good.plot_number} Good\n"
+            "These plots changed status after you said yes, so they were left as they are. "
+            "To end one, use the command shown:\n"
+            f"  #{road.plot_number} The Salt Road (now Active): "
+            f"+plot/conclude #{road.plot_number}",
+        )
+        self.assertEqual(self.statuses(good, road), [Status.CONCLUDED, Status.ACTIVE])
 
     def test_the_report_says_how_to_finish_a_failed_plot(self):
         good = self.make_plot("Good", self.arc)
