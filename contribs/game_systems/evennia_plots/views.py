@@ -15,6 +15,9 @@ Read-only views:
 Authoring views:
     PlotCreateView          — /plots/new/
     PlotEditView            — /plots/<pk>/edit/
+    PlotStoryEditView       — /plots/<pk>/story/edit/
+    PlotStoryHistoryView    — /plots/<pk>/story/history/
+    PlotStoryDiffView       — /plots/<pk>/story/diff/<version_number>/
     PlotInviteView          — /plots/<pk>/invite/
     PlotOwnersView          — /plots/<pk>/owners/
     StoryThreadCreateView   — /plots/<pk>/threads/new/
@@ -49,6 +52,7 @@ from django.views.generic import DetailView, FormView, ListView, TemplateView
 from evennia.objects.models import ObjectDB
 
 from evennia_links.web_paging import SITE_PAGE_SIZE, PagedListMixin
+from evennia_plots import story as story_services
 from evennia_plots import threads as thread_services
 from evennia_plots.authoring import AuthoringMixin
 from evennia_plots.forms import (
@@ -56,6 +60,7 @@ from evennia_plots.forms import (
     PlotArcEditForm,
     PlotInviteForm,
     PlotOwnerForm,
+    PlotStoryForm,
     PlotTagCreateForm,
     PlotThreadCreateForm,
     PlotThreadEditForm,
@@ -68,6 +73,7 @@ from evennia_plots.forms import (
 )
 from evennia_plots.models import (
     PlotArc,
+    PlotStoryVersion,
     PlotTag,
     PlotThread,
     PlotUpdate,
@@ -90,6 +96,15 @@ def _require_manager(request, plot, character_id):
     if character_id and plot.owners.filter(character_id=character_id).exists():
         return
     raise PermissionDenied
+
+
+def _may_read_history(request, plot, character):
+    """Say whether the visitor may read past text of *plot*.
+
+    Versions don't record how private the plot was when they were written, so
+    past text follows the rule for OOC notes even while the plot is public.
+    """
+    return is_staff_user(request) or plot.is_participant(character)
 
 
 def _with_open_thread_counts(queryset):
@@ -281,6 +296,10 @@ class PlotDetailView(DetailView):
         character_id = get_character_id(self.request.user)
         character = _character(character_id)
         manages = staff or thread.is_owner(character)
+        context["can_edit_story"] = not story_services.refusal(thread, character, staff=staff)
+        context["show_story_history"] = (
+            _may_read_history(self.request, thread, character) and thread.story_versions.exists()
+        )
         story_threads = thread_services.visible_threads(thread, character)
         for story_thread in story_threads:
             story_thread.carry_destination = visible_carry(story_thread, viewer)
@@ -486,7 +505,7 @@ class PlotCreateView(AuthoringMixin, FormView):
             creator=character,
             description=form.cleaned_data.get("description", ""),
             privacy=form.cleaned_data["privacy"],
-            thread_policy=form.cleaned_data.get("thread_policy") or None,
+            contribution_policy=form.cleaned_data.get("contribution_policy") or None,
         )
         return HttpResponseRedirect(reverse("evennia_plots:plot-detail", kwargs={"pk": thread.pk}))
 
@@ -495,7 +514,7 @@ class PlotCreateView(AuthoringMixin, FormView):
 
 
 class PlotEditView(AuthoringMixin, FormView):
-    """Edit an existing plot's name, description, privacy or thread policy.
+    """Edit an existing plot's name, description, privacy or contribution policy.
 
     Permission: owners or staff.
     """
@@ -536,7 +555,7 @@ class PlotEditView(AuthoringMixin, FormView):
             name=form.cleaned_data["name"],
             description=form.cleaned_data.get("description", ""),
             privacy=form.cleaned_data["privacy"],
-            thread_policy=form.cleaned_data.get("thread_policy") or None,
+            contribution_policy=form.cleaned_data.get("contribution_policy") or None,
             authorize=lambda current: _require_manager(self.request, current, character_id),
         )
         return HttpResponseRedirect(reverse("evennia_plots:plot-detail", kwargs={"pk": thread.pk}))
@@ -719,18 +738,58 @@ class PlotUpdateEditView(AuthoringMixin, FormView):
         return self.render_to_response(self.get_context_data(form=form))
 
 
-class _UpdateHistoryMixin:
+def _diff_lines(version, current):
+    """Return ``(css class, line)`` pairs comparing *version* with the *current* text."""
+    raw_diff = difflib.unified_diff(
+        normalize_newlines(version.content).splitlines(keepends=True),
+        normalize_newlines(current).splitlines(keepends=True),
+        fromfile=f"v{version.version_number}",
+        tofile="current",
+    )
+    diff_lines = []
+    for line in raw_diff:
+        if line.startswith("+++") or line.startswith("---"):
+            css = "evennia-plots-diff-meta"
+        elif line.startswith("@@"):
+            css = "evennia-plots-diff-hunk"
+        elif line.startswith("+"):
+            css = "evennia-plots-diff-add"
+        elif line.startswith("-"):
+            css = "evennia-plots-diff-remove"
+        else:
+            css = "evennia-plots-diff-context"
+        diff_lines.append((css, line))
+    return diff_lines
+
+
+class _HistoryMixin:
+    """Look up a plot whose past text the visitor may read, or raise 404."""
+
+    def _get_thread(self):
+        if not hasattr(self, "_thread"):
+            self._thread = _web_plot(self.kwargs["pk"])
+        return self._thread
+
+    def _get_readable_thread(self):
+        thread = self._get_thread()
+        character = _character(get_character_id(self.request.user))
+        if not _may_read_history(self.request, thread, character):
+            raise Http404
+        return thread
+
+    def render_to_response(self, context, **response_kwargs):
+        response = super().render_to_response(context, **response_kwargs)
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+
+class _UpdateHistoryMixin(_HistoryMixin):
     """Look up an update whose past text the visitor may read, or raise 404.
 
     An update can change from OOC to IC, and versions don't record which type
     they were. So past text always follows the rule for OOC notes, even when the
     update is IC now. Its author can read it too.
     """
-
-    def _get_thread(self):
-        if not hasattr(self, "_thread"):
-            self._thread = _web_plot(self.kwargs["pk"])
-        return self._thread
 
     def _get_update(self):
         if not hasattr(self, "_update"):
@@ -742,17 +801,10 @@ class _UpdateHistoryMixin:
         return self._update
 
     def _can_read_history(self, thread, update):
-        if is_staff_user(self.request):
-            return True
         character = _character(get_character_id(self.request.user))
-        if character is None:
-            return False
-        return update.author_id == character.pk or thread.is_participant(character)
-
-    def render_to_response(self, context, **response_kwargs):
-        response = super().render_to_response(context, **response_kwargs)
-        response["Cache-Control"] = "private, no-store"
-        return response
+        if character is not None and update.author_id == character.pk:
+            return True
+        return _may_read_history(self.request, thread, character)
 
 
 class PlotUpdateHistoryView(_UpdateHistoryMixin, TemplateView):
@@ -787,31 +839,7 @@ class PlotUpdateDiffView(_UpdateHistoryMixin, TemplateView):
             parent=update,
             version_number=self.kwargs["version_number"],
         )
-
-        old_lines = normalize_newlines(version.content).splitlines(keepends=True)
-        new_lines = normalize_newlines(update.content).splitlines(keepends=True)
-        raw_diff = list(
-            difflib.unified_diff(
-                old_lines,
-                new_lines,
-                fromfile=f"v{version.version_number}",
-                tofile="current",
-            )
-        )
-
-        diff_lines = []
-        for line in raw_diff:
-            if line.startswith("+++") or line.startswith("---"):
-                css = "evennia-plots-diff-meta"
-            elif line.startswith("@@"):
-                css = "evennia-plots-diff-hunk"
-            elif line.startswith("+"):
-                css = "evennia-plots-diff-add"
-            elif line.startswith("-"):
-                css = "evennia-plots-diff-remove"
-            else:
-                css = "evennia-plots-diff-context"
-            diff_lines.append((css, line))
+        diff_lines = _diff_lines(version, update.content)
 
         context["page_title"] = f"Diff v{version.version_number} — {thread.name}"
         context["thread"] = thread
@@ -823,10 +851,134 @@ class PlotUpdateDiffView(_UpdateHistoryMixin, TemplateView):
 
 
 # ---------------------------------------------------------------------------
+# Story so far
+# ---------------------------------------------------------------------------
+
+
+class PlotStoryEditView(AuthoringMixin, FormView):
+    """Write the plot's Story so far. ``evennia_plots.story`` says who may.
+
+    The form carries the version it was opened on. If the story has changed
+    since, it comes back with the visitor's text and the current story, ready
+    to merge and save again.
+    """
+
+    form_class = PlotStoryForm
+    template_name = "evennia_plots/plot_story_form.html"
+
+    def _get_plot(self):
+        if not hasattr(self, "_plot"):
+            self._plot = _web_plot(self.kwargs["pk"])
+        return self._plot
+
+    def get_permission_target(self):
+        return self._get_plot()
+
+    def check_permission(self, character_id, target):
+        if self.request.method == "POST":
+            return  # save_story() decides, so a refusal keeps the visitor's text
+        reason = story_services.refusal(
+            target, _character(character_id), staff=is_staff_user(self.request)
+        )
+        if reason:
+            raise PermissionDenied(reason)
+
+    def get_initial(self):
+        story, version = story_services.read_story(self._get_plot())
+        return {"story": story, "seen": version}
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        plot = self._get_plot()
+        context["page_title"] = f"Story so far: {plot.name}"
+        context["thread"] = plot
+        context["form_action"] = reverse("evennia_plots:plot-story-edit", kwargs={"pk": plot.pk})
+        return context
+
+    def form_valid(self, form):
+        plot = self._get_plot()
+        try:
+            story_services.save_story(
+                plot,
+                _character(self.get_character()),
+                form.cleaned_data["story"],
+                seen=form.cleaned_data["seen"],
+                staff=is_staff_user(self.request),
+            )
+        except story_services.StoryChanged as exc:
+            return self._merge(form, exc)
+        except story_services.StoryError as exc:
+            form.add_error(None, str(exc))
+            return self.form_invalid(form)
+        return HttpResponseRedirect(reverse("evennia_plots:plot-detail", kwargs={"pk": plot.pk}))
+
+    def _merge(self, form, changed):
+        """Show the current story above the visitor's text, and let the next save replace it."""
+        data = form.data.copy()
+        data[form.add_prefix("seen")] = changed.version
+        merged = self.form_class(data)
+        merged.is_valid()
+        merged.add_error(
+            None,
+            f"{changed} Your text is below. Merge what you need from the current story, then "
+            "save again.",
+        )
+        return self.render_to_response(
+            self.get_context_data(form=merged, merging=True, current_story=changed.text)
+        )
+
+    def form_invalid(self, form):
+        context = {}
+        # Read again: the plot may have become private, or gone, since the request began.
+        plot = PlotThread.objects.exclude(privacy=PlotThread.Privacy.PRIVATE).filter(
+            pk=self.kwargs["pk"]
+        )
+        if self.request.POST.get("merging") and (current := plot.first()):
+            # "seen" stays as submitted. If the story has changed yet again, the
+            # next save is refused and says so.
+            context = {"merging": True, "current_story": current.story_so_far}
+        return self.render_to_response(self.get_context_data(form=form, **context))
+
+
+class PlotStoryHistoryView(_HistoryMixin, TemplateView):
+    """List of earlier versions of a plot's Story so far."""
+
+    template_name = "evennia_plots/plot_story_history.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        thread = self._get_readable_thread()
+        context["page_title"] = f"Story History — {thread.name}"
+        context["thread"] = thread
+        context["versions"] = thread.story_versions.order_by("-version_number")
+        return context
+
+
+class PlotStoryDiffView(_HistoryMixin, TemplateView):
+    """Unified diff between an earlier Story so far and the current one."""
+
+    template_name = "evennia_plots/plot_story_diff.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        thread = self._get_readable_thread()
+        version = get_object_or_404(
+            PlotStoryVersion, parent=thread, version_number=self.kwargs["version_number"]
+        )
+        diff_lines = _diff_lines(version, thread.story_so_far)
+        context["page_title"] = f"Story Diff v{version.version_number} — {thread.name}"
+        context["thread"] = thread
+        context["version"] = version
+        context["diff_lines"] = diff_lines
+        context["no_diff"] = not diff_lines
+        return context
+
+
+# ---------------------------------------------------------------------------
 # Owners and threads
 # ---------------------------------------------------------------------------
 # Private plots are not served on the web (see PlotDetailView), so neither are
-# their owner, thread and update history pages. Every thread and owner rule lives in
+# their owner, thread, story and update history pages. Every thread and owner rule lives in
 # evennia_plots.threads; the views only translate ThreadError into a form error or
 # a flash message.
 

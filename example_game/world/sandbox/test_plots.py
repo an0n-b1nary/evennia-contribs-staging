@@ -58,7 +58,7 @@ class TestSeededPlotThreads(SeededSandboxMixin, EvenniaTest):
         led = threads[content.PLOT_STORM_THREADS[1]["title"]]
         request = threads[content.PLOT_STORM_REQUEST["title"]]
         carried = threads[content.PLOT_PRELUDE["loose_end"]]
-        self.assertEqual(self.storm.thread_policy, "request")
+        self.assertEqual(self.storm.contribution_policy, "request")
         self.assertTrue(held.is_held and held.answer_is_sealed)
         self.assertTrue(self.storm.is_owner_led)
         self.assertTrue(led.interests.filter(is_lead=True).exists())
@@ -76,6 +76,27 @@ class TestSeededPlotThreads(SeededSandboxMixin, EvenniaTest):
         self.assertIn(content.PLOT_PRELUDE["loose_end"], html)
         self.assertNotIn(content.PLOT_STORM_THREADS[0]["sealed_answer"], html)
         self.assertNotIn(content.PLOT_STORM_REQUEST["title"], html)
+
+    def test_the_story_so_far_renders_first_and_its_owner_can_edit_it(self):
+        from evennia_plots.views import (
+            PlotDetailView,
+            PlotStoryDiffView,
+            PlotStoryEditView,
+            PlotStoryHistoryView,
+        )
+
+        opening = content.PLOT_STORM_STORY.splitlines()[0]
+        html = self._render(PlotDetailView, pk=self.storm.pk)
+        self.assertLess(html.index(opening), html.index('id="threads"'))
+        self.assertNotIn(f"/plots/{self.storm.pk}/story/", html)
+        self.account2.characters.add(self.owner)
+        owner = {"user": self.account2, "puppet": self.owner, "pk": self.storm.pk}
+        html = self._render(PlotDetailView, **owner)
+        for page in ("edit", "history"):
+            self.assertIn(f"/plots/{self.storm.pk}/story/{page}/", html)
+        self.assertIn(opening, self._render(PlotStoryEditView, **owner))
+        self.assertIn("(empty)", self._render(PlotStoryHistoryView, **owner))
+        self.assertIn(opening, self._render(PlotStoryDiffView, version_number=1, **owner))
 
     def test_the_owner_sees_requests_and_owner_actions(self):
         from evennia_plots.views import PlotDetailView

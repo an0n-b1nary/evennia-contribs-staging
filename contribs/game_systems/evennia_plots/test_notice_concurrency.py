@@ -27,6 +27,7 @@ from evennia_plots.models import (
     PlotThread,
     StoryThread,
 )
+from evennia_plots.story import StoryChanged, StoryError, read_story, save_story
 from evennia_plots.test_notice_adapter import HAS_INBOX, REGISTRY, SESSION_LIST, connected
 
 State = PlotNoticeReceipt.State
@@ -75,7 +76,7 @@ class PlotNoticeConcurrencyTests(TransactionTestCase):
 
     def plot(self):
         plot = PlotThread.create_thread(
-            "Plot race", self.owner, thread_policy=PlotThread.ThreadPolicy.REQUEST
+            "Plot race", self.owner, contribution_policy=PlotThread.ContributionPolicy.REQUEST
         )
         plot.activate()
         return plot
@@ -126,6 +127,28 @@ class PlotNoticeConcurrencyTests(TransactionTestCase):
                 self.assertEqual(row.kind, Kind.ACCEPT if accept_first else Kind.DECLINE)
                 self.assertEqual(row.actor_id, self.owner.pk)
                 self.assertEqual(row.character_id, self.requester.pk)
+
+    def test_a_story_save_sees_what_won_the_race(self):
+        def end(plot):
+            plot.archive()
+
+        def write(plot):
+            save_story(plot, self.owner, "First")
+
+        for winner, error, story in ((write, StoryChanged, "First"), (end, StoryError, "")):
+            with self.subTest(winner=winner.__name__):
+                plot = self.plot()
+                late = PlotThread.objects.get(pk=plot.pk)
+
+                def later(late=late):
+                    try:
+                        return save_story(late, self.owner, "Second", seen=0)
+                    except StoryError as exc:
+                        return exc
+
+                _, loser = self.overlap(lambda winner=winner, plot=plot: winner(plot), later)
+                self.assertIs(type(loser), error)
+                self.assertEqual(read_story(plot), (story, 1 if story else 0))
 
     def test_archive_serializes_against_accept_request_and_withdraw(self):
         for action in ("accept", "request", "withdraw"):

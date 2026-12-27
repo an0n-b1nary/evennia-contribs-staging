@@ -74,9 +74,15 @@ def _name(character):
     return character.key if character is not None else "System"
 
 
-def _note_staff(plot, actor, action, detail=""):
-    """Log an owner's action taken by staff who don't own the plot (P11)."""
-    if actor is not None and is_plot_staff(actor) and not plot.is_owner(actor):
+def _note_staff(plot, actor, action, detail="", *, staff=None):
+    """Log an owner's action taken by staff who don't own the plot (P11).
+
+    *staff* says whether the actor counts as staff, for a web account whose
+    character doesn't; None asks the character.
+    """
+    if staff is None:
+        staff = is_plot_staff(actor)
+    if actor is not None and staff and not plot.is_owner(actor):
         plot.log_staff_action(actor, action, detail)
 
 
@@ -117,14 +123,16 @@ def can_add_directly(plot, actor):
         return False
     if plot.can_manage(actor):
         return True
-    return plot.thread_policy == PlotThread.ThreadPolicy.OPEN and plot.can_link(actor)
+    return plot.contribution_policy == PlotThread.ContributionPolicy.OPEN and plot.can_link(actor)
 
 
 def can_request(plot, actor):
     """True if *actor* would add a thread to *plot* as a request."""
     if actor is None or plot.can_manage(actor):
         return False
-    return plot.thread_policy == PlotThread.ThreadPolicy.REQUEST and plot.can_link(actor)
+    return plot.contribution_policy == PlotThread.ContributionPolicy.REQUEST and plot.can_link(
+        actor
+    )
 
 
 def can_resolve(thread, actor):
@@ -245,7 +253,7 @@ def _add_thread_locked(plot, actor, title, detail):
         status = StoryThread.Status.REQUESTED
     elif plot.status not in _PLOT_LIVE:
         raise ThreadError(f"Plot #{plot.plot_number} is {plot.get_status_display().lower()}.")
-    elif plot.thread_policy == PlotThread.ThreadPolicy.OWNERS:
+    elif plot.contribution_policy == PlotThread.ContributionPolicy.OWNERS:
         raise ThreadError(f"Only the owners of plot #{plot.plot_number} add its threads.")
     else:
         raise ThreadError(f"You can't add threads to plot #{plot.plot_number}.")
@@ -733,11 +741,17 @@ def _remove_owner_locked(plot, actor, character):
     return character
 
 
-def set_policy(plot, actor, policy):
-    _require_manager(plot, actor, "set the thread policy")
-    if policy not in PlotThread.ThreadPolicy.values:
-        raise ThreadError("Thread policy must be owners, request or open.")
-    plot.thread_policy = policy
-    plot.save(update_fields=["thread_policy"])
-    _note_staff(plot, actor, "set thread policy", policy)
+def set_contribution_policy(plot, actor, policy):
+    def write(current):
+        # The locked row: a copy read earlier would write back an old staff log.
+        _require_manager(current, actor, "set who may contribute")
+        if policy not in PlotThread.ContributionPolicy.values:
+            raise ThreadError("Contribution setting must be owners, request or open.")
+        current.contribution_policy = policy
+        current.save(update_fields=["contribution_policy"])
+        _note_staff(current, actor, "set contribution policy", policy)
+        plot.contribution_policy = policy
+        plot.staff_log = current.staff_log
+
+    with_plot_writer(plot.pk, write)
     return plot

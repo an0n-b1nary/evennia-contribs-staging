@@ -242,8 +242,8 @@ class PlotFollowTests(EvenniaTest):
             ).exists()
         )
 
-        self.plot.thread_policy = PlotThread.ThreadPolicy.REQUEST
-        self.plot.save(update_fields=["thread_policy"])
+        self.plot.contribution_policy = PlotThread.ContributionPolicy.REQUEST
+        self.plot.save(update_fields=["contribution_policy"])
         request = threads.add_thread(self.plot, self.char2, "Pending access change")
         self.assertEqual(follows.change_mute(self.plot, self.char2, request.number), "muted")
         StoryThread.objects.filter(pk=request.pk).update(created_by=self.char1)

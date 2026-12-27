@@ -1528,7 +1528,7 @@ class TestWebPagesRender(EvenniaTest):
                 "name": "Posted plot",
                 "description": "Edited",
                 "privacy": "private",
-                "thread_policy": "open",
+                "contribution_policy": "open",
             },
         )
         request.user = self.account2

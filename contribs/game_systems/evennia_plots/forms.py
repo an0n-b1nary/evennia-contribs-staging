@@ -27,17 +27,40 @@ class PlotThreadCreateForm(AccessibleModelForm):
 
     class Meta:
         model = PlotThread
-        fields = ["name", "description", "privacy", "thread_policy"]  # noqa: RUF012
-        labels = {"thread_policy": "Who may add threads"}  # noqa: RUF012
+        fields = ["name", "description", "privacy", "contribution_policy"]  # noqa: RUF012
+        labels = {"contribution_policy": "Who may add threads and edit Story so far"}  # noqa: RUF012
 
 
 class PlotThreadEditForm(AccessibleModelForm):
-    """Edit the name, description, privacy or thread policy of a plot."""
+    """Edit the name, description, privacy or contribution policy of a plot."""
 
     class Meta:
         model = PlotThread
-        fields = ["name", "description", "privacy", "thread_policy"]  # noqa: RUF012
-        labels = {"thread_policy": "Who may add threads"}  # noqa: RUF012
+        fields = ["name", "description", "privacy", "contribution_policy"]  # noqa: RUF012
+        labels = {"contribution_policy": "Who may add threads and edit Story so far"}  # noqa: RUF012
+
+
+class PlotStoryForm(AccessibleForm):
+    """Write a plot's Story so far. ``evennia_plots.story`` checks its length and who may save."""
+
+    # No max_length: the browser would cut a long paste without saying so.
+    story = forms.CharField(
+        required=False,
+        label="Story so far",
+        help_text="At most 2,000 characters. Leave empty to clear it.",
+        # A browser can put typed text back after a reload while the hidden "seen"
+        # takes the newer version, so the save would replace a story they never saw.
+        widget=forms.Textarea(attrs={"rows": 12, "autocomplete": "off"}),
+    )
+    seen = forms.IntegerField(min_value=0, widget=forms.HiddenInput)
+
+    def clean(self):
+        cleaned = super().clean()
+        if "seen" not in self.cleaned_data:
+            # A hidden field's own error isn't shown. Saving without it would
+            # replace whatever someone else has written since.
+            raise forms.ValidationError("Reopen this form before saving.")
+        return cleaned
 
 
 class StoryThreadForm(AccessibleForm):

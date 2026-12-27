@@ -673,11 +673,13 @@ class PlotThread(models.Model):
     - PRIVATE     — only owners (and staff) can view and link
     - INVITE_ONLY — anyone can view; only owners and invited characters can link
 
-    Thread policy (who may add threads):
+    Contribution policy (who may add threads and edit Story so far):
 
     - OWNERS  — owners and staff only
-    - REQUEST — anyone who can link may request; owners accept or decline
-    - OPEN    — anyone who can link adds threads directly
+    - REQUEST — anyone who can link may request a thread; owners accept or
+      decline. Owners and staff edit the story.
+    - OPEN    — anyone who can link adds threads directly, and anyone who may
+      post updates edits the story
 
     Bonus XP (computed at conclusion, max 5):
 
@@ -700,7 +702,7 @@ class PlotThread(models.Model):
         PRIVATE = "private", "Private"
         INVITE_ONLY = "invite_only", "Invite-Only"
 
-    class ThreadPolicy(models.TextChoices):
+    class ContributionPolicy(models.TextChoices):
         OWNERS = "owners", "Owners only"
         REQUEST = "request", "By request"
         OPEN = "open", "Open"
@@ -751,11 +753,17 @@ class PlotThread(models.Model):
         related_name="evennia_plots_invites",
         help_text="Characters explicitly invited to link content (invite_only plots).",
     )
-    thread_policy = models.CharField(
+    contribution_policy = models.CharField(
         max_length=8,
-        choices=ThreadPolicy.choices,
-        default=ThreadPolicy.OPEN,
-        help_text="Who may add threads to this plot.",
+        choices=ContributionPolicy.choices,
+        default=ContributionPolicy.OPEN,
+        help_text="Who, besides owners and staff, may add threads and edit Story so far.",
+    )
+    story_so_far = models.TextField(
+        blank=True,
+        default="",
+        help_text="What has happened so far, at most 2,000 characters. "
+        "Written only by evennia_plots.story.",
     )
     # Anti-favoritism audit log. JSON list of {staff, target, at} entries.
     hook_log = models.JSONField(
@@ -805,7 +813,9 @@ class PlotThread(models.Model):
     # ------------------------------------------------------------------
 
     @classmethod
-    def create_thread(cls, name, creator, description="", privacy="public", thread_policy=None):
+    def create_thread(
+        cls, name, creator, description="", privacy="public", contribution_policy=None
+    ):
         """Create a new plot with an auto-assigned plot_number.
 
         The creator becomes its first owner.
@@ -815,7 +825,7 @@ class PlotThread(models.Model):
             creator: ObjectDB character instance.
             description: Brief tagline (optional).
             privacy: One of "public", "private", "invite_only".
-            thread_policy: One of "owners", "request", "open"; defaults to open.
+            contribution_policy: One of "owners", "request", "open"; defaults to open.
 
         Returns:
             The newly created PlotThread instance.
@@ -834,7 +844,7 @@ class PlotThread(models.Model):
                 name=name,
                 description=description,
                 privacy=privacy,
-                thread_policy=thread_policy or cls.ThreadPolicy.OPEN,
+                contribution_policy=contribution_policy or cls.ContributionPolicy.OPEN,
                 creator=creator,
                 creator_name=creator.key if creator else "Unknown",
             )
@@ -1214,7 +1224,7 @@ class PlotThread(models.Model):
         name=None,
         description=None,
         privacy=None,
-        thread_policy=None,
+        contribution_policy=None,
         *,
         authorize=None,
     ):
@@ -1225,7 +1235,7 @@ class PlotThread(models.Model):
             name: New name, or None to leave unchanged.
             description: New description, or None to leave unchanged.
             privacy: New privacy value, or None to leave unchanged.
-            thread_policy: New thread policy, or None to leave unchanged.
+            contribution_policy: New contribution policy, or None to leave unchanged.
         """
         from evennia_plots.follows import reconcile, reconcile_mutes
 
@@ -1235,7 +1245,7 @@ class PlotThread(models.Model):
                 "name": name,
                 "description": description,
                 "privacy": privacy,
-                "thread_policy": thread_policy,
+                "contribution_policy": contribution_policy,
             }.items()
             if value is not None
         }
@@ -1311,8 +1321,8 @@ class PlotParticipant(models.Model):
 class PlotOwner(models.Model):
     """A character who runs a plot.
 
-    Owners manage the plot: its tagline, privacy, invitations, thread policy
-    and threads. The creator is the first owner. Ownership is deliberately
+    Owners manage the plot: its tagline, privacy, invitations,
+    contribution policy and threads. The creator is the first owner. Ownership is deliberately
     separate from PlotParticipant, which decides who receives the conclusion
     bonus, so adding an owner never hands out XP.
     """
@@ -1733,6 +1743,29 @@ class PlotUpdateVersion(AbstractVersion):
 
 
 # ---------------------------------------------------------------------------
+# PlotStoryVersion
+# ---------------------------------------------------------------------------
+
+
+class PlotStoryVersion(AbstractVersion):
+    """An earlier Story so far, kept each time the story changes.
+
+    Stores the OLD text and who replaced it. The first save makes a version
+    too, with empty text, because the newest number tells an open editor or
+    form whether the story has changed since.
+    """
+
+    parent = models.ForeignKey(
+        PlotThread,
+        on_delete=models.CASCADE,
+        related_name="story_versions",
+    )
+
+    class Meta(AbstractVersion.Meta):
+        unique_together = [("parent", "version_number")]  # noqa: RUF012
+
+
+# ---------------------------------------------------------------------------
 # ThreadLink
 # ---------------------------------------------------------------------------
 
@@ -2115,6 +2148,7 @@ class PlotActivity(models.Model):
     class Kind(models.TextChoices):
         IC = "ic", "IC update"
         OOC = "ooc", "OOC note"
+        STORY = "story", "Story so far updated"
         OPENED = "opened", "Thread opened"
         ACCEPTED = "accepted", "Thread accepted"
         REOPENED = "reopened", "Thread reopened"

@@ -39,9 +39,13 @@ from django.db import DatabaseError, transaction
 from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateformat import format as date_format
+from django.utils.text import normalize_newlines
+from evennia.commands.cmdset import CmdSet
+from evennia.commands.command import InterruptCommand
 from evennia.commands.default.muxcommand import MuxCommand
 from evennia.utils import logger
-from evennia.utils.eveditor import EvEditor
+from evennia.utils.ansi import raw
+from evennia.utils.eveditor import CmdEditorGroup, EvEditor, EvEditorCmdSet
 
 from evennia_links.command_syntax import StrictSwitchMixin
 from evennia_plots.command_syntax import split_comment
@@ -162,6 +166,122 @@ def _update_quit(caller):
 
 
 # ---------------------------------------------------------------------------
+# EvEditor callbacks and commands for Story so far
+# ---------------------------------------------------------------------------
+
+
+def _story_load(caller):
+    """EvEditor load: the story as it was when the editor opened.
+
+    Evennia loads again after every server reload. Reading the plot here would
+    show someone else's later text while the save still checks the old version.
+    """
+    ctx = caller.attributes.get("plots_story_editor")
+    return ctx["text"] if ctx else ""
+
+
+def _story_save(caller, buffer):
+    """EvEditor save: replace the story unless it changed since the editor opened."""
+    from evennia_plots.models import PlotThread
+    from evennia_plots.story import StoryChanged, StoryError, save_story
+
+    ctx = caller.attributes.get("plots_story_editor")
+    if not ctx:
+        caller.msg("|rError: no editing context found.|n")
+        return False
+
+    def remember(text, version):
+        caller.attributes.add(
+            "plots_story_editor", {"plot_pk": ctx["plot_pk"], "text": text, "version": version}
+        )
+
+    try:
+        plot = PlotThread.objects.get(pk=ctx["plot_pk"])
+        saved = save_story(plot, caller, buffer, seen=ctx["version"])
+    except PlotThread.DoesNotExist:
+        caller.msg("That plot no longer exists. Your text is still in the editor.")
+        return False
+    except StoryChanged as exc:
+        # They have now been shown this version, so the next save may replace it.
+        remember(exc.text, exc.version)
+        caller.msg(
+            f"|wStory so far as it is now:|n\n{raw(exc.text) or '(empty)'}\n\n"
+            f"{exc} Your text is still in the editor. Merge what you need, then save with "
+            "|w:w|n. |w:q!|n quits without saving."
+        )
+        return False
+    except StoryError as exc:
+        caller.msg(f"{exc} Your text is still in the editor.")
+        return False
+    remember(saved.text, saved.version)
+    if not saved.changed:
+        caller.msg("No changes detected.")
+    elif saved.text:
+        caller.msg(f"|gStory so far saved for plot #{plot.plot_number}.|n")
+    else:
+        caller.msg(f"|gStory so far cleared for plot #{plot.plot_number}.|n")
+    return True
+
+
+def _story_quit(caller):
+    """EvEditor quit: clean up context."""
+    caller.attributes.remove("plots_story_editor")
+    caller.cmdset.remove(StoryEditorCmdSet)
+    caller.msg("Editor closed.")
+
+
+class CmdStoryEditor(CmdEditorGroup):
+    """Evennia's editor commands, but ``:wq`` and ``:q`` never lose unsaved text."""
+
+    def parse(self):
+        caller = self.caller
+        if not (caller.ndb._eveditor or caller.attributes.has("_eveditor_saved")):
+            # The editor itself is gone; don't hold on to the character.
+            caller.cmdset.remove(StoryEditorCmdSet)
+            caller.cmdset.remove(EvEditorCmdSet)
+            caller.attributes.remove("plots_story_editor")
+            caller.msg("That editor has already closed.")
+            raise InterruptCommand
+        super().parse()
+        if self.editor._key != "plot_story":
+            # Left behind by a story editor that vanished; this one isn't ours.
+            caller.cmdset.remove(StoryEditorCmdSet)
+            caller.attributes.remove("plots_story_editor")
+            return
+        # Evennia's flag is lost after a second reload and ignores undo.
+        if ctx := caller.attributes.get("plots_story_editor"):
+            buffer = normalize_newlines(self.editor.get_buffer()).strip()
+            self.editor._unsaved = buffer != ctx["text"]
+
+    def func(self):
+        cmd = self.raw_string[: len(self.cmdstring)]
+        if self.editor._key != "plot_story":
+            super().func()
+        elif cmd == ":wq":
+            # Evennia quits here even when the save was refused.
+            self.editor.save_buffer()
+            if not self.editor._unsaved:
+                self.editor.quit()
+        elif cmd == ":q" and self.editor._unsaved:
+            self.caller.msg(
+                "You have unsaved text. |w:wq|n saves and quits; |w:q!|n quits without saving."
+            )
+        else:
+            super().func()
+
+
+class StoryEditorCmdSet(CmdSet):
+    """Adds ``CmdStoryEditor`` on top of Evennia's own editor commands."""
+
+    key = "storyeditorcmdset"
+    priority = 151
+    mergetype = "Union"
+
+    def at_cmdset_creation(self):
+        self.add(CmdStoryEditor())
+
+
+# ---------------------------------------------------------------------------
 # Shared helpers
 # ---------------------------------------------------------------------------
 
@@ -172,7 +292,8 @@ def _resolve_thread(arg, caller):
 
     Visibility rules:
     - Staff (PLOTS_STAFF_LOCK) see threads of any status.
-    - Players see: active public threads + threads they created or are invited to.
+    - Players see: active public threads, threads they own, and invite-only threads
+      they are invited to. A private thread is for its owners alone.
 
     Returns:
         (PlotThread, None) on unambiguous match.
@@ -211,7 +332,10 @@ def _resolve_thread(arg, caller):
             PlotThread.objects.filter(
                 status__in=[PlotThread.Status.PROPOSED, PlotThread.Status.ACTIVE]
             )
-            .filter(Q(owners__character=caller) | Q(invited_characters=caller))
+            .filter(
+                Q(owners__character=caller)
+                | Q(invited_characters=caller) & ~Q(privacy=PlotThread.Privacy.PRIVATE)
+            )
             .exclude(id__in=[t.id for t in threads])
             .distinct()
         )
@@ -559,8 +683,8 @@ def _thread_section(plot, caller, screenreader=False):
         key=lambda t: (t.status != StoryThread.Status.OPEN, not t.is_held, t.number),
     )
     finished = [t for t in threads if t.status not in live]
-    policy = plot.get_thread_policy_display().lower()
-    lines = [f"Threads ({policy}):" if screenreader else f"\n|w--- Threads ({policy}) ---|n"]
+    heading = f"Threads (contributions: {plot.get_contribution_policy_display().lower()})"
+    lines = [f"{heading}:" if screenreader else f"\n|w--- {heading} ---|n"]
     for thread in current:
         lines.append(_thread_line(thread, screenreader, viewer=caller))
         if thread.detail:
@@ -572,6 +696,15 @@ def _thread_section(plot, caller, screenreader=False):
         if thread.sealed_answer_revealed and thread.has_sealed_answer:
             lines.append(f"      The planned answer: {thread.sealed_answer}")
     return lines
+
+
+def _story_section(plot, screenreader=False):
+    """Lines for Story so far in +plot <#N>; empty when there is none."""
+    if not plot.story_so_far:
+        return []
+    heading = "Story so far:" if screenreader else "\n|w--- Story so far ---|n"
+    # The closing |n stops an unclosed colour code from running on.
+    return [heading, f"{plot.story_so_far}|n"]
 
 
 def _display_thread(thread, caller):
@@ -606,6 +739,7 @@ def _display_thread(thread, caller):
             lines.append("  Owner-led: its owners hold the answer to an open thread.")
         if thread.description:
             lines.append(f"  Tagline: {thread.description}")
+        lines.extend(_story_section(thread, screenreader=True))
         lines.extend(_thread_section(thread, caller, screenreader=True))
 
         if updates:
@@ -657,6 +791,7 @@ def _display_thread(thread, caller):
     if thread.description:
         lines.append(f"\n|wTagline:|n {thread.description}")
 
+    lines.extend(_story_section(thread))
     lines.extend(_thread_section(thread, caller))
 
     if updates:
@@ -737,6 +872,7 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         +plot/create <name>[=<tagline>]    Create a new plot (proposed)
         +plot/activate <#N>               Proposed → active
         +plot/desc <#N>=<tagline>          Edit the brief tagline
+        +plot/story <#N>[=<text>]          Write Story so far
         +plot/update <#N>[=<text>]         Append an IC narrative update
         +plot/note <#N>[=<text>]     Append an OOC note (participants only)
         +plot/revise <#N>/<block#>    Edit an existing update block
@@ -748,7 +884,7 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         +plot/invite <#N>=<character>      Add to invite list
         +plot/owner <#N>=<character>       Add an owner
         +plot/unowner <#N>=<character>  Remove an owner
-        +plot/threads <#N>=<policy>        Set owners, request or open thread policy
+        +plot/contribute <#N>=<setting>    Who may contribute: owners, request or open
         +plot/follow <#N|#N.M>[=<detail>]  Follow privately for updates
         +plot/unfollow <#N|#N.M>          Stop following
         +plot/mute #N.M                   Mute inherited activity for one story thread
@@ -773,9 +909,15 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
     until an owner reveals it. Mutes apply to future inherited routine activity.
     An explicit thread follow overrides its saved mute.
 
+    Story so far says where the plot stands, in at most 2,000 characters. With
+    =<text> you replace it; without, you open an editor on it. Owners and staff
+    can edit it. If +plot/contribute is open, so can invited characters and
+    participants while the plot is active. Old versions are kept.
+
     An active plot with no recent activity goes quiet and leaves +plot and
     +plot/list active. Use +plot/list quiet to see quiet plots. A quiet plot
-    works as before, and any update, link or thread change brings it back.
+    works as before, and any update, story edit, link or thread change brings
+    it back.
     """
 
     key = "+plot"
@@ -783,8 +925,6 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
     help_category = "Storytelling"
     locks = "cmd:all()"
 
-    # /thread formerly created a story thread; never treat it as a prefix of /threads.
-    retired_switches = ("thread",)
     switch_options = (
         "list",
         "create",
@@ -815,7 +955,8 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         "conclude",
         "request-conclude",
         "archive",
-        "threads",
+        "contribute",
+        "story",
     )
 
     def func(self):
@@ -835,11 +976,15 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             caller.msg(_display_thread(thread, caller))
             return
 
-        if "threads" in sw:
+        if "contribute" in sw:
             if not lhs or not rhs:
-                caller.msg("Usage: |w+plot/threads <#N>=<owners|request|open>|n")
+                # Words, because "|r" and "|o" would be read as colour codes.
+                caller.msg(
+                    "Usage: +plot/contribute <#N>=<setting>, where setting is owners, request "
+                    "or open."
+                )
                 return
-            return self._do_thread_policy(lhs, rhs)
+            return self._do_contribution_policy(lhs, rhs)
 
         if "owner" in sw or "unowner" in sw:
             if not lhs or not rhs:
@@ -911,6 +1056,12 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             thread.save(update_fields=["description"])
             caller.msg(f"Tagline updated for #{thread.plot_number}.")
             return
+
+        if "story" in sw:
+            if not lhs:
+                caller.msg("Usage: |w+plot/story <#N>[=<text>]|n")
+                return
+            return self._do_story(lhs, rhs)
 
         if "revise" in sw:
             return self._do_update_edit(args)
@@ -1195,6 +1346,46 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             key="plot_update_edit",
             persistent=True,
         )
+
+    def _do_story(self, plot_arg, text):
+        from evennia_plots.story import StoryError, read_story, refusal, save_story
+
+        caller = self.caller
+        plot, err = _resolve_thread(plot_arg, caller)
+        if err:
+            caller.msg(err)
+            return
+        if text:
+            try:
+                saved = save_story(plot, caller, text)
+            except StoryError as exc:
+                caller.msg(str(exc))
+                return
+            if saved.changed:
+                caller.msg(f"|gStory so far saved for plot #{plot.plot_number}.|n")
+            else:
+                caller.msg("No changes detected.")
+            return
+
+        if reason := refusal(plot, caller):
+            caller.msg(reason)
+            return
+        if caller.ndb._eveditor or caller.attributes.has("_eveditor_saved"):
+            caller.msg("You already have an editor open. Finish it first (|w:q|n or |w:wq|n).")
+            return
+        current, version = read_story(plot)
+        caller.attributes.add(
+            "plots_story_editor", {"plot_pk": plot.pk, "text": current, "version": version}
+        )
+        EvEditor(
+            caller,
+            loadfunc=_story_load,
+            savefunc=_story_save,
+            quitfunc=_story_quit,
+            key="plot_story",
+            persistent=True,
+        )
+        caller.cmdset.add(StoryEditorCmdSet, persistent=True)
 
     def _do_tag(self, thread_arg, tag_name, make_major=False):
         from evennia_links.topics import topic_write
@@ -1832,7 +2023,7 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         )
 
     # ------------------------------------------------------------------
-    # Owners, thread policy and threads
+    # Owners and contributions
     # ------------------------------------------------------------------
 
     def _do_owner(self, plot_arg, char_name, remove=False):
@@ -1856,8 +2047,8 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         except ThreadError as exc:
             caller.msg(str(exc))
 
-    def _do_thread_policy(self, plot_arg, policy):
-        from evennia_plots.threads import ThreadError, set_policy
+    def _do_contribution_policy(self, plot_arg, policy):
+        from evennia_plots.threads import ThreadError, set_contribution_policy
 
         caller = self.caller
         plot, err = _resolve_thread(plot_arg, caller)
@@ -1865,12 +2056,12 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             caller.msg(err)
             return
         try:
-            set_policy(plot, caller, policy.strip().lower())
+            set_contribution_policy(plot, caller, policy.strip().lower())
         except ThreadError as exc:
             caller.msg(str(exc))
             return
         caller.msg(
-            f"Threads on plot #{plot.plot_number}: |w{plot.get_thread_policy_display().lower()}|n."
+            f"Contributions to plot #{plot.plot_number} (threads and Story so far): |w{plot.get_contribution_policy_display().lower()}|n."
         )
 
 
@@ -1901,8 +2092,9 @@ class CmdThread(StrictSwitchMixin, MuxCommand):
         +thread/interest <#N.T>            Toggle your interest
         +thread/carry <#N.T>=<#M>          Carry a loose end into a sequel
 
-    Plot owners decide who may add threads with +plot/threads. Sealed answers
-    stay private until an owner explicitly uses /reveal on a closed thread.
+    Plot owners decide who may add threads, and edit Story so far, with
+    +plot/contribute. Sealed answers stay private until an owner explicitly
+    uses /reveal on a closed thread.
     """
 
     key = "+thread"

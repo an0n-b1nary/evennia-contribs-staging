@@ -698,8 +698,11 @@ class Suite:
         created = self.command("alice", "+plot/create Live thread mystery", "Created plot")
         plot = "#" + re.search(r"Created plot #(\d+)", created["output"]).group(1)
         self.command("alice", f"+plot/activate {plot}", "now active")
-        self.command("alice", f"+plot/thread {plot}=owners", "Unknown")
-        self.command("alice", f"+plot/threads {plot}=request", "by request")
+        self.command("alice", f"+plot/threads {plot}=owners", "Unknown")
+        self.command("alice", f"+plot/story {plot}=The road is haunted", "Story so far saved")
+        self.command("bob", f"+plot {plot}", "The road is haunted")
+        self.command("alice", f"+plot/contribute {plot}=request", "by request")
+        self.command("bob", f"+plot/story {plot}=Mine", "Only the owners")
         self.command("bob", f"+thread/Ne {plot}=A requested question", "Requested thread")
         request = plot + ".1"
         self.command("bob", f"+thread {request}", "A requested question")

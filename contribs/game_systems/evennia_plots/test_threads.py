@@ -45,7 +45,7 @@ SECRET = "The bell-ringer was the drowned king all along."
 
 def _plot(creator, name="The Drowned Bell", privacy="public", policy=None, active=True):
     plot = PlotThread.create_thread(
-        name=name, creator=creator, privacy=privacy, thread_policy=policy
+        name=name, creator=creator, privacy=privacy, contribution_policy=policy
     )
     if active:
         plot.activate()
@@ -139,10 +139,10 @@ class TestPlotOwners(ThreadTestMixin, EvenniaTest):
 # ---------------------------------------------------------------------------
 
 
-class TestThreadPolicy(ThreadTestMixin, EvenniaTest):
+class TestContributionPolicy(ThreadTestMixin, EvenniaTest):
     def test_open_policy_lets_anyone_who_can_link_add(self):
         plot = _plot(self.char2)
-        self.assertEqual(plot.thread_policy, PlotThread.ThreadPolicy.OPEN)
+        self.assertEqual(plot.contribution_policy, PlotThread.ContributionPolicy.OPEN)
         thread = svc.add_thread(plot, self.char3, "Venture to the drowned chapel")
         self.assertEqual(thread.status, StoryThread.Status.OPEN)
         self.assertEqual(thread.ref, f"#{plot.plot_number}.1")
@@ -183,6 +183,19 @@ class TestThreadPolicy(ThreadTestMixin, EvenniaTest):
         with self.assertRaises(svc.ThreadError):
             svc.add_thread(plot, self.char3, "Sneak in a thread")
         self.assertEqual(svc.add_thread(plot, self.char1, "Staff may").status, "open")
+
+    def test_setting_it_from_a_stale_copy_keeps_the_staff_log(self):
+        plot = _plot(self.char2)
+        stale = PlotThread.objects.get(pk=plot.pk)
+        svc.add_owner(plot, self.char1, self.char3)
+        svc.set_contribution_policy(stale, self.char1, "owners")
+        plot.refresh_from_db()
+        self.assertEqual(plot.contribution_policy, "owners")
+        self.assertEqual(stale.contribution_policy, "owners")
+        self.assertEqual(
+            [entry["action"] for entry in plot.staff_log],
+            ["added owner", "set contribution policy"],
+        )
 
     def test_the_can_link_rule_gates_adding_and_requesting(self):
         private = _plot(self.char2, name="Quiet Pact", privacy="private")
@@ -279,8 +292,8 @@ class TestThreadResolution(ThreadTestMixin, EvenniaTest):
             svc.toggle_interest(thread, self.char3)
 
     def test_requests_are_shown_only_to_managers_and_the_requester(self):
-        self.plot.thread_policy = PlotThread.ThreadPolicy.REQUEST
-        self.plot.save(update_fields=["thread_policy"])
+        self.plot.contribution_policy = PlotThread.ContributionPolicy.REQUEST
+        self.plot.save(update_fields=["contribution_policy"])
         request = svc.add_thread(self.plot, self.char3, "May I?")
         stranger = create.create_object(
             "evennia.objects.objects.DefaultCharacter", key="Char4", location=self.room1
@@ -520,7 +533,7 @@ class TestCmdPlotThreads(EvenniaCommandTest):
         self.assertIn("Requested thread", out)
         self.assertIn("is open", self._thread_cmd(f"/accept #{self.n}.1", self.char2))
         out = self._plot_cmd(f"#{self.n}", player)
-        self.assertIn("Threads (by request)", out)
+        self.assertIn("Threads (contributions: by request)", out)
         self.assertIn("Dredge the harbour", out)
 
     def test_seal_resolve_and_reveal(self):
@@ -536,12 +549,16 @@ class TestCmdPlotThreads(EvenniaCommandTest):
         self.assertIn("Revealed", self._thread_cmd(f"/reveal #{self.n}.1", self.char2))
         self.assertIn(SECRET, self._plot_cmd(f"#{self.n}", self.char2))
 
-    def test_thread_policy_and_owner_switches(self):
-        self.assertIn("owners only", self._plot_cmd(f"/threads #{self.n}=owners", self.char2))
+    def test_contribution_policy_and_owner_switches(self):
+        self.assertIn("owners only", self._plot_cmd(f"/contribute #{self.n}=owners", self.char2))
+        # Evennia would eat an "|r" or "|o" in the usage line as a colour code.
+        self.assertIn(
+            "owners, request or open", self._plot_cmd(f"/contribute #{self.n}", self.char2)
+        )
         out = self._plot_cmd(f"/owner #{self.n}={self.char1.key}", self.char2)
         self.assertIn("now owns", out)
         self.plot.refresh_from_db()
-        self.assertEqual(self.plot.thread_policy, "owners")
+        self.assertEqual(self.plot.contribution_policy, "owners")
         self.assertTrue(self.plot.is_owner(self.char1))
 
     def test_a_bad_reference_is_explained(self):

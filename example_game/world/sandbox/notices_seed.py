@@ -427,7 +427,7 @@ def emit_plot_demo_notice(account, character, *, session=None, golden=False):
             PLOT_DEMO_NAME,
             creator=character,
             description="Synthetic example for exploring personal notices.",
-            thread_policy=PlotThread.ThreadPolicy.REQUEST,
+            contribution_policy=PlotThread.ContributionPolicy.REQUEST,
         )
         plot.activate()
         request = threads.add_thread(

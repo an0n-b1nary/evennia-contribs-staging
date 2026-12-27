@@ -62,7 +62,9 @@ class PlotNoticeSeams(EvenniaCommandTest):
 
     def test_command_and_web_actions_share_the_same_notice_source(self):
         plot = PlotThread.create_thread(
-            "Private test eventual title", self.char1, thread_policy=PlotThread.ThreadPolicy.REQUEST
+            "Private test eventual title",
+            self.char1,
+            contribution_policy=PlotThread.ContributionPolicy.REQUEST,
         )
         plot.activate()
         request = self.request(self.account, self.char1)
@@ -216,7 +218,9 @@ class PlotNoticeSeams(EvenniaCommandTest):
             emit_plot_demo_notice(self.account, self.char1, session=session)
         demo = PlotNoticeReceipt.objects.get().plot
         namesake = PlotThread.create_thread(
-            "Example Plot Inbox", self.char2, thread_policy=PlotThread.ThreadPolicy.REQUEST
+            "Example Plot Inbox",
+            self.char2,
+            contribution_policy=PlotThread.ContributionPolicy.REQUEST,
         )
         namesake.activate()
 

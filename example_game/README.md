@@ -1641,6 +1641,7 @@ The seeded plots show threads (evennia-plots 0.7). The Founding Storm is owned
 by the first demo speaker and takes threads **by request**. It has a held
 thread with a sealed answer, which makes the plot *Owner-led*, and an open
 thread the second speaker leads. The second speaker also has a pending request.
+Its Story so far (evennia-plots 0.9) comes first on its page and in `+plot`.
 Its prequel, The Quiet Before, is concluded, and its loose end has been carried
 into the Storm. `world/sandbox/test_plots.py` renders these pages through the
 site and checks that the sealed answer and the request stay hidden from
@@ -1659,6 +1660,13 @@ the first demo speaker). Only the owner sees the request, the accept and
 decline buttons, and *Manage Owners*. Open the sealed answer, resolve the held
 thread with "Reveal the planned answer" ticked, and confirm the answer then
 appears on the plot page for everyone.
+
+Browser check: as the Storm's owner, open *Edit Story* in two tabs. Save a change in
+the first, then a different one in the second. The second comes back with your text
+below the current story, and *Save merged story* finishes it. *Story History* lists
+both edits and opens their diffs. A visitor sees the story but neither link.
+Then open *Edit Story*, type, save a change from another tab and reload the first in
+Firefox: the current story shows, not what you typed.
 
 Browser check: open a live scene from the home page and map, add a pose in-game,
 and confirm it arrives within ten seconds. Check the latest-page rollover, an

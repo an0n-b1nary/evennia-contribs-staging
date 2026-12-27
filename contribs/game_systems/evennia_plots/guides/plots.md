@@ -13,6 +13,7 @@ A **plot** is a storyline that players run, anything from a feud between two fam
 - `+plot/unfollow #12` or `+plot/unfollow #12.3` removes a follow. You follow plots automatically while you own them.
 - `+plot/mute #12.3` mutes future inherited routine activity for one thread. `+plot/unmute #12.3` removes the saved mute.
 - `+plot/create <name>=<tagline>` proposes a plot, and `+plot/activate <number>` starts it.
+- `+plot/story <number>` writes the plot's **Story so far**, a short summary shown first on the plot.
 - `+plot/update <number>` adds an in-character update to the plot's story, and `+plot/note` adds an OOC note that only the plot's participants and staff can read.
 - `+plot/scene <number>=<scene>` ties a scene to the plot. `/event` and `/post` do the same for calendar events and board posts.
 - `+plot/conclude <number>` ends it.
@@ -21,11 +22,23 @@ A **plot** is a storyline that players run, anything from a feud between two fam
 
 A plot that hasn't moved in a while goes **quiet**: it drops out of the main plot lists so they show what people are playing now. Nobody is told, and nothing else changes. `+plot/list quiet` shows quiet plots, as does "Quiet plots only" on the website. You can still open one by number or name, or find it by tag.
 
-Anything that moves the story brings a plot back: an update or note, a linked scene, event, post or lore entry, or a thread opened, resolved or carried in. An upcoming event keeps a plot listed. Downtime doesn't count against it, so take the break.
+Anything that moves the story brings a plot back: an update or note, a change to Story so far, a linked scene, event, post or lore entry, or a thread opened, resolved or carried in. An upcoming event keeps a plot listed. Downtime doesn't count against it, so take the break.
 
 ## Owners
 
 Whoever starts a plot is its first **owner**. Owners run the plot: its tagline, privacy, invitations and threads. `+plot/owner <number>=<name>` adds another owner, so a plot can be run by a group. Owning a plot doesn't earn anything by itself.
+
+## Story so far
+
+**Story so far** says where a plot stands, so someone new can catch up in a minute. It comes first when you open the plot, in game and on the website, and anyone who can see the plot can read it. It holds up to 2,000 characters. Longer text is refused rather than cut.
+
+- `+plot/story <number>` opens an editor on it, and `+plot/story <number>=<text>` replaces it. On the website, use **Edit Story** on the plot's page.
+- Save an empty editor or web form to clear it.
+- The plot's owners can always edit it, until the plot is archived. While the plot is active and its contributions are **Open**, so can the characters invited to it and those taking part. Otherwise, suggest a change with `+plot/note`.
+
+Old versions are kept. The plot's owners, invited characters, participants and staff can read them under **Story History** on the website. Private plots aren't on the website, so their old versions can't be read there or in game.
+
+If someone else changes the story while you're writing, your save is refused and your text stays where it is. You're shown their version, so you can merge the two and save again.
 
 ## Threads
 
@@ -37,15 +50,15 @@ A [[glossary-thread|thread]] is an open question, problem or lead inside a plot:
 
 A thread mute applies to inherited activity for that thread from a plot you own or explicitly follow as a whole. An explicit follow of the exact thread stays active and overrides a saved mute. Remove the thread follow with `+plot/unfollow #12.3` to make the mute effective. Sibling threads, plot-wide activity and direct request or decision notices keep their existing behavior. Unmuting affects later activity. Skipped activity is not replayed.
 
-Each plot's owners decide who may add threads:
+Each plot's owners decide who may contribute. The setting covers threads and Story so far:
 
-| Setting | Who adds threads |
-|---|---|
-| **Open** | Anyone who can link things to the plot |
-| **By request** | Anyone may ask; the owners accept or decline |
-| **Owners only** | The owners |
+| Setting | Who adds threads | Who edits Story so far |
+|---|---|---|
+| **Open** | Anyone who can link things to the plot | The owners, invited characters and participants |
+| **By request** | Anyone may ask; the owners accept or decline | The owners |
+| **Owners only** | The owners | The owners |
 
-`+plot/threads <number>=<open|request|owners>` changes it. Under **By request**, `+thread/new` sends your thread to the owners instead, and `+thread/withdraw` takes the request back if you change your mind.
+`+plot/contribute <number>=<setting>` changes it, where the setting is `open`, `request` or `owners`. Under **By request**, `+thread/new` sends your thread to the owners instead, and `+thread/withdraw` takes the request back if you change your mind.
 
 ### Plot notices
 

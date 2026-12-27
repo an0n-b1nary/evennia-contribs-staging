@@ -456,6 +456,8 @@ def worker(game, phase):
         call_command("migrate", "evennia_scenes", interactive=False, verbosity=0)
     elif phase == "notices-only":
         call_command("migrate", "evennia_notices", interactive=False, verbosity=0)
+    elif phase == "managed-restored":
+        call_command("migrate", "evennia_plots", interactive=False, verbosity=0)
     state_path = game / "topic-upgrade-state.json"
     if phase == "before":
         from evennia_notices.models import DeliveryReceipt
@@ -548,6 +550,8 @@ def worker(game, phase):
             assert any(
                 "Split winner scene" in item.text for item in project(context, source="topics")
             )
+            # Plots 0.8.3 can't read plots once 0013 has renamed a column.
+            call_command("migrate", "evennia_plots", "0012", interactive=False, verbosity=0)
         print(f"Split winners preserved in {phase}")
         return
     if phase == "absent":

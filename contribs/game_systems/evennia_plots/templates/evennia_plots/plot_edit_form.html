@@ -29,7 +29,7 @@
     {% include "evennia_accessibility/_form_field.html" with field=form.name %}
     {% include "evennia_accessibility/_form_field.html" with field=form.description %}
     {% include "evennia_accessibility/_form_field.html" with field=form.privacy %}
-    {% include "evennia_accessibility/_form_field.html" with field=form.thread_policy %}
+    {% include "evennia_accessibility/_form_field.html" with field=form.contribution_policy %}
   </fieldset>
   {% url 'evennia_plots:plot-detail' thread.pk as cancel_url %}
   {% include "evennia_accessibility/_form_actions.html" with cancel_url=cancel_url submit_label="Save Changes" %}

@@ -15,6 +15,7 @@ Public API (model classes loaded lazily to avoid AppRegistryNotReady):
     PlotOwner        — a character who runs a plot (never affects XP)
     PlotParticipant  — per-character membership row on a plot (conclusion bonus)
     PlotUpdate       — append-only journal block (plot or arc), version-tracked
+    PlotStoryVersion — an earlier wording of a plot's Story so far
     ThreadLink       — directional sequel / related-story connection between plots
     StoryThread      — a thread: an open question, problem or lead in one plot
     StoryThreadInterest      — a character's interest in, or lead on, a thread
@@ -42,7 +43,7 @@ Web/API surface (requires [web] extra):
     from evennia_plots.api.views import PlotThreadViewSet
 """
 
-__version__ = "0.8.11"
+__version__ = "0.9.0"
 
 from evennia_plots.signals import (
     arc_currency_changed,
@@ -66,6 +67,7 @@ _LAZY = {
     "ArcCurrencyPeriod": "models",
     "PlotParticipant": "models",
     "PlotUpdate": "models",
+    "PlotStoryVersion": "models",
     "ThreadLink": "models",
     "ScenePlotLink": "models",
     "PlotCalendarLink": "models",
@@ -85,6 +87,7 @@ __all__ = [  # noqa: RUF022
     "ArcCurrencyPeriod",
     "PlotParticipant",
     "PlotUpdate",
+    "PlotStoryVersion",
     "ThreadLink",
     "PlotOwner",
     "StoryThread",

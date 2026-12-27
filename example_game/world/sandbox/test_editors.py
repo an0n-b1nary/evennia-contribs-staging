@@ -49,6 +49,10 @@ class PlotsEditors(HostTypeclasses, plots.PlotsEditorPersistence):
     pass
 
 
+class PlotsStoryEditors(HostTypeclasses, plots.StoryEditorPersistence):
+    pass
+
+
 class RegionsEditors(HostTypeclasses, regions.RegionsEditorPersistence):
     pass
 
@@ -77,6 +81,7 @@ class EditorInventory(SimpleTestCase):
             ("evennia_jobs/commands.py", "_open_editor"),
             ("evennia_jobs/request_commands.py", "handle_request"),
             ("evennia_lore/commands.py", "CmdLore._do_layer_text"),
+            ("evennia_plots/commands.py", "CmdPlot._do_story"),
             ("evennia_plots/commands.py", "CmdPlot._do_update"),
             ("evennia_plots/commands.py", "CmdPlot._do_update_edit"),
             ("evennia_plots/commands.py", "CmdArc._do_update"),

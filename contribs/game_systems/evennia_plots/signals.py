@@ -30,7 +30,9 @@ Update and edit signals:
 
     plot_update_created — a PlotUpdate block was appended to a thread or arc.
                           kwargs: update
-    plot_thread_edited  — a PlotThread's name/description/privacy was changed.
+    plot_thread_edited  — a PlotThread was changed through edit() (name,
+                          description, privacy or contribution policy), or its
+                          Story so far was changed.
                           kwargs: thread, editor
 
 Arc-typology signals (seam for XP-batch integration):
