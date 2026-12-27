@@ -38,6 +38,7 @@ from evennia_lore.models import (
     LoreTag,
     LoreVersion,
 )
+from evennia_lore.regions import region_id_for_room
 
 try:
     from evennia_accessibility import uses_screenreader
@@ -132,6 +133,24 @@ def _can_edit_entry(entry, caller):
     if is_staff(caller):
         return True
     return entry.author_id and caller.id == entry.author_id
+
+
+def _plot_target(plot_part, story_part, caller):
+    """(plot, thread or None, None) if *caller* may link there, else (None, None, reply)."""
+    from evennia_lore.plot_links import visible_plot, visible_story
+
+    plot = visible_plot(plot_part, caller)
+    if plot is None:
+        return None, None, f"No plot #{plot_part} found."
+    scope, ref = None, f"#{plot.plot_number}"
+    if story_part:
+        scope = visible_story(plot, story_part, caller)
+        if scope is None:
+            return None, None, f"No thread {ref}.{story_part} found."
+        ref = scope.ref
+    if not plot.can_link(caller):
+        return None, None, f"You don't have permission to link content to {ref}."
+    return plot, scope, None
 
 
 def _badges(entry, show_decline=False):
@@ -987,39 +1006,40 @@ class CmdLore(StrictSwitchMixin, EditingMixin, MuxCommand):
         if not _can_edit_entry(entry, caller):
             caller.msg("Only the entry author (or staff) can link plots.")
             return
-        from evennia_lore.plot_links import ScopedLinkUnavailable, create_link, writable_story_model
+        from evennia_lore.plot_links import (
+            ScopedLinkUnavailable,
+            create_link,
+            plot_model,
+            writable_story_model,
+        )
 
         plot_part, dot, story_part = plot_arg.removeprefix("#").partition(".")
         if not plot_part.isdecimal() or (dot and not story_part.isdecimal()):
             caller.msg("Use a plot or thread reference such as #5 or #5.2.")
             return
-        try:
-            plots = _get_model("LORE_PLOTS_APP_LABEL", "PlotThread", "evennia_plots")
-        except LookupError:
+        if plot_model() is None:
             caller.msg("Plot linking requires an installed Plots partner.")
             return
-        stories = writable_story_model() if dot else None
-        if dot and stories is None:
+        if dot and writable_story_model() is None:
             caller.msg("Story thread linking is unavailable.")
             return
-        try:
-            plot = plots.objects.get(plot_number=int(plot_part))
-        except (ObjectDoesNotExist, ValueError):
-            caller.msg("No accessible plot or thread found.")
+        plot, scope, err = _plot_target(plot_part, story_part, caller)
+        if err:
+            caller.msg(err)
             return
-        scope = None
-        if stories is not None:
-            scope = stories.objects.filter(plot=plot, number=int(story_part)).first()
-            if scope is None:
-                caller.msg("No accessible plot or thread found.")
-                return
         try:
             _, created = create_link(entry, plot, caller, scope)
         except ScopedLinkUnavailable as exc:
             caller.msg(str(exc))
             return
         except (ObjectDoesNotExist, PermissionDenied):
-            caller.msg("No accessible plot or thread found.")
+            # Something changed after the checks above. Answer from what is true now.
+            err = _plot_target(plot_part, story_part, caller)[2]
+            if not err:
+                current, err = _resolve_entry(f"#{entry.entry_number}", caller)
+                if not err and not _can_edit_entry(current, caller):
+                    err = "Only the entry author (or staff) can link plots."
+            caller.msg(err or "Nothing was linked. Try again.")
             return
         ref = scope.ref if scope else f"#{plot.plot_number}"
         if created:
@@ -1107,7 +1127,7 @@ class CmdLore(StrictSwitchMixin, EditingMixin, MuxCommand):
     def _do_acquired(self):
         caller = self.caller
         acquisitions = (
-            LoreAcquisition.objects.filter(character=caller)
+            LoreAcquisition.objects.filter(character=caller, entry__is_archived=False)
             .select_related("entry")
             .order_by("-acquired_at")
         )
@@ -1265,10 +1285,10 @@ class CmdInvestigate(StrictSwitchMixin, MuxCommand):
             if not val.isdigit():
                 caller.msg("Plot lean requires a numeric ID (e.g. +investigate/plot #3).")
                 return
-            try:
-                PlotThread = _get_model("LORE_PLOTS_APP_LABEL", "PlotThread", "evennia_plots")
-                thread = PlotThread.objects.get(plot_number=int(val))
-            except Exception:
+            from evennia_lore.plot_links import visible_plot
+
+            thread = visible_plot(val, caller)
+            if thread is None:
                 caller.msg(f"No plot #{val} found.")
                 return
             caller.db.lore_lean_type = lean_type
@@ -1408,7 +1428,8 @@ class CmdHint(StrictSwitchMixin, MuxCommand):
         +hint [topic]
 
     Shows the summary/hint text for RESTRICTED lore entries linked to
-    your current room or region. Optional topic filters by tag name.
+    your current room or region. An optional topic shows only entries
+    with that tag; give the tag's whole name.
     """
 
     key = "+hint"
@@ -1418,7 +1439,7 @@ class CmdHint(StrictSwitchMixin, MuxCommand):
 
     def func(self):
         caller = self.caller
-        topic = self.args.strip().lower()
+        topic = self.args.strip()
 
         room = caller.location
         if not room:
@@ -1432,26 +1453,17 @@ class CmdHint(StrictSwitchMixin, MuxCommand):
 
         room_entries = qs.filter(rooms=room)
 
-        # Region-linked entries — gated on regions app being present
         region_entries = LoreEntry.objects.none()
-        try:
-            from django.apps import apps as django_apps
-
-            regions_label = getattr(settings, "LORE_REGIONS_APP_LABEL", "evennia_regions")
-            RegionMembership = django_apps.get_model(regions_label, "RegionMembership")
-            membership = RegionMembership.objects.filter(room=room).first()
-            if membership:
-                region_entry_ids = LoreRegionLink.objects.filter(
-                    region_id=membership.region_id
-                ).values_list("entry_id", flat=True)
-                region_entries = qs.filter(pk__in=region_entry_ids)
-        except Exception:
-            pass
+        region_id = region_id_for_room(room.pk)
+        if region_id is not None:
+            region_entries = qs.filter(
+                pk__in=LoreRegionLink.objects.filter(region_id=region_id).values("entry_id")
+            )
 
         combined = (room_entries | region_entries).distinct()
 
         if topic:
-            combined = combined.filter(tags__name__icontains=topic)
+            combined = combined.filter(tags__name__iexact=topic)
 
         entries = list(combined.order_by("entry_number"))
         if not entries:

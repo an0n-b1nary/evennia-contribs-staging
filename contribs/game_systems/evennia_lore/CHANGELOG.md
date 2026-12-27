@@ -9,6 +9,13 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.11] - 2026-12-26
+
+- The tag and theme filters on `/lore/`, the API's `?tag=` and `+hint <topic>` match a whole tag name in any case, so "Ruin" no longer finds "Ruins of Old". A theme lean does too: a partial theme name typed on `/lore/lean/` no longer matches.
+- `+lore/acquired` and `/lore/mine/` leave out archived entries. Unarchiving an entry brings it back.
+- `+hint` and the shipped session context provider use the room's primary region and skip archived regions, as the map does.
+- `+lore/plot` says when you can see a plot but can't link to it. A private plot reads the same as a missing one, there and in `+investigate/plot`.
+
 ## [0.10.10] - 2026-12-25
 
 - **Breaking:** `+lore <page>` is gone. `+lore` opens a list that shows ten entries at a time: `n`, `p`, `t`, `e` and `q` turn its pages or close it, and it closes by itself on the last page. `LINKS_GAME_PAGE_SIZE` changes the size. `+lore <anything>` now says how to browse, read and search instead of ignoring the argument.

@@ -192,7 +192,7 @@ class LoreLeanForm(AccessibleForm):
         max_length=255,
         required=False,
         label="Value",
-        help_text="Name, ID, or keyword matching the lean type.",
+        help_text="The whole name or the number. For a plot, part of its name also works.",
     )
 
     def clean(self):

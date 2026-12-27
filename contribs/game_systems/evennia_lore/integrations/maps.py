@@ -25,8 +25,8 @@ browse there.
 Rooms, regions, and the third contrib
 -------------------------------------
 Lore attaches to *regions*, the map draws *rooms*, and evennia_maps sends
-room ids only. So this module resolves each room's primary region itself
-via evennia_regions, gated on ``LORE_REGIONS_APP_LABEL`` and resolved
+room ids only. So ``evennia_lore.regions`` resolves each room's primary
+region via evennia_regions, gated on ``LORE_REGIONS_APP_LABEL`` and resolved
 through ``apps.get_model`` — the same soft, optional edge
 ``LoreRegionLink.region_id`` already is. With regions absent there is
 nothing to attach lore to, and the overlay is simply empty.
@@ -51,51 +51,13 @@ Staff see every entry listed and linked, restricted ones noted as such.
 Connected from LoreConfig.ready(), gated on evennia_maps being installed.
 """
 
-from django.apps import apps
 from django.conf import settings
 from django.urls import NoReverseMatch, reverse
 
 from evennia_lore.models import LoreAcquisition, LoreEntry, LoreRegionLink
+from evennia_lore.regions import region_id_for_room, region_ids_by_room
 
 DEFAULT_LOCKED_NOTE = "not yet known: learned through roleplay"
-
-
-def _regions_model():
-    """The Region membership model, or None when evennia_regions is absent."""
-    regions_label = getattr(settings, "LORE_REGIONS_APP_LABEL", "evennia_regions")
-    try:
-        return apps.get_model(regions_label, "RegionMembership")
-    except LookupError:
-        return None
-
-
-def _primary_region_ids_by_room(room_ids):
-    """
-    ``{room_id: region_id}`` — the bulk equivalent of regions'
-    ``RegionMembership.primary_for()``, in one query.
-
-    The ordering stays in step with ``primary_for()``: the flagged primary
-    first, then the earliest membership, with pk breaking ties between rows
-    created in the same transaction.
-
-    Archived regions are excluded, matching what regions' own map overlay
-    reports: a tile whose only region is archived should not claim lore that
-    the visitor cannot navigate to. The filter has to be spelled out on the
-    join — querying through RegionMembership does not apply Region's default
-    (archive-excluding) manager to the joined table.
-    """
-    RegionMembership = _regions_model()
-    if RegionMembership is None:
-        return {}
-    rows = (
-        RegionMembership.objects.filter(room_id__in=room_ids, region__is_archived=False)
-        .order_by("room_id", "-is_primary", "created_at", "pk")
-        .values_list("room_id", "region_id")
-    )
-    result = {}
-    for room_id, region_id in rows:
-        result.setdefault(room_id, region_id)
-    return result
 
 
 def _region_ids_with_public_lore(region_ids):
@@ -123,7 +85,7 @@ def provide(sender, room_ids, staff, **kwargs):
     """
     if not room_ids:
         return {}
-    region_by_room = _primary_region_ids_by_room(room_ids)
+    region_by_room = region_ids_by_room(room_ids)
     if not region_by_room:
         return {"has_lore": {}}
     lore_region_ids = _region_ids_with_public_lore(set(region_by_room.values()))
@@ -156,7 +118,7 @@ def provide_detail(sender, room_id, room, staff, viewer=None, **kwargs):
     docstring. Three queries: the room's region, its entries, and which of
     them the viewer knows.
     """
-    region_id = _primary_region_ids_by_room([room_id]).get(room_id)
+    region_id = region_id_for_room(room_id)
     if region_id is None:
         return {}
     entries = list(

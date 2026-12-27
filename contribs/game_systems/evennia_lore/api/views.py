@@ -41,7 +41,7 @@ class LoreEntryViewSet(ReadOnlyModelViewSet):
     Published lore entries. RESTRICTED body is hidden unless the caller has
     an acquisition row or is staff.
 
-    Filtering: ?tag=<partial>, ?privacy=public|restricted,
+    Filtering: ?tag=<whole name, any case>, ?privacy=public|restricted,
                ?status=published|submitted|draft|rejected (staff only),
                ?region=<id>
     """

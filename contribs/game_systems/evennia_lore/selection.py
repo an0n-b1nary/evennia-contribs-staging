@@ -103,7 +103,7 @@ def _lean_matches(entry, lean_type, lean_value, character=None):
         except (ValueError, TypeError):
             return False
     if lean_type == "theme":
-        return entry.tags.filter(name__icontains=lean_value, is_major=True).exists()
+        return entry.tags.filter(name__iexact=lean_value, is_major=True).exists()
     if lean_type == "plot":
         from django.apps import apps as _apps
         from django.conf import settings as _s

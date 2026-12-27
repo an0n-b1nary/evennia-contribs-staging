@@ -67,13 +67,14 @@ class LoreSyntaxTests(EvenniaCommandTest):
     def test_scene_plot_and_major_are_single_switches_and_keep_permissions(self):
         entry = LoreEntry.create_entry("An account", self.char2, body="The road.")
         number = entry.entry_number
-        scene, plot = MagicMock(), MagicMock()
+        scene, plots = MagicMock(), MagicMock()
         scene.objects.get.return_value = SimpleNamespace(pk=55)
-        plot.objects.get.return_value = SimpleNamespace(
-            pk=66, plot_number=9002, can_link=lambda actor: True
+        plots.objects.filter.return_value.first.return_value = SimpleNamespace(
+            pk=66, plot_number=9002, can_view=lambda actor: True, can_link=lambda actor: True
         )
         with (
-            patch("evennia_lore.commands._get_model", side_effect=[scene, plot]),
+            patch("evennia_lore.commands._get_model", return_value=scene),
+            patch("evennia_lore.plot_links.plot_model", return_value=plots),
             patch("evennia_lore.plot_links._capability", return_value=None),
         ):
             self.expect(CmdLore(), f"/scene #{number}=9001", "Linked scene", caller=self.char2)

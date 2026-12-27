@@ -9,7 +9,7 @@ Lore is the world's shared memory, and players write most of it. Anyone can writ
 
 - `+lore` browses published entries a page at a time: `n` shows the next page, `p` the previous one, and `q` closes the list. `+lore/read <id>` reads an entry.
 - `+lore/submit <title>` writes a new entry in the editor.
-- `+lore/acquired` lists the entries your character knows.
+- `+lore/acquired` lists the entries your character knows, leaving out archived ones.
 - `+share <id>=<character>` passes an entry you know to someone else.
 - `+investigate` shows what your character is looking into, and its switches change it.
 
@@ -53,7 +53,7 @@ When your game tracks RP, a character may pick up an entry at the end of a sessi
 
 Characters also learn from each other. `+share` passes on an entry you know, and the other character is told. `+forget` drops an entry from your character's memory, so they can learn it again later.
 
-Some entries are **restricted**: everyone sees their title and a short summary, but only a character who knows the entry can read the rest. `+hint` lists the summaries of restricted lore tied to where you are.
+Some entries are **restricted**: everyone sees their title and a short summary, but only a character who knows the entry can read the rest. `+hint` lists the summaries of restricted lore tied to where you are, and `+hint <tag>` shows only those with that tag; give its whole name.
 
 ## Books
 
@@ -85,7 +85,7 @@ When staff unseal the notes, everyone who has the entry is told, either straight
 
 Lore can be linked to scenes, plots, regions and objects: `+lore/scene`, `+lore/plot`, `+lore/region` and `+lore/object`. If your game uses XP, writing a published entry earns some, and so does taking part in a scene that an entry is linked to. `+lore/flag <id>=<reason>` asks staff to look at an entry that seems wrong.
 
-`+lore/plot <entry>=#N` links the whole plot. Use `+lore/plot <entry>=#N.M` to link a question or lead inside it. You must be able to read the thread and link to its plot.
+`+lore/plot <entry>=#N` links the whole plot. Use `+lore/plot <entry>=#N.M` to link a question or lead inside it. You must be able to see the plot or thread, and the plot must be open to links from you.
 
 
 ### Personal Lore notices
