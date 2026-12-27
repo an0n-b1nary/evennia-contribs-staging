@@ -1377,7 +1377,7 @@ class Command(BaseCommand):
         PlotOwner.objects.create(
             plot=storm, character=owner, character_name=owner.key, added_by_name="System"
         )
-        svc.set_policy(storm, owner, content.PLOT_STORM_POLICY)
+        svc.set_contribution_policy(storm, owner, content.PLOT_STORM_POLICY)
 
         # The prelude ends first, leaving its open thread as a loose end.
         prelude = PlotThread.create_thread(

@@ -286,7 +286,7 @@ class RecordActivityTests(WebMixin, EvenniaCommandTest):
         return threads.add_thread(plot or self.plot, self.char1, title)
 
     def request(self):
-        threads.set_policy(self.plot, self.char1, "request")
+        threads.set_contribution_policy(self.plot, self.char1, "request")
         return threads.add_thread(self.plot, self.char2, "Asked for")
 
     def loose_end(self):
@@ -562,7 +562,7 @@ class RecordActivityTests(WebMixin, EvenniaCommandTest):
             ("seal", lambda: threads.seal(thread, self.char1, "The king")),
             ("tagline", lambda: attribute("description", "Ding")),
             ("privacy", lambda: attribute("privacy", "invite_only")),
-            ("policy", lambda: threads.set_policy(self.plot, self.char1, "owners")),
+            ("policy", lambda: threads.set_contribution_policy(self.plot, self.char1, "owners")),
             ("owner", lambda: threads.add_owner(self.plot, self.char1, self.char2)),
             ("tag", lambda: self.call(CmdPlot(), f"/tag #{number}=Bells", caller=self.char1)),
             ("sequel", lambda: ThreadLink.create_sequel(self.plot, other, self.char1)),

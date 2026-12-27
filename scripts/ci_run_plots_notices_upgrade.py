@@ -47,8 +47,12 @@ def assert_history_preserved(before, after, recorded_at):
     """Check that recorded columns are unchanged and each plot's activity was backfilled."""
     from django.utils.dateparse import parse_datetime
 
+    renamed = {"thread_policy": "contribution_policy"}
     for name, rows in before.items():
-        kept = [{key: new[key] for key in old} for old, new in zip(rows, after[name], strict=True)]
+        kept = [
+            {key: new[renamed.get(key, key)] for key in old}
+            for old, new in zip(rows, after[name], strict=True)
+        ]
         assert kept == rows, name
     for plot in after["plots"]:
         # A date after the fixture was written would be the migration's own time.
@@ -157,7 +161,9 @@ def upgrade_phase(state, phase):
         assert not project(context, source="plots")
 
         plot = PlotThread.create_thread(
-            "New upgrade fixture", owner, thread_policy=PlotThread.ThreadPolicy.REQUEST
+            "New upgrade fixture",
+            owner,
+            contribution_policy=PlotThread.ContributionPolicy.REQUEST,
         )
         plot.activate()
         state["active_plot"] = plot.pk

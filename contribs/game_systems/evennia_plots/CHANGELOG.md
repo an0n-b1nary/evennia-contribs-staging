@@ -9,6 +9,19 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-26
+
+**Apply the Plots migrations before starting this version.** It can't read plots
+without them.
+
+### Breaking
+
+- `PlotThread.thread_policy` is now `contribution_policy`, its choices class is
+  `ContributionPolicy`, and the API field has the new name. The values are still
+  `owners`, `request` and `open`, and existing plots keep theirs. There is no alias.
+- `threads.set_policy()` is now `threads.set_contribution_policy()`.
+- `+plot/contribute #N=<setting>` replaces `+plot/threads`.
+
 ## [0.8.11] - 2026-12-26
 
 ### Fixed

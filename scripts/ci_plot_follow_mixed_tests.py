@@ -159,7 +159,7 @@ class PlotFollowMixedReaderTests(unittest.TestCase):
         owner = self.character("Profile inbox owner")
         account = create_account("Profile Inbox owner", "", "twenty-giant-falcons-72")
         account.characters.add(owner)
-        plot = self.plot("Profile older Inbox test", owner, thread_policy="request")
+        plot = self.plot("Profile older Inbox test", owner, contribution_policy="request")
         requester = self.character("Profile inbox requester")
         request = threads.add_thread(plot, requester, "Profile older transaction request")
         prior = PlotNoticeReceipt.objects.get(thread=request, kind="request")

@@ -60,9 +60,11 @@ class TestPlotSyntax(EvenniaCommandTest):
         self.assertEqual(self.plot.hook_log, [])
 
     def test_retired_thread_forms_and_combined_reveal_are_refused(self):
-        out = self.invoke(commands.CmdPlot, f"/thread {self.ref}=Unwanted")
-        self.assertIn("Unknown", out)
+        for args in (f"/thread {self.ref}=Unwanted", f"/threads {self.ref}=owners"):
+            self.assertIn("Unknown", self.invoke(commands.CmdPlot, args))
         self.assertFalse(self.plot.story_threads.exists())
+        self.plot.refresh_from_db()
+        self.assertEqual(self.plot.contribution_policy, "open")
         thread = threads.add_thread(self.plot, self.char2, "A question")
         threads.seal(thread, self.char2, "Secret")
         for args in (f"/resolve/reveal {thread.ref}=Solved", f"/drop/reveal {thread.ref}"):
@@ -72,7 +74,7 @@ class TestPlotSyntax(EvenniaCommandTest):
         self.assertFalse(thread.sealed_answer_revealed)
 
     def test_thread_view_respects_requests_and_private_plots(self):
-        self.plot.thread_policy = "request"
+        self.plot.contribution_policy = "request"
         self.plot.save()
         stranger = create.create_object("evennia.objects.objects.DefaultCharacter", key="Stranger")
         request = threads.add_thread(self.plot, stranger, "A pending question")
@@ -246,7 +248,9 @@ class TestPlotSyntax(EvenniaCommandTest):
         from evennia_plots.models import StoryThreadMute
 
         plot = PlotThread.create_thread(
-            "Replacement race", self.char1, thread_policy=PlotThread.ThreadPolicy.REQUEST
+            "Replacement race",
+            self.char1,
+            contribution_policy=PlotThread.ContributionPolicy.REQUEST,
         )
         plot.activate()
         request = threads.add_thread(plot, self.char2, "Pending mute target")
@@ -341,7 +345,7 @@ class TestPlotSyntax(EvenniaCommandTest):
         self.assertEqual(len(self.plot.hook_log), 1)
 
     def test_request_lifecycle_and_thread_fields(self):
-        self.invoke(commands.CmdPlot, f"/threads {self.ref}=request")
+        self.invoke(commands.CmdPlot, f"/contribute {self.ref}=request")
         player = create.create_object("evennia.objects.objects.DefaultCharacter", key="Requester")
         self.invoke(commands.CmdThread, f"/new {self.ref}=First request", player)
         thread = self.plot.story_threads.get()

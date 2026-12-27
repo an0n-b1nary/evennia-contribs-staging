@@ -72,7 +72,7 @@ class PlotThreadSerializer(serializers.ModelSerializer):
             "status_display",
             "quiet_since",
             "privacy",
-            "thread_policy",
+            "contribution_policy",
             "creator_name",
             "owners",
             "tags",

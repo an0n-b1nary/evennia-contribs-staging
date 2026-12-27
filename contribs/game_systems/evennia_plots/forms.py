@@ -27,17 +27,17 @@ class PlotThreadCreateForm(AccessibleModelForm):
 
     class Meta:
         model = PlotThread
-        fields = ["name", "description", "privacy", "thread_policy"]  # noqa: RUF012
-        labels = {"thread_policy": "Who may add threads"}  # noqa: RUF012
+        fields = ["name", "description", "privacy", "contribution_policy"]  # noqa: RUF012
+        labels = {"contribution_policy": "Who may add threads"}  # noqa: RUF012
 
 
 class PlotThreadEditForm(AccessibleModelForm):
-    """Edit the name, description, privacy or thread policy of a plot."""
+    """Edit the name, description, privacy or contribution policy of a plot."""
 
     class Meta:
         model = PlotThread
-        fields = ["name", "description", "privacy", "thread_policy"]  # noqa: RUF012
-        labels = {"thread_policy": "Who may add threads"}  # noqa: RUF012
+        fields = ["name", "description", "privacy", "contribution_policy"]  # noqa: RUF012
+        labels = {"contribution_policy": "Who may add threads"}  # noqa: RUF012
 
 
 class StoryThreadForm(AccessibleForm):

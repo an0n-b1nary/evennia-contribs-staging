@@ -486,7 +486,7 @@ class PlotCreateView(AuthoringMixin, FormView):
             creator=character,
             description=form.cleaned_data.get("description", ""),
             privacy=form.cleaned_data["privacy"],
-            thread_policy=form.cleaned_data.get("thread_policy") or None,
+            contribution_policy=form.cleaned_data.get("contribution_policy") or None,
         )
         return HttpResponseRedirect(reverse("evennia_plots:plot-detail", kwargs={"pk": thread.pk}))
 
@@ -495,7 +495,7 @@ class PlotCreateView(AuthoringMixin, FormView):
 
 
 class PlotEditView(AuthoringMixin, FormView):
-    """Edit an existing plot's name, description, privacy or thread policy.
+    """Edit an existing plot's name, description, privacy or contribution policy.
 
     Permission: owners or staff.
     """
@@ -536,7 +536,7 @@ class PlotEditView(AuthoringMixin, FormView):
             name=form.cleaned_data["name"],
             description=form.cleaned_data.get("description", ""),
             privacy=form.cleaned_data["privacy"],
-            thread_policy=form.cleaned_data.get("thread_policy") or None,
+            contribution_policy=form.cleaned_data.get("contribution_policy") or None,
             authorize=lambda current: _require_manager(self.request, current, character_id),
         )
         return HttpResponseRedirect(reverse("evennia_plots:plot-detail", kwargs={"pk": thread.pk}))

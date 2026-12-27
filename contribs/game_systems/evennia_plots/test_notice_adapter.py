@@ -47,7 +47,9 @@ class PlotNoticeFixture(EvenniaTest):
         self.account2.characters.add(self.requester)
         # The default Evennia fixture configures the first character as staff.
         self.plot = PlotThread.create_thread(
-            "Confidential plot name", self.char1, thread_policy=PlotThread.ThreadPolicy.REQUEST
+            "Confidential plot name",
+            self.char1,
+            contribution_policy=PlotThread.ContributionPolicy.REQUEST,
         )
         self.plot.activate()
 

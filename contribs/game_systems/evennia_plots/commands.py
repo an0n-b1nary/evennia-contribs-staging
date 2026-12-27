@@ -559,8 +559,8 @@ def _thread_section(plot, caller, screenreader=False):
         key=lambda t: (t.status != StoryThread.Status.OPEN, not t.is_held, t.number),
     )
     finished = [t for t in threads if t.status not in live]
-    policy = plot.get_thread_policy_display().lower()
-    lines = [f"Threads ({policy}):" if screenreader else f"\n|w--- Threads ({policy}) ---|n"]
+    heading = f"Threads (contributions: {plot.get_contribution_policy_display().lower()})"
+    lines = [f"{heading}:" if screenreader else f"\n|w--- {heading} ---|n"]
     for thread in current:
         lines.append(_thread_line(thread, screenreader, viewer=caller))
         if thread.detail:
@@ -748,7 +748,7 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         +plot/invite <#N>=<character>      Add to invite list
         +plot/owner <#N>=<character>       Add an owner
         +plot/unowner <#N>=<character>  Remove an owner
-        +plot/threads <#N>=<policy>        Set owners, request or open thread policy
+        +plot/contribute <#N>=<setting>    Who may contribute: owners, request or open
         +plot/follow <#N|#N.M>[=<detail>]  Follow privately for updates
         +plot/unfollow <#N|#N.M>          Stop following
         +plot/mute #N.M                   Mute inherited activity for one story thread
@@ -783,8 +783,6 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
     help_category = "Storytelling"
     locks = "cmd:all()"
 
-    # /thread formerly created a story thread; never treat it as a prefix of /threads.
-    retired_switches = ("thread",)
     switch_options = (
         "list",
         "create",
@@ -815,7 +813,7 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         "conclude",
         "request-conclude",
         "archive",
-        "threads",
+        "contribute",
     )
 
     def func(self):
@@ -835,11 +833,15 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             caller.msg(_display_thread(thread, caller))
             return
 
-        if "threads" in sw:
+        if "contribute" in sw:
             if not lhs or not rhs:
-                caller.msg("Usage: |w+plot/threads <#N>=<owners|request|open>|n")
+                # Words, because "|r" and "|o" would be read as colour codes.
+                caller.msg(
+                    "Usage: +plot/contribute <#N>=<setting>, where setting is owners, request "
+                    "or open."
+                )
                 return
-            return self._do_thread_policy(lhs, rhs)
+            return self._do_contribution_policy(lhs, rhs)
 
         if "owner" in sw or "unowner" in sw:
             if not lhs or not rhs:
@@ -1832,7 +1834,7 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         )
 
     # ------------------------------------------------------------------
-    # Owners, thread policy and threads
+    # Owners and contributions
     # ------------------------------------------------------------------
 
     def _do_owner(self, plot_arg, char_name, remove=False):
@@ -1856,8 +1858,8 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
         except ThreadError as exc:
             caller.msg(str(exc))
 
-    def _do_thread_policy(self, plot_arg, policy):
-        from evennia_plots.threads import ThreadError, set_policy
+    def _do_contribution_policy(self, plot_arg, policy):
+        from evennia_plots.threads import ThreadError, set_contribution_policy
 
         caller = self.caller
         plot, err = _resolve_thread(plot_arg, caller)
@@ -1865,12 +1867,12 @@ class CmdPlot(StrictSwitchMixin, MuxCommand):
             caller.msg(err)
             return
         try:
-            set_policy(plot, caller, policy.strip().lower())
+            set_contribution_policy(plot, caller, policy.strip().lower())
         except ThreadError as exc:
             caller.msg(str(exc))
             return
         caller.msg(
-            f"Threads on plot #{plot.plot_number}: |w{plot.get_thread_policy_display().lower()}|n."
+            f"Contributions to plot #{plot.plot_number}: |w{plot.get_contribution_policy_display().lower()}|n."
         )
 
 
@@ -1901,7 +1903,7 @@ class CmdThread(StrictSwitchMixin, MuxCommand):
         +thread/interest <#N.T>            Toggle your interest
         +thread/carry <#N.T>=<#M>          Carry a loose end into a sequel
 
-    Plot owners decide who may add threads with +plot/threads. Sealed answers
+    Plot owners decide who may add threads with +plot/contribute. Sealed answers
     stay private until an owner explicitly uses /reveal on a closed thread.
     """
 

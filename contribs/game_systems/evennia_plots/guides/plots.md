@@ -45,7 +45,7 @@ Each plot's owners decide who may add threads:
 | **By request** | Anyone may ask; the owners accept or decline |
 | **Owners only** | The owners |
 
-`+plot/threads <number>=<open|request|owners>` changes it. Under **By request**, `+thread/new` sends your thread to the owners instead, and `+thread/withdraw` takes the request back if you change your mind.
+`+plot/contribute <number>=<setting>` changes it, where the setting is `open`, `request` or `owners`. Under **By request**, `+thread/new` sends your thread to the owners instead, and `+thread/withdraw` takes the request back if you change your mind.
 
 ### Plot notices
 

@@ -231,9 +231,9 @@ A `StoryThread` is an open question, problem or lead inside one plot,
 referenced as `#<plot>.<thread>` (`#12.3`). All the rules live in
 `evennia_plots.threads`, which both `+plot` and the web views call.
 
-**Who may add threads** is the plot's `thread_policy`:
+**Who may add threads** is the plot's `contribution_policy`:
 
-| Policy | Adds directly | May request |
+| Setting | Adds directly | May request |
 |---|---|---|
 | `open` (default) | Owners, staff, anyone passing `can_link` | — |
 | `request` | Owners and staff | Anyone passing `can_link`; owners accept or decline |
@@ -436,6 +436,15 @@ ScenePlotLink.create_link(scene=scene_obj, thread=thread, linked_by=character)
 mult = resolve_xp_multiplier("rp_session", thread=thread)
 ```
 
+## Upgrading to 0.9.0
+
+- **Apply the Plots migrations before starting this version.** It can't read plots
+  without them.
+- `thread_policy` is now `contribution_policy`, on the model and in the API, and
+  `ThreadPolicy` is `ContributionPolicy`. Rename it in your own code; the values
+  are the same and there is no alias.
+- `+plot/contribute` replaces `+plot/threads`.
+
 ## Upgrading to 0.8.10
 
 Apply the Plots migrations before starting this version; it can't read arcs
@@ -470,8 +479,7 @@ Arc updates use `/note` and `/revise` too. Set one XP override with
 `+arc/xp #N/source=value`, clear it with `=default`, and list with `+arc/xp #N`.
 Manual awards take `+arc/award #N=amount # reason`. Hooks take
 `+hook #N=character`. All commands refuse stacked, unknown or ambiguous
-switches and accept unique prefixes. Plot's retired `/thread` spelling is
-reserved to prevent it from becoming a prefix of `/threads`.
+switches and accept unique prefixes.
 No migrations or changes to plot/thread IDs are needed.
 
 ## Upgrading to 0.7.0

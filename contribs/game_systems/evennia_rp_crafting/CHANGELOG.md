@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.12.4] - 2026-12-26
+
+- Allow evennia-plots 0.9 in the optional `plots` extra.
+
 ## [0.12.3] - 2026-12-25
 
 - Allow evennia-accessibility 0.4 in the optional `ambient` extra.

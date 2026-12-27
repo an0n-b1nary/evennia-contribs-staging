@@ -58,7 +58,7 @@ class TestSeededPlotThreads(SeededSandboxMixin, EvenniaTest):
         led = threads[content.PLOT_STORM_THREADS[1]["title"]]
         request = threads[content.PLOT_STORM_REQUEST["title"]]
         carried = threads[content.PLOT_PRELUDE["loose_end"]]
-        self.assertEqual(self.storm.thread_policy, "request")
+        self.assertEqual(self.storm.contribution_policy, "request")
         self.assertTrue(held.is_held and held.answer_is_sealed)
         self.assertTrue(self.storm.is_owner_led)
         self.assertTrue(led.interests.filter(is_lead=True).exists())

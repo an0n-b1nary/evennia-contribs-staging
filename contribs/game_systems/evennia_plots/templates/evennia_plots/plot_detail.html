@@ -98,7 +98,7 @@
 <section id="threads" aria-labelledby="evennia-plots-threads-heading">
 <h2 id="evennia-plots-threads-heading">Threads</h2>
 <p class="text-muted small">
-  Open questions, problems and leads in this plot. Who may add threads: {{ thread.get_thread_policy_display|lower }}.
+  Open questions, problems and leads in this plot. Who may add threads: {{ thread.get_contribution_policy_display|lower }}.
   {% if is_owner_led %}<span class="badge badge-warning text-dark">Owner-led</span> The owners hold the answer to at least one open thread.{% endif %}
 </p>
 {% if thread_add_mode %}

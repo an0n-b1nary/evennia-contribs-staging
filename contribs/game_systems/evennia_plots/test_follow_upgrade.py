@@ -42,7 +42,7 @@ class PlotFollowUpgradeTests(EvenniaTestMixin, TransactionTestCase):
                 name="Pre-mute migration",
                 status="active",
                 privacy="public",
-                thread_policy="request",
+                contribution_policy="request",
             )
             plot_id = plot.pk
             PlotOwner.objects.create(plot=plot, character=self.char1)
@@ -112,7 +112,7 @@ class PlotFollowUpgradeTests(EvenniaTestMixin, TransactionTestCase):
                 plot = PlotThread.create_thread(
                     "Router-skipped mute storage",
                     self.char1,
-                    thread_policy=PlotThread.ThreadPolicy.REQUEST,
+                    contribution_policy=PlotThread.ContributionPolicy.REQUEST,
                 )
                 plot.activate()
                 plot_id = plot.pk

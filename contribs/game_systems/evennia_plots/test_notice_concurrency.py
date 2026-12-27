@@ -75,7 +75,7 @@ class PlotNoticeConcurrencyTests(TransactionTestCase):
 
     def plot(self):
         plot = PlotThread.create_thread(
-            "Plot race", self.owner, thread_policy=PlotThread.ThreadPolicy.REQUEST
+            "Plot race", self.owner, contribution_policy=PlotThread.ContributionPolicy.REQUEST
         )
         plot.activate()
         return plot
