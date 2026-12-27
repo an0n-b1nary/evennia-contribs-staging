@@ -6,7 +6,8 @@ Narrative plot management for [Evennia](https://www.evennia.com/) games. Players
 open and conclude plots (`+plot`), linking them to scenes, calendar events, and
 board posts, and run them together through **threads**: the open questions,
 problems and leads inside a plot. Owners can mark threads whose answer they
-already hold, and seal that answer until it is revealed. Concluded plots award a
+already hold, and seal that answer until it is revealed. Each plot has a short
+**Story so far** that its players can keep up together. Concluded plots award a
 0–5 XP bonus based on engagement; threads never affect XP. Staff curate story
 arcs (`+arc`) with per-source XP multipliers, log hook decisions (`+hook`), and
 control a single globally-current arc that gates XP rates across the game.
@@ -33,18 +34,19 @@ or `+plot/unfollow` behavior.
 | `quiet.py` | Which plots are quiet, and since when |
 | `StoryThreadMute` | Private per-character mute for inherited activity on one exact thread |
 | `threads.py` | Every thread and owner rule, shared by `+plot` and the web |
+| `story.py`, `PlotStoryVersion` | Story so far: its rules and its history |
 | `PlotParticipant`, `PlotUpdate`, `PlotUpdateVersion` | Journaling + version history |
 | `ThreadLink` | Sequel/related links between plots |
 | `ScenePlotLink`, `PlotCalendarLink`, `PlotBoardLink` | Bridge models (integer soft-refs) |
 | `PlotBonusCredit` | Idempotent XP-award eligibility rows |
 | `+thread` | Questions, leads, requests and sealed answers inside plots |
-| `+plot` | Plot lifecycle, owners, threads, linking, journaling |
+| `+plot` | Plot lifecycle, owners, threads, Story so far, linking, journaling |
 | `+arc` (staff) | Arc management + per-source XP multiplier overrides |
 | `+hook` (staff) | Anti-favoritism audit log |
 | `gating.py` | `resolve_xp_multiplier()` — arc-aware XP rate resolver |
 | `collectors.py` (`[xp]`) | Plot-bonus + arc-bonus XP collectors |
 | `antigaming.py` (`[xp]`) | Flag <24h-old plot conclusions before XP award |
-| Website surface (`[web]`) | ~24 views, accessible forms, 19 templates |
+| Website surface (`[web]`) | ~27 views, accessible forms, 22 templates |
 | DRF API (`[web]`) | `PlotThreadViewSet` with privacy gating, owners and threads |
 
 ---
@@ -197,8 +199,8 @@ new notices.
 | `PRIVATE` | Owners + staff | Owners + staff |
 
 The web `PlotDetailView` excludes PRIVATE plots from its queryset entirely
-(404 for unauthenticated or non-staff visitors), and so do the owner and thread
-pages. The API `PlotThreadViewSet` hides PRIVATE plots and non-ACTIVE plots
+(404 for unauthenticated or non-staff visitors), and so do the owner, thread and
+story pages. The API `PlotThreadViewSet` hides PRIVATE plots and non-ACTIVE plots
 from non-staff users.
 
 The "No activity since" date on a quiet plot can come from an OOC note, a pending
@@ -231,7 +233,8 @@ A `StoryThread` is an open question, problem or lead inside one plot,
 referenced as `#<plot>.<thread>` (`#12.3`). All the rules live in
 `evennia_plots.threads`, which both `+plot` and the web views call.
 
-**Who may add threads** is the plot's `contribution_policy`:
+**Who may add threads** is the plot's `contribution_policy`, which also decides
+who may edit [Story so far](#story-so-far):
 
 | Setting | Adds directly | May request |
 |---|---|---|
@@ -273,6 +276,43 @@ Threads have no effect on XP, in either direction.
 
 ---
 
+## Story so far
+
+`PlotThread.story_so_far` says where a plot stands, in at most 2,000 characters.
+Longer text is refused, never cut. Anyone who can view the plot can read it, first
+in `+plot #N` and on the plot page.
+
+| `contribution_policy` | Who may edit it |
+|---|---|
+| `open` (default) | Owners and staff; also invited characters and active participants, while the plot is active |
+| `request`, `owners` | Owners and staff |
+
+Nobody can edit it once the plot is archived. `+plot/story #N=<text>` replaces it,
+and `+plot/story #N` opens the in-game editor. The plot page links to a web form.
+Saving an empty editor or form clears it.
+
+Each changed save keeps the old text in `PlotStoryVersion`, logs staff who don't own
+the plot, counts as activity, and tells the plot's followers. Saving the same text
+again does nothing. Owners, invited characters, active participants and staff can read
+the history on the web. A private plot has no web pages, so its history is only in the
+database.
+
+If the story changed since someone opened the editor or form, their save is refused.
+They keep their text, see the current story, and can merge the two and save again.
+
+Always write it through `evennia_plots.story`, which applies all of this:
+
+```python
+from evennia_plots.story import read_story, save_story
+
+text, version = read_story(plot)
+save_story(plot, character, new_text, seen=version)  # raises StoryError or StoryChanged
+```
+
+Without `seen`, the save replaces whatever is there.
+
+---
+
 ## Quiet plots
 
 An active plot that hasn't moved for `PLOTS_QUIET_AFTER_DAYS` days is *quiet*. It
@@ -284,6 +324,7 @@ worked out on each read and never stored, so any activity brings the plot back.
 
 - activating the plot;
 - posting or editing an IC update or OOC note;
+- changing Story so far;
 - linking a scene, board post, calendar event or lore entry to the plot or one of
   its threads;
 - adding, requesting, accepting, resolving, dropping or reopening a thread, or
@@ -444,6 +485,8 @@ mult = resolve_xp_multiplier("rp_session", thread=thread)
   `ThreadPolicy` is `ContributionPolicy`. Rename it in your own code; the values
   are the same and there is no alias.
 - `+plot/contribute` replaces `+plot/threads`.
+- **The contribution setting now covers Story so far too.** On an open plot, which is
+  the default, invited characters and participants can edit it.
 
 ## Upgrading to 0.8.10
 

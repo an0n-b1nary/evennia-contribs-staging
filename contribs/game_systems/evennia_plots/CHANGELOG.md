@@ -20,7 +20,20 @@ without them.
   `ContributionPolicy`, and the API field has the new name. The values are still
   `owners`, `request` and `open`, and existing plots keep theirs. There is no alias.
 - `threads.set_policy()` is now `threads.set_contribution_policy()`.
-- `+plot/contribute #N=<setting>` replaces `+plot/threads`.
+- `+plot/contribute #N=<setting>` replaces `+plot/threads`. The setting covers
+  threads and Story so far.
+
+### Added
+
+- Story so far: a text of up to 2,000 characters on each plot, shown first in
+  `+plot #N` and on the plot page. Write it with `+plot/story` or on the web. Owners
+  and staff can edit it until the plot is archived. On an active plot open to
+  contributions, invited characters and participants can too.
+- Every change keeps the old text, with history and diff pages for those who take
+  part and staff.
+- If the story changed while you were writing, your save is refused and your text is
+  kept, so you can merge the two and save again.
+- A story edit counts as plot activity and sends a notice to the plot's followers.
 
 ### Fixed
 

@@ -710,6 +710,31 @@ class PlotFollowInboxTests(PlotNoticeFixture):
                 update_type="ooc" if note else "ic",
             )
 
+    def test_a_story_edit_uses_the_plots_preference_and_groups(self):
+        from evennia_notices.models import SourcePreference
+        from evennia_notices.services import project
+        from evennia_plots.story import save_story
+
+        def save(text):
+            with self.captureOnCommitCallbacks(execute=True):
+                save_story(self.plot, self.char1, text)
+
+        context = NoticeContext(self.account2, self.char2)
+        preference = SourcePreference.objects.create(
+            account=self.account2, source="plots", mode="off"
+        )
+        save("Private creative text")
+        self.assertFalse(project(context, source="plots"))
+        preference.mode = "summary"
+        preference.save(update_fields=["mode"])
+        save("More creative text")
+        [item] = project(context, source="plots")
+        self.assertIn("Story so far updated", item.text)
+        self.assertNotIn("creative text", item.text)
+        save("Yet more creative text")
+        [item] = project(context, source="plots")
+        self.assertEqual(item.text, f"2 new plot changes on #{self.plot.plot_number}.")
+
     def test_follow_batch_rechecks_each_constituent_and_hints_once(self):
         from datetime import timedelta
 

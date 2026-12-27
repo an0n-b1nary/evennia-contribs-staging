@@ -673,11 +673,13 @@ class PlotThread(models.Model):
     - PRIVATE     — only owners (and staff) can view and link
     - INVITE_ONLY — anyone can view; only owners and invited characters can link
 
-    Contribution policy (who may add threads):
+    Contribution policy (who may add threads and edit Story so far):
 
     - OWNERS  — owners and staff only
-    - REQUEST — anyone who can link may request; owners accept or decline
-    - OPEN    — anyone who can link adds threads directly
+    - REQUEST — anyone who can link may request a thread; owners accept or
+      decline. Owners and staff edit the story.
+    - OPEN    — anyone who can link adds threads directly, and anyone who may
+      post updates edits the story
 
     Bonus XP (computed at conclusion, max 5):
 
@@ -755,7 +757,13 @@ class PlotThread(models.Model):
         max_length=8,
         choices=ContributionPolicy.choices,
         default=ContributionPolicy.OPEN,
-        help_text="Who may add threads to this plot.",
+        help_text="Who, besides owners and staff, may add threads and edit Story so far.",
+    )
+    story_so_far = models.TextField(
+        blank=True,
+        default="",
+        help_text="What has happened so far, at most 2,000 characters. "
+        "Written only by evennia_plots.story.",
     )
     # Anti-favoritism audit log. JSON list of {staff, target, at} entries.
     hook_log = models.JSONField(
@@ -1735,6 +1743,29 @@ class PlotUpdateVersion(AbstractVersion):
 
 
 # ---------------------------------------------------------------------------
+# PlotStoryVersion
+# ---------------------------------------------------------------------------
+
+
+class PlotStoryVersion(AbstractVersion):
+    """An earlier Story so far, kept each time the story changes.
+
+    Stores the OLD text and who replaced it. The first save makes a version
+    too, with empty text, because the newest number tells an open editor or
+    form whether the story has changed since.
+    """
+
+    parent = models.ForeignKey(
+        PlotThread,
+        on_delete=models.CASCADE,
+        related_name="story_versions",
+    )
+
+    class Meta(AbstractVersion.Meta):
+        unique_together = [("parent", "version_number")]  # noqa: RUF012
+
+
+# ---------------------------------------------------------------------------
 # ThreadLink
 # ---------------------------------------------------------------------------
 
@@ -2117,6 +2148,7 @@ class PlotActivity(models.Model):
     class Kind(models.TextChoices):
         IC = "ic", "IC update"
         OOC = "ooc", "OOC note"
+        STORY = "story", "Story so far updated"
         OPENED = "opened", "Thread opened"
         ACCEPTED = "accepted", "Thread accepted"
         REOPENED = "reopened", "Thread reopened"

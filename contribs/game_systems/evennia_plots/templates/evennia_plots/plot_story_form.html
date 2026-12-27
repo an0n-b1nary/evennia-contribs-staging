@@ -1,0 +1,53 @@
+{% extends "website/base.html" %}
+
+{% block header_ext %}
+  {{ block.super }}
+  {% include "evennia_plots/_styles.html" %}
+{% endblock %}
+
+{% block titleblock %}{{ page_title }}{% endblock %}
+
+{% block breadcrumbs %}
+<nav aria-label="Breadcrumb" class="evennia-plots-breadcrumb container mt-2">
+  <ol class="breadcrumb bg-transparent px-0">
+    <li class="breadcrumb-item"><a href="{% url 'evennia_plots:plot-list' %}">Plots</a></li>
+    <li class="breadcrumb-item"><a href="{% url 'evennia_plots:plot-detail' thread.pk %}">{{ thread.name }}</a></li>
+    <li class="breadcrumb-item active" aria-current="page">Story so far</li>
+  </ol>
+</nav>
+{% endblock %}
+
+{% block content %}
+<h1>{{ page_title }}</h1>
+<p class="text-muted small">
+Where the plot stands, for anyone who can see it. Saving keeps the old text in the history.
+</p>
+
+{% include "evennia_accessibility/_form_errors.html" with form=form %}
+
+{% if merging %}
+<section aria-labelledby="evennia-plots-current-story-heading">
+  <h2 id="evennia-plots-current-story-heading" class="h5">The current story</h2>
+  {% if current_story %}
+  <div class="border rounded p-3 mb-3 evennia-plots-pre-wrap">{{ current_story }}</div>
+  {% else %}
+  <p class="evennia-plots-empty">Someone cleared it.</p>
+  {% endif %}
+</section>
+{% endif %}
+
+<form method="post" action="{{ form_action }}" novalidate>
+  {% csrf_token %}
+  {{ form.seen }}
+  <fieldset class="evennia-plots-fieldset">
+    <legend class="evennia-plots-legend">{% if merging %}Your text{% else %}Story{% endif %}</legend>
+    {% include "evennia_accessibility/_form_field.html" with field=form.story %}
+  </fieldset>
+  {% url 'evennia_plots:plot-detail' thread.pk as cancel_url %}
+  {% if merging %}
+  {% include "evennia_accessibility/_form_actions.html" with cancel_url=cancel_url submit_label="Save merged story" %}
+  {% else %}
+  {% include "evennia_accessibility/_form_actions.html" with cancel_url=cancel_url submit_label="Save Story" %}
+  {% endif %}
+</form>
+{% endblock %}

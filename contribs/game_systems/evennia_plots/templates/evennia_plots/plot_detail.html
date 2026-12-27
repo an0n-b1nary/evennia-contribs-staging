@@ -94,11 +94,31 @@
 </p>
 {% endif %}
 
+<!-- Story so far -->
+{% if thread.story_so_far or can_edit_story or show_story_history %}
+<section id="story" aria-labelledby="evennia-plots-story-heading">
+<h2 id="evennia-plots-story-heading">Story so far</h2>
+{% if thread.story_so_far %}
+<div class="evennia-plots-pre-wrap mb-3">{{ thread.story_so_far }}</div>
+{% elif can_edit_story %}
+<p class="evennia-plots-empty">Nothing written yet. In game, write it with <code>+plot/story #{{ thread.plot_number }}</code>.</p>
+{% else %}
+<p class="evennia-plots-empty">Nothing written yet.</p>
+{% endif %}
+{% if can_edit_story or show_story_history %}
+<div class="evennia-plots-actions">
+  {% if can_edit_story %}<a href="{% url 'evennia_plots:plot-story-edit' thread.pk %}" class="btn btn-sm btn-outline-secondary">Edit Story</a>{% endif %}
+  {% if show_story_history %}<a href="{% url 'evennia_plots:plot-story-history' thread.pk %}" class="btn btn-sm btn-outline-secondary">Story History</a>{% endif %}
+</div>
+{% endif %}
+</section>
+{% endif %}
+
 <!-- Threads -->
 <section id="threads" aria-labelledby="evennia-plots-threads-heading">
 <h2 id="evennia-plots-threads-heading">Threads</h2>
 <p class="text-muted small">
-  Open questions, problems and leads in this plot. Who may add threads: {{ thread.get_contribution_policy_display|lower }}.
+  Open questions, problems and leads in this plot. Who may add threads and edit Story so far: {{ thread.get_contribution_policy_display|lower }}.
   {% if is_owner_led %}<span class="badge badge-warning text-dark">Owner-led</span> The owners hold the answer to at least one open thread.{% endif %}
 </p>
 {% if thread_add_mode %}

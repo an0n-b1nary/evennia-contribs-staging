@@ -74,9 +74,15 @@ def _name(character):
     return character.key if character is not None else "System"
 
 
-def _note_staff(plot, actor, action, detail=""):
-    """Log an owner's action taken by staff who don't own the plot (P11)."""
-    if actor is not None and is_plot_staff(actor) and not plot.is_owner(actor):
+def _note_staff(plot, actor, action, detail="", *, staff=None):
+    """Log an owner's action taken by staff who don't own the plot (P11).
+
+    *staff* says whether the actor counts as staff, for a web account whose
+    character doesn't; None asks the character.
+    """
+    if staff is None:
+        staff = is_plot_staff(actor)
+    if actor is not None and staff and not plot.is_owner(actor):
         plot.log_staff_action(actor, action, detail)
 
 

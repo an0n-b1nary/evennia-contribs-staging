@@ -152,6 +152,7 @@ def upgrade_phase(state, phase):
             state["history"], domain_snapshot(state["plots"]), state["recorded_at"]
         )
         assert PlotThread.objects.get(pk=state["plots"][0]).arc.ends_on is None
+        assert not PlotThread.objects.exclude(story_so_far="").exists()
         assert not PlotNoticeReceipt.objects.exists()
         session = _session(account, owner)
         with patch(SESSIONS, return_value=[session]):

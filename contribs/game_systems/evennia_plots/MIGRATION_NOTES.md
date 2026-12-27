@@ -4,14 +4,18 @@ This document records intentional divergences between `evennia-plots` and the
 source MUSH project from which it was extracted, along with guidance for
 downstream games adopting the contrib.
 
-## 0.9.0 — contribution setting (2026-12-26)
+## 0.9.0 — contribution setting and Story so far (2026-12-26)
 
 Apply the Plots migrations before starting 0.9.0. The new code can't read plots
 until they are applied.
 
 `0013_rename_thread_policy_plotthread_contribution_policy` renames the column and
-keeps every plot's setting. To go back to an older release, reverse to `0012`
-first with this version installed; older code can't read the renamed column.
+keeps every plot's setting. `0014_story_so_far` adds an empty
+`PlotThread.story_so_far` and the `PlotStoryVersion` table.
+
+To go back to an older release, reverse to `0012` first with this version installed;
+older code can't read the renamed column. Reversing `0014` deletes every story and
+its history.
 
 ## 0.8.1 — linked board post presentation (2026-11-06)
 

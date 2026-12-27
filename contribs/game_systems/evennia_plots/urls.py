@@ -29,6 +29,9 @@ from evennia_plots.views import (
     PlotInviteView,
     PlotListView,
     PlotOwnersView,
+    PlotStoryDiffView,
+    PlotStoryEditView,
+    PlotStoryHistoryView,
     PlotTagCreateView,
     PlotTagListView,
     PlotUpdateCreateView,
@@ -53,6 +56,13 @@ urlpatterns = [
     path("<int:pk>/edit/", PlotEditView.as_view(), name="plot-edit"),
     path("<int:pk>/invite/", PlotInviteView.as_view(), name="plot-invite"),
     path("<int:pk>/owners/", PlotOwnersView.as_view(), name="plot-owners"),
+    path("<int:pk>/story/edit/", PlotStoryEditView.as_view(), name="plot-story-edit"),
+    path("<int:pk>/story/history/", PlotStoryHistoryView.as_view(), name="plot-story-history"),
+    path(
+        "<int:pk>/story/diff/<int:version_number>/",
+        PlotStoryDiffView.as_view(),
+        name="plot-story-diff",
+    ),
     path("<int:pk>/threads/new/", StoryThreadCreateView.as_view(), name="plot-thread-create"),
     path(
         "<int:pk>/threads/<int:number>/resolve/",

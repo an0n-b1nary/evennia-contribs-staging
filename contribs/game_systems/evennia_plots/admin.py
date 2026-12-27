@@ -234,6 +234,7 @@ class PlotThreadAdmin(PlotActivityAdmin, TopicWriterAdmin, PlotWriterAdmin):
     search_fields = ["name", "creator_name"]  # noqa: RUF012
     readonly_fields = [  # noqa: RUF012
         "plot_number",
+        "story_so_far",  # evennia_plots.story writes it, with its history and checks
         "created_at",
         "last_activity_at",
         "concluded_at",
