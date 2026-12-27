@@ -273,8 +273,8 @@ class CmdLore(StrictSwitchMixin, EditingMixin, MuxCommand):
         +lore/reject <id>=<reason>         Reject a submitted entry (staff only)
         +lore/flag <id>=<reason>           Flag an entry for staff review
         +lore/unflag <id>                  Clear a flag (staff only)
-        +lore/history <id>                 View edit history for an entry
-        +lore/diff <id>=<version#>         Show diff between a version and current
+        +lore/history <id>                 View your entry's edit history
+        +lore/diff <id>=<version#>         Compare a version of your entry with now
         +lore/acquired                     List entries you have acquired
         +lore/queue                        Entries awaiting approval or affirmation (staff)
 
@@ -1105,11 +1105,24 @@ class CmdLore(StrictSwitchMixin, EditingMixin, MuxCommand):
         entry.unflag()
         caller.msg(f"|gEntry #{entry.entry_number} flag cleared.|n")
 
+    def _may_read_history(self, entry):
+        """True for the author and staff; tells anyone else why not.
+
+        Old versions may date from when the entry was restricted or a draft, so
+        this doesn't depend on whether the caller can read the entry now.
+        """
+        if _can_edit_entry(entry, self.caller):
+            return True
+        self.caller.msg("Only an entry's author and staff can see its edit history.")
+        return False
+
     def _do_history(self, arg):
         caller = self.caller
         entry, err = _resolve_entry(arg, caller)
         if err:
             caller.msg(err)
+            return
+        if not self._may_read_history(entry):
             return
         self.view_versions(entry, LoreVersion)
 
@@ -1118,6 +1131,8 @@ class CmdLore(StrictSwitchMixin, EditingMixin, MuxCommand):
         entry, err = _resolve_entry(entry_arg, caller)
         if err:
             caller.msg(err)
+            return
+        if not self._may_read_history(entry):
             return
         if not version_str.isdigit():
             caller.msg("Version number must be an integer.")

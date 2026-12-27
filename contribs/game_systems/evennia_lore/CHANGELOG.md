@@ -9,6 +9,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.12] - 2026-12-26
+
+- **Fixed:** only an entry's author and staff can open its history and diff pages or use `+lore/history` and `+lore/diff`. Anyone could read a restricted or draft entry's text there on the web, and any player could read a restricted entry's text with `+lore/diff`. The lore page shows its version count to the author and staff only.
+
 ## [0.10.11] - 2026-12-26
 
 - The tag and theme filters on `/lore/`, the API's `?tag=` and `+hint <topic>` match a whole tag name in any case, so "Ruin" no longer finds "Ruins of Old". A theme lean does too: a partial theme name typed on `/lore/lean/` no longer matches.

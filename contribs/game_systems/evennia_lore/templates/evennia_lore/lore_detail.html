@@ -22,7 +22,7 @@
     <small class="text-muted">#{{ entry.entry_number }}</small>
   </h1>
   <div class="evennia-lore-actions" role="group" aria-label="Entry actions">
-    {% if character_id == entry.author_id or is_staff %}
+    {% if show_history %}
     <a href="{% url 'lore-edit' entry.pk %}" class="btn btn-sm btn-outline-primary">Edit</a>
     <a href="{% url 'lore-history' entry.pk %}" class="btn btn-sm btn-outline-secondary">History</a>
     {% endif %}
@@ -198,7 +198,7 @@
   {% endif %}
 </div>
 
-{% if versions %}
+{% if versions and show_history %}
 <p class="text-muted small mt-2">
   <a href="{% url 'lore-history' entry.pk %}">{{ versions|length }} version snapshot{{ versions|length|pluralize }}</a> available.
 </p>

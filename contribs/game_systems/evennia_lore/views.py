@@ -31,7 +31,7 @@ from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import PermissionDenied
 from django.db.models import Q
-from django.http import HttpResponseRedirect
+from django.http import Http404, HttpResponseRedirect
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
 from django.views.generic import DetailView, FormView, ListView, TemplateView, View
@@ -223,6 +223,7 @@ class LoreDetailView(DetailView):
         published = entry.status == LoreEntry.Status.PUBLISHED
         context["is_author"] = is_author
         context["show_decline"] = staff or is_author
+        context["show_history"] = staff or is_author
         context["affirmation_label"] = entry.affirmation_label(show_decline=staff or is_author)
         context["accuracy_label"] = layers.accuracy_label(entry.accuracy)
         context["can_request_affirmation"] = (
@@ -398,15 +399,34 @@ class LoreEditView(AuthoringMixin, FormView):
         return self.render_to_response(self.get_context_data(form=form))
 
 
-class LoreVersionHistoryView(TemplateView):
-    """List all version snapshots for a lore entry."""
+class _EntryHistoryMixin:
+    """Look up an entry whose past text the visitor may read, or raise 404.
 
-    template_name = "evennia_lore/lore_history.html"
+    Versions don't record the entry's privacy or status when they were saved, so
+    a public entry's history can hold text from when it was restricted or a
+    draft. Only its author and staff read it, however public it is now.
+    """
 
     def _get_entry(self):
         if not hasattr(self, "_entry"):
-            self._entry = get_object_or_404(LoreEntry, pk=self.kwargs["pk"])
+            entry = get_object_or_404(LoreEntry, pk=self.kwargs["pk"])
+            if not is_staff_user(self.request):
+                character_id = get_character_id(self.request.user)
+                if not character_id or entry.author_id != character_id:
+                    raise Http404
+            self._entry = entry
         return self._entry
+
+    def render_to_response(self, context, **response_kwargs):
+        response = super().render_to_response(context, **response_kwargs)
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+
+class LoreVersionHistoryView(_EntryHistoryMixin, TemplateView):
+    """List all version snapshots for a lore entry."""
+
+    template_name = "evennia_lore/lore_history.html"
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -417,15 +437,10 @@ class LoreVersionHistoryView(TemplateView):
         return context
 
 
-class LoreVersionDiffView(TemplateView):
+class LoreVersionDiffView(_EntryHistoryMixin, TemplateView):
     """Unified diff between a LoreVersion snapshot and the current body."""
 
     template_name = "evennia_lore/lore_diff.html"
-
-    def _get_entry(self):
-        if not hasattr(self, "_entry"):
-            self._entry = get_object_or_404(LoreEntry, pk=self.kwargs["pk"])
-        return self._entry
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)

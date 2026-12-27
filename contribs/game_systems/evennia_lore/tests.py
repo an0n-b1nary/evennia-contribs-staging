@@ -28,7 +28,7 @@ from django.apps import apps
 from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
 from django.db import IntegrityError, transaction
-from django.http import HttpResponse
+from django.http import Http404, HttpResponse
 from django.template.loader import render_to_string
 from django.test import RequestFactory, override_settings
 from django.urls import include, path
@@ -1573,6 +1573,8 @@ class TestLoreHistoryRenders(LoreWebRenderTestCase):
         )
         html = self._render(
             LoreVersionHistoryView,
+            user=self.account,
+            puppet=self.char1,
             path_=f"/lore/{self.entry.pk}/history/",
             pk=self.entry.pk,
         )
@@ -1582,6 +1584,8 @@ class TestLoreHistoryRenders(LoreWebRenderTestCase):
     def test_empty_history_renders_its_empty_state(self):
         html = self._render(
             LoreVersionHistoryView,
+            user=self.account,
+            puppet=self.char1,
             path_=f"/lore/{self.entry.pk}/history/",
             pk=self.entry.pk,
         )
@@ -1593,6 +1597,8 @@ class TestLoreHistoryRenders(LoreWebRenderTestCase):
         )
         html = self._render(
             LoreVersionDiffView,
+            user=self.account,
+            puppet=self.char1,
             path_=f"/lore/{self.entry.pk}/diff/{version.version_number}/",
             pk=self.entry.pk,
             version_number=version.version_number,
@@ -1607,11 +1613,124 @@ class TestLoreHistoryRenders(LoreWebRenderTestCase):
         )
         html = self._render(
             LoreVersionDiffView,
+            user=self.account,
+            puppet=self.char1,
             path_=f"/lore/{self.entry.pk}/diff/{version.version_number}/",
             pk=self.entry.pk,
             version_number=version.version_number,
         )
         self.assertIn("no differences", html)
+
+
+class TestLoreHistoryAccess(LoreWebRenderTestCase, EvenniaCommandTest):
+    """Old text can predate an entry being published or public, so only its author and staff read it."""
+
+    def setUp(self):
+        super().setUp()
+        from evennia.utils.create import create_object
+
+        self.author, self.holder, self.stranger = (
+            create_object("evennia.DefaultCharacter", key=key, location=self.room1, home=self.room1)
+            for key in ("Author", "Holder", "Stranger")
+        )
+        for character in (self.author, self.holder, self.stranger):
+            self.account2.characters.add(character)
+
+    def _entry(self, **fields):
+        entry = _make_entry(title="Tidebound", author=self.author, body="Secret new.")
+        LoreVersion.create_version(parent=entry, content="Secret old.", editor=self.author)
+        LoreEntry.objects.filter(pk=entry.pk).update(**fields)
+        LoreAcquisition.objects.create(
+            entry=entry, character=self.holder, character_name=self.holder.key
+        )
+        entry.refresh_from_db()
+        return entry
+
+    def test_web_history_opens_for_the_author_and_staff_only(self):
+        for fields in (
+            {"privacy": "public"},
+            {"privacy": "restricted"},
+            {"status": "submitted"},
+        ):
+            entry = self._entry(**fields)
+            pages = (
+                (LoreVersionHistoryView, {"pk": entry.pk}),
+                (LoreVersionDiffView, {"pk": entry.pk, "version_number": 1}),
+            )
+            for view, kwargs in pages:
+                for user, puppet in (
+                    (None, None),
+                    (self.account2, self.stranger),
+                    (self.account2, self.holder),
+                ):
+                    with (
+                        self.subTest(view=view.__name__, puppet=puppet, **fields),
+                        self.assertRaises(Http404),
+                    ):
+                        self._render(view, user=user, puppet=puppet, **kwargs)
+                for user, puppet in (
+                    (self.account2, self.author),
+                    (self.account, self.char1),
+                ):
+                    with (
+                        self.subTest(view=view.__name__, puppet=puppet, **fields),
+                        patch.object(user, "get_all_puppets", return_value=[puppet]),
+                    ):
+                        response = view.as_view()(self._request(user=user), **kwargs)
+                        self.assertEqual(response.status_code, 200)
+                        self.assertEqual(response["Cache-Control"], "private, no-store")
+            entry.delete()
+
+    def test_an_archived_entry_has_no_web_history(self):
+        entry = self._entry(is_archived=True)
+        for user, puppet in (
+            (None, None),
+            (self.account2, self.author),
+            (self.account, self.char1),
+        ):
+            with self.subTest(puppet=puppet), self.assertRaises(Http404):
+                self._render(
+                    LoreVersionDiffView, user=user, puppet=puppet, pk=entry.pk, version_number=1
+                )
+
+    def test_an_entry_without_an_author_has_no_public_history(self):
+        entry = self._entry(author=None)
+        with self.assertRaises(Http404):
+            self._render(LoreVersionHistoryView, pk=entry.pk)
+        self.assertNotIn("/history/", self._render(LoreDetailView, pk=entry.pk))
+
+    def test_lore_page_offers_history_to_the_author_and_staff_only(self):
+        entry = self._entry()
+        for user, puppet, offered in (
+            (None, None, False),
+            (self.account2, self.stranger, False),
+            (self.account2, self.holder, False),
+            (self.account2, self.author, True),
+            (self.account, self.char1, True),
+        ):
+            with self.subTest(puppet=puppet):
+                html = self._render(LoreDetailView, user=user, puppet=puppet, pk=entry.pk)
+                self.assertEqual("1 version snapshot" in html, offered)
+                self.assertEqual(f"/lore/{entry.pk}/history/" in html, offered)
+
+    def test_history_and_diff_commands_answer_the_author_and_staff_only(self):
+        for privacy in ("public", "restricted"):
+            entry = self._entry(privacy=privacy)
+            ref = f"#{entry.entry_number}"
+            for caller in (self.stranger, self.holder):
+                for command in (f"/history {ref}", f"/diff {ref}=1"):
+                    with self.subTest(command=command, caller=caller, privacy=privacy):
+                        reply = self.call(CmdLore(), command, caller=caller)
+                        self.assertEqual(
+                            reply, "Only an entry's author and staff can see its edit history."
+                        )
+            for caller in (self.author, self.char1):
+                with self.subTest(caller=caller, privacy=privacy):
+                    self.assertIn("v1", self.call(CmdLore(), f"/history {ref}", caller=caller))
+                    diff = self.call(CmdLore(), f"/diff {ref}=1", caller=caller)
+                    self.assertIn("Secret old.", diff)
+                    self.assertIn("Secret new.", diff)
+            entry.delete()
 
 
 # ---------------------------------------------------------------------------
